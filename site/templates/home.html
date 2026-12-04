@@ -1,0 +1,176 @@
+{{define "content"}}
+<section class="intro">
+  <h1><span aria-hidden="true">༼ つ ◕_◕ ༽つ</span> gibcert</h1>
+  <p class="lead">
+    gibcert is an awesome declarative TLS certificate manager. It lets you issue
+    certificates from ACME or a local CA, automate certificate deployment,
+    automate DANE, handle renewals and revocations, and more.
+  </p>
+  <p>
+    It is a declarative tool, meaning you write what you want in a configuration
+    file, review the pending changes, and then apply them. No more
+    <code>--issue -d example.com -d www.example.com --challenge-type dns-01 blah blah blah</code>,
+    we're not cavemen.
+  </p>
+  <p class="quick-links">
+    <a href="downloads/">Downloads</a> &middot;
+    <a href="docs/usage/">Usage Guide</a> &middot;
+    <a href="examples/">Examples</a> &middot;
+    <a href="docs/">Documentation</a> &middot;
+    <a href="source/">Source</a>
+  </p>
+{{- if .Releases.HasReleases}}
+  <p class="version-line">
+{{- if .Releases.Stable}}
+    Latest stable: <a href="downloads/"><code>{{.Releases.Stable.Tag}}</code></a>
+{{- end}}
+{{- if and .Releases.Stable .Releases.Prerelease}} &middot; {{end}}
+{{- if .Releases.Prerelease}}
+    Pre-release: <a href="downloads/"><code>{{.Releases.Prerelease.Tag}}</code></a>
+{{- end}}
+  </p>
+{{- end}}
+  <aside class="notice" aria-label="Project status">
+    <strong>Early-stage software:</strong> This software is in early stages and
+    has not yet been completed or thoroughly tested. Things may change or break.
+    Use at your own risk, for now. There is no ETA for a v1 release.
+  </aside>
+</section>
+
+<section id="why">
+  <h2>Why does this exist?</h2>
+  <p>
+    An ACME client is a pretty important tool for a sysadmin if you are doing
+    things related to TLS, but so many ACME clients have little to no thought
+    put into them and are taped together with hopes and dreams. I won't name
+    them, but the ones I've tried have a number of issues like bad (or no)
+    plugin system, bad CLI design and horrible ergonomics, absolute spaghetti
+    unmaintainable code, and...
+    <a href="https://nvd.nist.gov/vuln/detail/CVE-2023-38198">RCE's</a>,
+    somehow. This is why gibcert was born, as a portable and declarative
+    certificate management tool, inspired by OpenBSD <code>acme-client</code>
+    and IaC tools like Terraform, DNSControl, and so on.
+  </p>
+</section>
+
+<section id="quick-start">
+  <h2>Quick Start</h2>
+  <p>
+    Writing config files to get TLS certificates might sound scary for some, but
+    gibcert isn't rocket science. You just create a configuration file at the
+    <a href="docs/usage/#paths">platform default path</a> (for example
+    <code>/etc/gibcert/gibcert.scfg</code> as root on Linux/BSD, or
+    <code>$XDG_CONFIG_HOME/gibcert/gibcert.scfg</code> as a regular user) and
+    go.
+  </p>
+  <p>
+    Here is a minimal example of a configuration that issues certs for
+    <code>example.com</code> and <code>www.example.com</code> from Let's
+    Encrypt:
+  </p>
+  <pre><code>account letsencrypt {
+  ca letsencrypt
+  email admin@example.com
+}
+
+challenge http-01 {
+  webroot /var/www/acme-challenge
+}
+
+certificate example.com {
+  account letsencrypt
+  names example.com www.example.com
+
+  deploy nginx {
+    fullchain /etc/nginx/tls/example.com/fullchain.pem
+    key /etc/nginx/tls/example.com/privkey.pem
+    after "systemctl reload nginx"
+  }
+}</code></pre>
+  <p>
+    If you want to be super careful, check your config's syntax with
+    <code>gibcert check</code>, inspect what is about to be created or changed
+    with <code>gibcert plan</code>, and once you are ready to make those
+    changes, run <code>gibcert apply</code>:
+  </p>
+  <pre><code>$ gibcert check
+ok: 1 account(s), 0 provider(s), 1 certificate(s)
+
+$ gibcert plan
+planned changes:
+  account letsencrypt: register (account metadata missing)
+  certificate example.com: issue (certificate missing or unreadable)
+  deploy example.com/nginx: pending (certificate material not stored yet)
+
+$ gibcert apply</code></pre>
+  <p>
+    Cool, right?
+  </p>
+  <p>
+    For unattended renewals, <code>gibcert renew</code> checks all
+    your certs and reconciles their deploy targets, retrying failed
+    deployments from valid stored material without issuing another certificate.
+    Run it daily from cron (<code>0 2 * * * /usr/bin/gibcert renew</code>) or
+    use the shipped <a href="docs/systemd/">systemd timer.</a>
+  </p>
+</section>
+
+<section id="features">
+  <h2>Features</h2>
+  <div class="feature-grid">
+    <div>
+      <h3>ACME</h3>
+      <ul>
+        <li>HTTP-01, DNS-01, TLS-ALPN-01, and <code>dns-persist-01</code> challenges</li>
+        <li>Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, Buypass, SSL.com</li>
+        <li>ACME Renewal Information (ARI), ACME profiles, IP identifiers, and CA failover</li>
+        <li>Built-in RFC 2136/nsupdate, PowerDNS, manual, and standalone HTTP/TLS listeners</li>
+        <li>External DNS providers via <a href="{{.GibdnsURL}}">gibdns</a> (Cloudflare, deSEC, Gcore, or custom) and DNS alias zones</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Deployment &amp; Operations</h3>
+      <ul>
+        <li>Atomic deployment of cert, chain, fullchain, and key files with strict private-key mode checks</li>
+        <li>Native <a href="docs/remote-deploy/">remote deployment over SSH</a> with strict host-key checks, rollback, and remote hooks</li>
+        <li>Renewal and deploy groups with <code>{cert}</code>/<code>{name}</code> path templates and coalesced service reloads</li>
+        <li>Certificate dependencies (<code>requires</code> / <code>wants</code>), offline <code>plan</code>, <code>prune</code>, and CA account deactivation</li>
+        <li>Built-in local CA for private/internal TLS certificates</li>
+      </ul>
+    </div>
+    <div>
+      <h3>DANE / TLSA</h3>
+      <ul>
+        <li>Automatic TLSA record publication and key rotation</li>
+        <li>Pre-stages the next key and waits out TTL before promoting on renewal</li>
+        <li>Explicit <code>tlsa names</code> and multi-certificate <code>tlsa reconcile</code></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Portability</h3>
+      <ul>
+        <li>Single static binary, one dependency (<code>go-scfg</code>)</li>
+        <li>Linux, macOS, FreeBSD, OpenBSD, NetBSD, DragonFly BSD, illumos, Solaris, Windows, and Plan 9</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="next-steps">
+  <h2>Docs &amp; Source</h2>
+  <p>
+    Ready to dig in? Head over to the <a href="docs/">documentation</a> for the
+    usage guide, full configuration and CLI references, remote SSH deployment,
+    external DNS providers, and systemd setup, or browse the annotated
+    <a href="examples/">configuration examples</a>.
+  </p>
+  <p>
+    Development happens on <a href="{{.RepoURL}}">Gitfield</a>. Please submit
+    issues and pull requests there. Read-only mirrors are available on
+    <a href="{{.GitHubURL}}">GitHub</a> and
+    <a href="{{.OpenGitURL}}">open-git.com</a>; see the
+    <a href="source/">Source</a> page for clone URLs, the issue tracker, and
+    build instructions.
+  </p>
+</section>
+{{end}}

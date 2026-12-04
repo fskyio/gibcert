@@ -1,0 +1,18 @@
+{{define "docs-sidebar"}}
+  <aside class="docs-sidebar" aria-label="Documentation pages">
+    <input class="drawer-check" type="checkbox" id="toggle-docs-nav">
+    <label class="drawer-toggle" for="toggle-docs-nav">Documentation</label>
+    <nav class="drawer-body">
+{{- range .Sidebar}}
+{{- if .Name}}
+      <div class="sidebar-heading">{{.Name}}</div>
+{{- end}}
+      <ul class="sidebar-list">
+{{- range .Items}}
+        <li><a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Title}}</a></li>
+{{- end}}
+      </ul>
+{{- end}}
+    </nav>
+  </aside>
+{{end}}

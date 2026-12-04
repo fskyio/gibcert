@@ -1,0 +1,76 @@
+{{define "content"}}
+{{- if or .ShowPagesSidebar .ShowTOCSidebar}}
+<div class="docs-layout{{if and .ShowPagesSidebar .ShowTOCSidebar}} has-toc{{else if .ShowTOCSidebar}} toc-only{{end}}">
+{{- if .ShowPagesSidebar}}
+{{template "docs-sidebar" .}}
+{{- end}}
+{{- if .ShowTOCSidebar}}
+  <aside class="docs-toc" aria-label="{{.TOCLabel}}">
+    <input class="drawer-check" type="checkbox" id="toggle-docs-toc">
+    <label class="drawer-toggle" for="toggle-docs-toc">{{.TOCLabel}} ({{len .TOC}})</label>
+    <nav class="drawer-body">
+      <ul class="toc-list">
+{{- range .TOC}}
+        <li class="toc-l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>
+{{- end}}
+      </ul>
+    </nav>
+  </aside>
+{{- end}}
+  <article class="docs-article">
+{{- if .Breadcrumb}}
+    <p class="breadcrumb"><a href="{{.DocsIndexHref}}">Docs</a> / {{.Heading}}</p>
+{{- end}}
+    <h1>{{.Heading}}</h1>
+
+    <div class="prose">
+{{.Body}}
+    </div>
+
+{{- if or .Prev .Next}}
+    <nav class="doc-pager" aria-label="Adjacent documentation">
+      <div class="pager-prev">
+{{- if .Prev}}
+        <span class="pager-label">Previous</span>
+        <a href="{{.Prev.Href}}">{{.Prev.Title}}</a>
+{{- end}}
+      </div>
+      <div class="pager-next">
+{{- if .Next}}
+        <span class="pager-label">Next</span>
+        <a href="{{.Next.Href}}">{{.Next.Title}}</a>
+{{- end}}
+      </div>
+    </nav>
+{{- end}}
+
+    <p class="page-source">
+      Source: <a href="{{.SourceURL}}"><code>{{.SourcePath}}</code></a>
+    </p>
+  </article>
+</div>
+{{- else}}
+<article>
+  <h1>{{.Heading}}</h1>
+
+{{- if .TOC}}
+  <details class="toc-box"{{if .TOCOpen}} open{{end}}>
+    <summary>Contents ({{len .TOC}})</summary>
+    <ul class="toc-list">
+{{- range .TOC}}
+      <li class="toc-l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>
+{{- end}}
+    </ul>
+  </details>
+{{- end}}
+
+  <div class="prose">
+{{.Body}}
+  </div>
+
+  <p class="page-source">
+    Source: <a href="{{.SourceURL}}"><code>{{.SourcePath}}</code></a>
+  </p>
+</article>
+{{- end}}
+{{end}}

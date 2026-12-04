@@ -1,0 +1,44 @@
+{{define "content"}}
+<div class="docs-layout">
+{{template "docs-sidebar" .}}
+  <div class="docs-article">
+    <h1>Documentation</h1>
+
+{{- range .Groups}}
+    <section>
+      <h2>{{.Name}}</h2>
+      <dl class="doc-list">
+{{- range .Items}}
+        <dt><a href="{{.Href}}">{{.Title}}</a></dt>
+        <dd>{{.Summary}}</dd>
+{{- end}}
+      </dl>
+    </section>
+{{- end}}
+
+    <section id="manpages">
+      <h2>Manpages</h2>
+      <p>
+        <code>make install</code>, release archives, and <code>.deb</code>
+        packages install two manual pages for offline lookup:
+      </p>
+      <dl class="doc-list">
+        <dt><a href="{{.Man1URL}}"><code>gibcert(1)</code></a></dt>
+        <dd>Command-line synopsis, global flags, subcommands, and exit status.</dd>
+        <dt><a href="{{.Man5URL}}"><code>gibcert.scfg(5)</code></a></dt>
+        <dd>Configuration file grammar, blocks, directives, and defaults.</dd>
+      </dl>
+    </section>
+
+    <section id="other">
+      <h2>Other project pages</h2>
+      <ul>
+        <li><a href="{{.ExampleURL}}">Configuration Examples</a> - annotated <code>gibcert.scfg</code> snippets for common setups</li>
+        <li><a href="{{.Root}}changelog/">Changelog</a> - release history and upgrade notes</li>
+        <li><a href="{{.Root}}security/">Security</a> - vulnerability reporting and key/file handling model</li>
+        <li><a href="{{.Root}}downloads/">Downloads</a> - release archives, packages, and source builds</li>
+      </ul>
+    </section>
+  </div>
+</div>
+{{end}}

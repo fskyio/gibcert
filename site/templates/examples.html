@@ -1,0 +1,58 @@
+{{define "content"}}
+<div class="docs-layout toc-only">
+  <aside class="docs-toc" aria-label="Examples on this page">
+    <input class="drawer-check" type="checkbox" id="toggle-docs-toc">
+    <label class="drawer-toggle" for="toggle-docs-toc">Examples on this page</label>
+    <nav class="drawer-body">
+      <ul class="toc-list">
+{{- range .Examples}}
+        <li class="toc-l2"><a href="#{{.ID}}">{{.Title}}</a></li>
+{{- end}}
+        <li class="toc-l2"><a href="#more-examples">More examples</a></li>
+      </ul>
+    </nav>
+  </aside>
+
+  <div class="docs-article">
+    <h1>Configuration Examples</h1>
+    <p class="lead">
+      gibcert uses the <code>scfg</code> format: brace-delimited blocks,
+      whitespace-separated directives, and quotes only when values contain
+      spaces. Every configuration below is pulled directly from
+      <a href="{{.RepoDir}}"><code>contrib/examples/</code></a> in the
+      repository.
+    </p>
+
+{{- range .Examples}}
+    <section class="example-block" id="{{.ID}}">
+      <h2>{{.Title}} <a class="anchor" href="#{{.ID}}" aria-label="Link to section">#</a></h2>
+      <p>{{.Summary}} {{.Details}}</p>
+      <p class="example-meta">
+        Source: <a href="{{.SourceURL}}"><code>contrib/examples/{{.File}}</code></a>
+        &middot;
+        Docs: <a href="{{.DocHref}}">{{.DocLabel}}</a>
+      </p>
+      <pre><code>{{.Code}}</code></pre>
+    </section>
+{{- end}}
+
+    <section id="more-examples">
+      <h2>More examples in the repository <a class="anchor" href="#more-examples" aria-label="Link to section">#</a></h2>
+      <p>
+        Additional example configurations are shipped in
+        <a href="{{.RepoDir}}"><code>contrib/examples/</code></a>:
+      </p>
+      <dl class="doc-list">
+{{- range .More}}
+        <dt><a href="{{.SourceURL}}"><code>{{.File}}</code></a></dt>
+        <dd>{{.Summary}}</dd>
+{{- end}}
+      </dl>
+      <p>
+        See also the <a href="{{.Root}}docs/configuration/">Configuration Reference</a>
+        for every supported block and directive.
+      </p>
+    </section>
+  </div>
+</div>
+{{end}}

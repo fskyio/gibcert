@@ -1,0 +1,83 @@
+{{define "content"}}
+<h1>Source</h1>
+<p class="lead">
+  gibcert is open-source software distributed under the
+  Apache License 2.0.
+</p>
+
+<section id="repository">
+  <h2>Repository &amp; issue tracker</h2>
+  <p>
+    Development happens on <a href="{{.RepoURL}}">Gitfield</a>.
+    Please submit bug reports, feature discussions, and pull requests there:
+  </p>
+  <dl class="doc-list">
+    <dt><a href="{{.RepoURL}}">Repository</a></dt>
+    <dd>Browse source code, branches, tags, and releases on Gitfield.</dd>
+    <dt><a href="{{.RepoURL}}/issues">Issue tracker</a></dt>
+    <dd>Report bugs, suggest features, or share feedback.</dd>
+    <dt><a href="{{.RepoURL}}/pulls">Pull requests</a></dt>
+    <dd>Submit patches and fixes.</dd>
+  </dl>
+  <p>
+    Please do not report security vulnerabilities through public issue
+    trackers. See <a href="{{.Root}}security/">Security</a> for private
+    reporting channels.
+  </p>
+</section>
+
+<section id="mirrors">
+  <h2>Mirrors</h2>
+  <p>
+    Read-only mirrors of the Git repository are published at:
+  </p>
+  <ul>
+    <li><a href="{{.GitHubURL}}">GitHub</a> (<code>fskyio/gibcert</code>)</li>
+    <li><a href="{{.OpenGitURL}}">open-git.com</a> (<code>fsky/gibcert</code>)</li>
+  </ul>
+  <p>
+    Issues and pull requests are not accepted on the mirrors; please use
+    <a href="{{.RepoURL}}">Gitfield</a> instead.
+  </p>
+</section>
+
+<section id="build">
+  <h2>Build from source</h2>
+  <p>
+    gibcert requires a Go toolchain (1.26+) and has one module dependency
+    (<code>codeberg.org/emersion/go-scfg</code>).
+  </p>
+  <pre><code>git clone {{.RepoURL}}.git
+cd gibcert
+make build
+./gibcert version</code></pre>
+  <p>
+    To install the binary, shell completions (bash, zsh, fish), and manpages
+    (<code>gibcert(1)</code> and <code>gibcert.scfg(5)</code>):
+  </p>
+  <pre><code>make install PREFIX=/usr/local</code></pre>
+  <p>
+    Pass <code>DESTDIR=/path/to/stage</code> for packaging. See the
+    <a href="{{.Root}}docs/systemd/">Systemd Setup</a> guide for installing the
+    shipped renewal timer, and the <a href="{{.Root}}docs/usage/">Usage Guide</a>
+    for default config and state paths on each OS.
+  </p>
+</section>
+
+<section id="license">
+  <h2>License &amp; related projects</h2>
+  <p>
+    gibcert is licensed under the
+    <a href="{{.RepoURL}}/src/branch/main/LICENSE">Apache License 2.0</a>; see
+    <a href="{{.RepoURL}}/src/branch/main/NOTICE"><code>NOTICE</code></a> for
+    attribution. It includes vendored ACME protocol code in
+    <code>internal/acme/</code> derived from
+    <a href="https://github.com/mholt/acmez"><code>github.com/mholt/acmez</code></a>,
+    also under Apache-2.0.
+  </p>
+  <p>
+    External DNS provider binaries for Cloudflare, deSEC, Gcore, and custom
+    backends live under <a href="{{.GibdnsURL}}">gibdns</a>.
+  </p>
+</section>
+{{end}}

@@ -1,0 +1,184 @@
+{{define "release-panel"}}
+  <div class="release-header">
+    <p class="release-meta">
+      <strong><code>{{.Tag}}</code></strong>
+{{- if .Prerelease}}
+      <span class="badge badge-pre">pre-release</span>
+{{- else}}
+      <span class="badge">stable</span>
+{{- end}}
+{{- if .Published}}
+      &middot; Released {{.Published}}
+{{- end}}
+      &middot; <a href="{{.HTMLURL}}">Release page on Gitfield</a>
+{{- if .ChecksumsURL}}
+      &middot; <a href="{{.ChecksumsURL}}"><code>checksums.txt</code></a>
+{{- end}}
+    </p>
+  </div>
+
+{{- if .Assets}}
+  <div class="table-wrap">
+    <table class="downloads-table">
+      <thead>
+        <tr>
+          <th>Platform</th>
+          <th>Download &amp; SHA-256</th>
+          <th>Size</th>
+        </tr>
+      </thead>
+      <tbody>
+{{- range .Assets}}
+        <tr>
+          <td class="dl-platform">
+            <strong>{{.Platform}}</strong>
+{{- if .Arch}} <code>{{.Arch}}</code>{{end}}
+{{- if eq .Format ".deb"}} <span class="dl-fmt">.deb</span>{{end}}
+          </td>
+          <td class="dl-file">
+            <a href="{{.DownloadURL}}"><code>{{.Name}}</code></a>
+{{- if .SHA256}}
+            <div class="sha-line"><code class="sha">{{.SHA256}}</code></div>
+{{- end}}
+          </td>
+          <td class="dl-size">{{.SizeText}}</td>
+        </tr>
+{{- end}}
+      </tbody>
+    </table>
+  </div>
+{{- end}}
+
+{{- if .Changelog}}
+  <details class="toc-box release-notes">
+    <summary>Changelog for {{.Tag}}</summary>
+    <div class="prose release-notes-body">
+{{.Changelog}}
+    </div>
+{{- if .ChangelogID}}
+    <p class="release-notes-link">
+      <a href="../changelog/#{{.ChangelogID}}">View in full changelog</a>
+    </p>
+{{- end}}
+  </details>
+{{- end}}
+{{end}}
+
+{{define "content"}}
+<h1>Downloads</h1>
+
+<section id="releases">
+  <h2>Prebuilt releases</h2>
+{{- if and .Releases.Stable .Releases.Prerelease}}
+  <p>
+    Choose between the latest stable release (<code>{{.Releases.Stable.Tag}}</code>)
+    and the current pre-release (<code>{{.Releases.Prerelease.Tag}}</code>), or
+    <a href="{{.ReleasesURL}}">browse all releases on Gitfield</a>.
+  </p>
+  <div class="channel-tabs">
+    <input class="channel-radio" type="radio" name="release-channel" id="channel-stable" checked>
+    <label class="channel-tab" for="channel-stable">Stable (<code>{{.Releases.Stable.Tag}}</code>)</label>
+    <input class="channel-radio" type="radio" name="release-channel" id="channel-pre">
+    <label class="channel-tab" for="channel-pre">Pre-release (<code>{{.Releases.Prerelease.Tag}}</code>)</label>
+
+    <div class="channel-panel channel-panel-stable">
+{{template "release-panel" .Releases.Stable}}
+    </div>
+    <div class="channel-panel channel-panel-pre">
+{{template "release-panel" .Releases.Prerelease}}
+    </div>
+  </div>
+{{- else if .Releases.Stable}}
+  <p>
+    Latest release: <code>{{.Releases.Stable.Tag}}</code>. You can also
+    <a href="{{.ReleasesURL}}">browse older releases on Gitfield</a>.
+  </p>
+{{template "release-panel" .Releases.Stable}}
+{{- else if .Releases.Prerelease}}
+  <p>
+    Latest pre-release: <code>{{.Releases.Prerelease.Tag}}</code>. You can also
+    <a href="{{.ReleasesURL}}">browse all releases on Gitfield</a>.
+  </p>
+{{template "release-panel" .Releases.Prerelease}}
+{{- else}}
+  <p>
+    Every release is built with <code>CGO_ENABLED=0</code> as a single static
+    binary and published alongside <code>checksums.txt</code>.
+  </p>
+  <p>
+    <a class="action-link" href="{{.ReleasesURL}}">Browse releases on Gitfield</a>
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Format</th>
+          <th>Platforms</th>
+          <th>Architectures</th>
+          <th>Contents</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>.tar.gz</code> archives</td>
+          <td>Linux, macOS, FreeBSD, OpenBSD, NetBSD, Windows</td>
+          <td><code>amd64</code>, <code>arm64</code></td>
+          <td><code>gibcert</code> binary, sample config, examples, systemd units, shell completions, manpages</td>
+        </tr>
+        <tr>
+          <td><code>.tar.gz</code> archives</td>
+          <td>DragonFly BSD, illumos, Solaris, Plan 9</td>
+          <td><code>amd64</code></td>
+          <td><code>gibcert</code> binary, sample config, examples, systemd units, shell completions, manpages</td>
+        </tr>
+        <tr>
+          <td><code>.deb</code> packages</td>
+          <td>Debian, Ubuntu</td>
+          <td><code>amd64</code>, <code>arm64</code></td>
+          <td>Binary, <code>/etc/gibcert/gibcert.scfg</code>, <code>conf.d/</code>, systemd units, completions, gzipped manpages</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+{{- end}}
+  <p class="release-contents">
+    Tarball archives include the <code>gibcert</code> binary, sample config,
+    example configurations, systemd units, shell completions, and manpages.
+    Debian packages install the binary, <code>/etc/gibcert/gibcert.scfg</code>,
+    <code>conf.d/</code>, systemd units, completions, and gzipped manpages.
+  </p>
+</section>
+
+<section id="verify">
+  <h2>Verify checksums</h2>
+  <p>
+    Download <code>checksums.txt</code> alongside your archive or
+    <code>.deb</code> package and verify the SHA-256 digest before installing:
+  </p>
+  <pre><code>sha256sum -c --ignore-missing checksums.txt</code></pre>
+  <p>
+    On macOS or BSDs without <code>--ignore-missing</code>, compare
+    <code>shasum -a 256 &lt;file&gt;</code> (or <code>sha256 &lt;file&gt;</code>)
+    against the hash listed above or in <code>checksums.txt</code>.
+  </p>
+</section>
+
+<section id="from-source">
+  <h2>Build from source</h2>
+  <p>
+    Prefer to compile gibcert yourself? See the
+    <a href="{{.Root}}source/#build">build from source</a> instructions on the
+    <a href="{{.Root}}source/">Source</a> page.
+  </p>
+</section>
+
+<section id="dns-providers">
+  <h2>External DNS providers (gibdns)</h2>
+  <p>
+    RFC 2136/nsupdate, PowerDNS, and manual DNS-01 drivers are built into
+    gibcert. For Cloudflare, deSEC, Gcore, or custom DNS providers, install a
+    companion provider binary from <a href="{{.GibdnsURL}}">gibdns</a> and see
+    <a href="{{.Root}}docs/exec-dns-providers/">External DNS Providers</a>.
+  </p>
+</section>
+{{end}}

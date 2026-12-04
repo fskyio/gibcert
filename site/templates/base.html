@@ -1,0 +1,46 @@
+{{define "base"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}}</title>
+{{- if .Description}}
+  <meta name="description" content="{{.Description}}">
+{{- end}}
+{{- if .Canonical}}
+  <link rel="canonical" href="{{.Canonical}}">
+{{- end}}
+  <link rel="icon" href="{{.Root}}favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="64x64" href="{{.Root}}favicon.png">
+  <link rel="stylesheet" href="{{.Root}}style.css">
+</head>
+<body{{if .BodyClass}} class="{{.BodyClass}}"{{end}}>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="{{if .Root}}{{.Root}}{{else}}./{{end}}"><span class="brand-mark" aria-hidden="true">つ◕_◕つ</span> gibcert</a>
+      <nav aria-label="Primary">
+        <ul class="nav-list">
+{{- range .Nav}}
+          <li><a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a></li>
+{{- end}}
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+{{template "content" .}}
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>
+        gibcert &middot; Copyright &copy; 2026-present
+        <a href="{{.FSKYURL}}">FSKY</a> &middot;
+        Apache-2.0
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
+{{end}}

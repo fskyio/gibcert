@@ -35,8 +35,12 @@ PEBBLE_EAB_URL ?= https://127.0.0.1:14000/dir
 PEBBLE_EAB_CONFIG ?= $(CURDIR)/internal/acmeclient/testdata/pebble-eab-config.json
 PEBBLE_EAB_PID ?= $(STATE_DIR)/pebble-eab.pid
 PEBBLE_EAB_LOG ?= $(STATE_DIR)/pebble-eab.log
+SITE_OUT ?= $(CURDIR)/build/site
+SITE_BASE_URL ?= https://gibcert.fsky.io
+SITE_RELEASES_API ?= https://gitfield.org/api/v1/repos/fsky/gibcert/releases?limit=20
+SITE_ADDR ?= 127.0.0.1:8080
 
-.PHONY: help all build run install uninstall completions test test-race test-pebble-eab pebble-eab-up pebble-down lint vet fmt fmt-check tidy clean check config-check version snapshot release
+.PHONY: help all build run install uninstall completions test test-race test-pebble-eab pebble-eab-up pebble-down lint vet fmt fmt-check tidy clean check config-check version snapshot release site site-serve site-test
 
 help:
 	@printf '%s\n' \
@@ -55,6 +59,9 @@ help:
 		'  make tidy           Tidy go.mod/go.sum' \
 		'  make snapshot       Build a local GoReleaser snapshot' \
 		'  make release        Publish a GoReleaser release' \
+		'  make site           Build the static website into build/site/' \
+		'  make site-serve     Build and serve the website locally (SITE_ADDR=...)' \
+		'  make site-test      Vet and test the website generator' \
 		'  make clean          Remove build output' \
 		'  make config-check   Validate CONFIG with an isolated state dir' \
 		'' \
@@ -194,3 +201,12 @@ config-check:
 		exit 2; \
 	}
 	$(GO) run $(GOFLAGS) $(CMD) --config $(CONFIG) --state-dir $(STATE_DIR) check
+
+site:
+	cd site && $(GO) run $(GOFLAGS) . -repo $(CURDIR) -out $(SITE_OUT) -base-url $(SITE_BASE_URL) -releases-api "$(SITE_RELEASES_API)"
+
+site-serve:
+	cd site && $(GO) run $(GOFLAGS) . -repo $(CURDIR) -out $(SITE_OUT) -base-url $(SITE_BASE_URL) -releases-api "$(SITE_RELEASES_API)" -serve $(SITE_ADDR)
+
+site-test:
+	cd site && $(GO) vet $(GOFLAGS) ./... && $(GO) test $(GOFLAGS) ./...
