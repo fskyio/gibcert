@@ -60,12 +60,13 @@ commands:
   ca <command>          list, show, or export CA profiles
   dns-persist <command> manage dns-persist-01 standing records
   tlsa <command>        manage DANE TLSA records
+  ech <command>         manage TLS Encrypted Client Hello (ECH) keys
   deploy [flags] <cert> deploy stored certificate material to configured targets
   host test [NAME...]   check SSH access and deploy permissions on remote hosts
   revoke [flags] <cert> revoke a stored certificate at the CA
   delete [flags] <cert> remove local certificate state, optionally undeploying
   rename <old> <new>    rename stored certificate state
-  prune [flags]         remove stale local state (certs, accounts, CAs, account keys)
+  prune [flags]         remove stale local state (certs, ECH, accounts, CAs, account keys)
   list                  list configured certificates and local status
   show <certificate>    show certificate config and local status
   import <source> ...    import certificate material from another client or PEM files
@@ -104,6 +105,7 @@ account deactivate flags:
 
 prune flags:
   --certs               prune orphan certs that are expired, revoked, or unreadable
+  --ech                 prune orphan ECH state
   --accounts            prune accounts nothing uses
   --cas                 prune local CAs nothing uses
   --account-keys        prune superseded account key archives (newest is kept)
@@ -207,6 +209,8 @@ func run() int {
 		return cmdDNSPersist(p, args[1:])
 	case "tlsa":
 		return cmdTLSA(p, args[1:])
+	case "ech":
+		return cmdECH(p, args[1:])
 	case "deploy":
 		return cmdDeploy(p, args[1:])
 	case "host":
@@ -267,6 +271,8 @@ func cmdHelp(args []string) int {
 		fmt.Println("       gibcert dns-persist check <certificate>")
 	case "tlsa":
 		fmt.Println(tlsaReconcileUsage)
+	case "ech":
+		fmt.Println(echUsage)
 	case "deploy":
 		fmt.Println("usage: gibcert deploy [--host NAME] <certificate>")
 	case "host":
@@ -1036,6 +1042,14 @@ func cmdCheck(p *paths.Paths) int {
 		logError(err)
 		return 1
 	}
+	for _, w := range preflight.Warnings(cfg) {
+		cliLog.Warn(w)
+	}
+	if len(cfg.ECHs) > 0 {
+		fmt.Printf("ok: %d account(s), %d provider(s), %d certificate(s), %d ech(s)\n",
+			len(cfg.Accounts), len(cfg.Providers), len(cfg.Certificates), len(cfg.ECHs))
+		return 0
+	}
 	fmt.Printf("ok: %d account(s), %d provider(s), %d certificate(s)\n",
 		len(cfg.Accounts), len(cfg.Providers), len(cfg.Certificates))
 	return 0
@@ -1219,6 +1233,19 @@ func cmdApply(p *paths.Paths, args []string) int {
 		}
 		outcomes[cert.Name] = runOK
 	}
+	for _, e := range cfg.ECHs {
+		res, err := reconcileConfiguredECH(ctx, cfg, store, e, echReconcileCLIOpts{
+			out:     os.Stdout,
+			verbose: true,
+			reloads: reloads,
+		})
+		if err != nil {
+			logError(fmt.Errorf("ech %s: %w", e.Name, withRemoteHint(err)))
+			failed = true
+			continue
+		}
+		printECHReconcileSummary(os.Stdout, e.Name, res, false)
+	}
 	if errs := reloads.flush(true); len(errs) > 0 {
 		failed = true
 	}
@@ -1281,6 +1308,43 @@ func (q *reloadQueue) add(cert *config.Certificate) {
 	}
 }
 
+func (q *reloadQueue) addECH(e *config.ECH) {
+	label := "ech:" + e.Name
+	for _, cmd := range e.Reloads {
+		if _, ok := q.certs[cmd]; !ok {
+			q.order = append(q.order, cmd)
+		}
+		q.certs[cmd] = append(q.certs[cmd], label)
+	}
+}
+
+// flushSubset runs any queued commands present in cmds once, removing them
+// from the queue so a subsequent flush does not execute them again.
+func (q *reloadQueue) flushSubset(cmds []string, verbose bool) []error {
+	want := make(map[string]bool, len(cmds))
+	for _, c := range cmds {
+		want[c] = true
+	}
+	var errs []error
+	remaining := q.order[:0]
+	for _, cmd := range q.order {
+		if !want[cmd] {
+			remaining = append(remaining, cmd)
+			continue
+		}
+		if verbose {
+			fmt.Printf("reload (%s): %s\n", strings.Join(q.certs[cmd], ", "), cmd)
+		}
+		if err := deploy.RunReload(cmd, q.certs[cmd]); err != nil {
+			errs = append(errs, fmt.Errorf("reload %q: %w", cmd, err))
+			logError(errs[len(errs)-1])
+		}
+		delete(q.certs, cmd)
+	}
+	q.order = remaining
+	return errs
+}
+
 // flush runs each queued command once, in first-seen order, and returns any
 // command failures. verbose controls progress output.
 func (q *reloadQueue) flush(verbose bool) []error {
@@ -1316,6 +1380,9 @@ func planNeedsConfirmation(pl plan.Plan) bool {
 			return true
 		}
 		if strings.HasPrefix(a.Subject, "tlsa ") {
+			return true
+		}
+		if strings.HasPrefix(a.Subject, "ech-dns ") {
 			return true
 		}
 	}
@@ -1474,7 +1541,7 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	if len(work) == 0 {
+	if len(work) == 0 && len(cfg.ECHs) == 0 {
 		if verbose {
 			fmt.Println("no certificates due or deployments configured")
 		}
@@ -1603,6 +1670,33 @@ func cmdRenew(p *paths.Paths, args []string) int {
 			reloads.add(cert)
 		}
 		outcomes[cert.Name] = runOK
+		releaseLock(lk)
+	}
+	for _, e := range cfg.ECHs {
+		lk, err = lock.Acquire(store.LockPath(), 5*time.Second)
+		if err != nil {
+			logError(err)
+			reloads.flush(verbose)
+			return 1
+		}
+		out := io.Discard
+		if verbose {
+			out = os.Stdout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		res, err := reconcileConfiguredECH(ctx, cfg, store, e, echReconcileCLIOpts{
+			out:          out,
+			verbose:      verbose,
+			showUpToDate: verbose,
+			reloads:      reloads,
+		})
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ech %s: %w", e.Name, withRemoteHint(err)))
+			logError(errs[len(errs)-1])
+		} else if verbose {
+			printECHReconcileSummary(os.Stdout, e.Name, res, true)
+		}
 		releaseLock(lk)
 	}
 	// Coalesced reloads run once, after issuance and deployment work completes

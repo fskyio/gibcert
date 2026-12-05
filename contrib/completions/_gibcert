@@ -90,6 +90,7 @@ _gibcert() {
         prune)
             _arguments \
                 '--certs[prune orphan certs that are expired, revoked, or unreadable]' \
+                '--ech[prune orphan ECH state]' \
                 '--accounts[prune accounts nothing uses]' \
                 '--cas[prune local CAs nothing uses]' \
                 '--account-keys[prune superseded account key archives]' \
@@ -137,6 +138,39 @@ _gibcert() {
                     _arguments \
                         '--all[reconcile every certificate with a tlsa block]' \
                         '*: :_gibcert_certs'
+                    ;;
+                esac
+                ;;
+            esac
+            ;;
+        ech)
+            _arguments '1: :_gibcert_ech_subcmds' '*:: :->echargs'
+            case $state in
+            echargs)
+                case $words[1] in
+                show)
+                    _arguments '1: :_gibcert_echs'
+                    ;;
+                reconcile)
+                    _arguments \
+                        '--all[reconcile every configured ech block]' \
+                        '*: :_gibcert_echs'
+                    ;;
+                rotate)
+                    _arguments \
+                        '--force[discard any pending staged key and force rotation]' \
+                        '--purge-retiring[immediately drop retiring and previous keys]' \
+                        '1: :_gibcert_echs'
+                    ;;
+                deploy)
+                    _arguments \
+                        '--host[only deploy to this host]:host:_gibcert_hosts' \
+                        '1: :_gibcert_echs'
+                    ;;
+                export)
+                    _arguments \
+                        '--format[output format]:format:(b64 pem raw rdata)' \
+                        '1: :_gibcert_echs'
                     ;;
                 esac
                 ;;
@@ -218,6 +252,7 @@ _gibcert_commands() {
         'ca:list, show, or export CA profiles'
         'dns-persist:manage dns-persist-01 standing records'
         'tlsa:manage DANE TLSA records'
+        'ech:manage TLS Encrypted Client Hello (ECH) keys'
         'deploy:deploy stored certificate material to configured targets'
         'host:manage and test remote deploy hosts'
         'revoke:revoke a stored certificate at the CA'
@@ -272,6 +307,25 @@ _gibcert_tlsa_subcmds() {
     local -a subcmds
     subcmds=('reconcile:reconcile stored certificate TLSA records')
     _describe 'subcommand' subcmds
+}
+
+_gibcert_ech_subcmds() {
+    local -a subcmds
+    subcmds=(
+        'list:list configured ECH blocks and status'
+        'show:show ECH config, keys, DNS, and deploy status'
+        'reconcile:reconcile ECH keys, deployments, and DNS'
+        'rotate:rotate an ECH key immediately'
+        'deploy:deploy stored ECH material to configured targets'
+        'export:export active ECHConfigList'
+    )
+    _describe 'subcommand' subcmds
+}
+
+_gibcert_echs() {
+    local -a echs
+    echs=(${(f)"$(gibcert __complete echs 2>/dev/null)"})
+    _describe 'ech' echs
 }
 
 _gibcert_host_subcmds() {

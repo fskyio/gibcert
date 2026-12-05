@@ -1,0 +1,131 @@
+# TLS Encrypted Client Hello (ECH) example for NGINX 1.29.4+ with Cloudflare DNS.
+#
+# gibcert manages ECH keys separately from certificates using deploy-before-DNS
+# rollover:
+#   1. Generate a new key and deploy it to all local and remote targets.
+#   2. Reload the server so it can decrypt handshakes using the new key.
+#   3. Publish the new ECHConfigList in DNS HTTPS/SVCB records.
+#   4. After rotate.grace-period elapses, remove the retired key from deployed
+#      files and delete its private key from canonical state (no archiving).
+#
+# When deploy.previous is configured and no retiring key exists yet (initial
+# bootstrap or after grace-period expiry), gibcert writes a fresh, unpublished
+# standby keypair so static NGINX configs keep passing `nginx -t`:
+#
+#   server {
+#       listen 443 ssl;
+#       server_name public.example.com;
+#       ssl_certificate     /etc/nginx/tls/public.example.com/fullchain.pem;
+#       ssl_certificate_key /etc/nginx/tls/public.example.com/privkey.pem;
+#       ssl_ech_file        /etc/nginx/ech/current.ech;
+#       ssl_ech_file        /etc/nginx/ech/previous.ech;
+#   }
+#
+# If another tool (such as DNSControl or Terraform) manages your apex HTTPS
+# records, point them at an AliasMode target (`HTTPS 0 ech.example.com.`) and
+# let gibcert own `ech.example.com` in `mode replace` as shown below. To edit
+# existing HTTPS records in place instead, switch to `mode patch`.
+
+account letsencrypt {
+	ca letsencrypt
+	email admin@example.com
+}
+
+provider cloudflare {
+	type dns
+	driver exec
+	command /usr/libexec/gibdns/gibdns-cloudflare
+	zone example.com.
+
+	secret api_token {
+		file /etc/gibcert/cloudflare-token
+	}
+}
+
+# Outer SNI / retry_configs fallback certificate (must cover ech.public-name).
+certificate public.example.com {
+	account letsencrypt
+	names public.example.com
+
+	challenge dns-01 {
+		provider cloudflare
+	}
+
+	deploy nginx {
+		fullchain /etc/nginx/tls/public.example.com/fullchain.pem
+		key /etc/nginx/tls/public.example.com/privkey.pem
+		owner root
+		group www-data
+		mode 0640
+	}
+
+	reload "systemctl reload nginx"
+}
+
+# Inner site certificate served inside ECH.
+certificate app.example.com {
+	account letsencrypt
+	names app.example.com
+
+	challenge dns-01 {
+		provider cloudflare
+	}
+
+	deploy nginx {
+		fullchain /etc/nginx/tls/app.example.com/fullchain.pem
+		key /etc/nginx/tls/app.example.com/privkey.pem
+		owner root
+		group www-data
+		mode 0640
+	}
+
+	reload "systemctl reload nginx"
+}
+
+ech edge {
+	public-name public.example.com
+	max-name-length 64
+
+	key {
+		kem x25519
+	}
+
+	rotate {
+		every 24h
+		grace-period 2h
+	}
+
+	# Mode replace: gibcert owns the HTTPS RRset at ech.example.com.
+	# Pair with `HTTPS 0 ech.example.com.` AliasMode records on your site names,
+	# or publish directly on site names with alpn / ipv4hint / ipv6hint.
+	dns alias-target {
+		provider cloudflare
+		mode replace
+		type https
+		ttl 300
+		priority 1
+		target .
+		alpn h3 h2
+		names ech.example.com
+	}
+
+	# Alternative: edit existing HTTPS records in place, preserving IP hints
+	# and all other SvcParams managed outside gibcert:
+	#
+	# dns existing-sites {
+	# 	provider cloudflare
+	# 	mode patch
+	# 	type https
+	# 	names app.example.com
+	# }
+
+	deploy nginx {
+		current /etc/nginx/ech/current.ech
+		previous /etc/nginx/ech/previous.ech
+		owner root
+		group www-data
+		mode 0640
+	}
+
+	reload "systemctl reload nginx"
+}

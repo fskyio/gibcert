@@ -25,6 +25,7 @@ import (
 
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/deploy"
+	"gitfield.org/fsky/gibcert/internal/ech"
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/receive"
 	"gitfield.org/fsky/gibcert/internal/remote"
@@ -65,6 +66,17 @@ func withRemoteHint(err error) error {
 func certInstallsOnHost(cert *config.Certificate, host string) bool {
 	for _, d := range cert.Deploys {
 		if deployInstallsOn(d, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// echInstallsOnHost reports whether any deploy target of e installs on the
+// named host.
+func echInstallsOnHost(e *config.ECH, host string) bool {
+	for _, d := range e.Deploys {
+		if echDeployInstallsOn(d, host) {
 			return true
 		}
 	}
@@ -150,6 +162,31 @@ func hostTest(cfg *config.Config, store *storage.Store, hosts []*config.Host, cl
 				fmt.Fprintf(out, "  %s: ok%s\n", label, note)
 			}
 		}
+		for _, e := range cfg.ECHs {
+			material, hasKeys := hostTestECHMaterial(e, store)
+			for _, d := range e.Deploys {
+				if !echDeployInstallsOn(d, h.Name) {
+					continue
+				}
+				label := "ech/" + e.Name + "/" + d.Name
+				req := deploy.NewECHRequest(e.Name, d, material)
+				_, err := client.Check(h, req, out)
+				if err != nil {
+					allOK = false
+					fmt.Fprintf(out, "  %s: FAIL %v\n", label, err)
+					var re *remote.Error
+					if errors.As(err, &re) && re.Code == receive.CodePermission {
+						printECHPermissionHint(out, h, hello, d)
+					}
+					continue
+				}
+				note := ""
+				if !hasKeys {
+					note = " (permissions only; ECH key not generated yet)"
+				}
+				fmt.Fprintf(out, "  %s: ok%s\n", label, note)
+			}
+		}
 	}
 	return allOK
 }
@@ -161,6 +198,38 @@ func deployInstallsOn(d *config.Deploy, host string) bool {
 		}
 	}
 	return false
+}
+
+func echDeployInstallsOn(d *config.ECHDeploy, host string) bool {
+	for _, h := range d.Hosts {
+		if h == host {
+			return true
+		}
+	}
+	return false
+}
+
+func hostTestECHMaterial(e *config.ECH, store *storage.Store) (deploy.ECHMaterial, bool) {
+	ph := []byte("gibcert host test placeholder\n")
+	meta, err := store.LoadECHMeta(e.Name)
+	if err == nil {
+		if mat, berr := ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{AllowMissingStandby: true}); berr == nil {
+			real := true
+			if e.UsesPreviousDeploy() && len(mat.Previous) == 0 {
+				mat.Previous = ph
+				real = false
+			}
+			return mat, real
+		}
+	}
+	return deploy.ECHMaterial{
+		Current:   ph,
+		Previous:  ph,
+		Config:    ph,
+		ConfigPEM: ph,
+		ConfigB64: ph,
+		JSON:      ph,
+	}, false
 }
 
 // hostTestMaterial returns the stored canonical material of a certificate, or
@@ -204,8 +273,16 @@ func hostTestRequest(certName string, d *config.Deploy, m deploy.Material) (depl
 }
 
 func printPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, d *config.Deploy) {
+	printPathsPermissionHint(out, h, hello, d.Group, []string{d.Cert, d.Chain, d.Fullchain, d.Key, d.CertDER, d.KeyDER})
+}
+
+func printECHPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, d *config.ECHDeploy) {
+	printPathsPermissionHint(out, h, hello, d.Group, []string{d.Current, d.Previous, d.Config, d.ConfigPEM, d.ConfigB64, d.JSON})
+}
+
+func printPathsPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, group string, paths []string) {
 	dirs := map[string]bool{}
-	for _, p := range []string{d.Cert, d.Chain, d.Fullchain, d.Key, d.CertDER, d.KeyDER} {
+	for _, p := range paths {
 		if p != "" {
 			dirs[path.Dir(p)] = true
 		}
@@ -225,14 +302,14 @@ func printPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, d 
 	fmt.Fprintf(out, "    hint: an unprivileged deploy user needs write access to the destination.\n")
 	fmt.Fprintf(out, "    Example setup, run as root on %s (adjust names):\n", h.Name)
 	for _, dir := range sorted {
-		if d.Group != "" {
-			fmt.Fprintf(out, "      install -d -o root -g %s -m 2750 %s\n", shellQuote(d.Group), shellQuote(dir))
+		if group != "" {
+			fmt.Fprintf(out, "      install -d -o root -g %s -m 2750 %s\n", shellQuote(group), shellQuote(dir))
 		} else {
 			fmt.Fprintf(out, "      install -d -o root -m 0755 %s\n", shellQuote(dir))
 		}
 		fmt.Fprintf(out, "      setfacl -m %s %s\n", shellQuote("u:"+user+":rwx"), shellQuote(dir))
 	}
-	if d.Group != "" {
+	if group != "" {
 		fmt.Fprintf(out, "    with \"mode 0640\" in the deploy block; see docs/remote-deploy.md\n")
 	} else {
 		fmt.Fprintf(out, "    see docs/remote-deploy.md\n")

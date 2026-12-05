@@ -25,6 +25,7 @@ import (
 
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/deploy"
+	"gitfield.org/fsky/gibcert/internal/ech"
 	"gitfield.org/fsky/gibcert/internal/localca"
 	"gitfield.org/fsky/gibcert/internal/renew"
 	"gitfield.org/fsky/gibcert/internal/storage"
@@ -124,6 +125,17 @@ func Compute(cfg *config.Config, store *storage.Store, now time.Time) (Plan, err
 		}
 		p.Actions = append(p.Actions, actions...)
 	}
+
+	configuredECHs := map[string]bool{}
+	for _, e := range cfg.ECHs {
+		configuredECHs[e.Name] = true
+		actions, err := echActions(e, cfg, store, now)
+		if err != nil {
+			return p, err
+		}
+		p.Actions = append(p.Actions, actions...)
+	}
+
 	storedCerts, err := store.ListCertNames()
 	if err != nil {
 		return p, err
@@ -134,6 +146,19 @@ func Compute(cfg *config.Config, store *storage.Store, now time.Time) (Plan, err
 				Subject: "orphan certificate " + name,
 				Verb:    "review",
 				Detail:  "local state exists but certificate is not configured",
+			})
+		}
+	}
+	storedECHs, err := store.ListECHNames()
+	if err != nil {
+		return p, err
+	}
+	for _, name := range storedECHs {
+		if !configuredECHs[name] {
+			p.Actions = append(p.Actions, Action{
+				Subject: "orphan ech " + name,
+				Verb:    "review",
+				Detail:  "local state exists but ech is not configured",
 			})
 		}
 	}
@@ -496,6 +521,261 @@ func plannedFileChanges(dst, name string, data []byte, defaultMode os.FileMode, 
 
 func plannedOwnerGroupChanges(info os.FileInfo, name string, d *config.Deploy) ([]string, error) {
 	return plannedOwnerGroupChangesForOS(info, name, d)
+}
+
+func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now time.Time) ([]Action, error) {
+	d := ech.Evaluate(e, store, now)
+	if d.MetaError != nil {
+		return []Action{{
+			Subject: "ech " + e.Name,
+			Verb:    "error",
+			Detail:  "load ech metadata: " + d.MetaError.Error(),
+		}}, nil
+	}
+
+	var actions []Action
+	switch {
+	case d.Bootstrap:
+		actions = append(actions, Action{
+			Subject: "ech " + e.Name,
+			Verb:    "bootstrap",
+			Detail:  d.RotateReason,
+		})
+	case d.Rotate:
+		actions = append(actions, Action{
+			Subject: "ech " + e.Name,
+			Verb:    "rotate",
+			Detail:  d.RotateReason,
+		})
+	case d.PendingStage:
+		actions = append(actions, Action{
+			Subject: "ech " + e.Name,
+			Verb:    "resume",
+			Detail:  "complete pending ECH key rollout",
+		})
+	}
+	if d.PurgeRetire {
+		actions = append(actions, Action{
+			Subject: "ech " + e.Name,
+			Verb:    "purge",
+			Detail:  "retiring ECH key grace period elapsed",
+		})
+	}
+
+	deployActs, err := echDeployActions(e, cfg, store, d)
+	if err != nil {
+		return actions, err
+	}
+	actions = append(actions, deployActs...)
+
+	if d.DNSReconcile {
+		verb := "reconcile"
+		switch {
+		case len(e.DNS) == 0:
+			verb = "remove"
+		case d.Bootstrap:
+			verb = "bootstrap"
+		case d.Rotate || d.PendingStage:
+			verb = "publish"
+		}
+		actions = append(actions, Action{
+			Subject: "ech-dns " + e.Name,
+			Verb:    verb,
+			Detail:  d.DNSReason,
+		})
+	}
+	return actions, nil
+}
+
+func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d ech.Decision) ([]Action, error) {
+	if len(e.Deploys) == 0 {
+		return nil, nil
+	}
+	if d.Bootstrap {
+		return pendingECHDeployActions(e), nil
+	}
+	meta, err := store.LoadECHMeta(e.Name)
+	if errors.Is(err, os.ErrNotExist) {
+		return pendingECHDeployActions(e), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load ech metadata: %w", err)
+	}
+
+	var mat deploy.ECHMaterial
+	var matErr error
+	previousWillChange := false
+	if !d.Rotate {
+		mat, matErr = ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{
+			DropRetiring:        d.PurgeRetire,
+			AllowMissingStandby: true,
+		})
+		if matErr == nil && d.PurgeRetire && len(mat.Previous) == 0 {
+			previousWillChange = true
+		}
+	}
+
+	var actions []Action
+	for _, dep := range e.Deploys {
+		ad := echDeployAsDeploy(dep)
+		var req deploy.Request
+		if !d.Rotate && matErr == nil {
+			req = deploy.NewECHRequest(e.Name, dep, mat)
+		}
+		for _, host := range deploy.ECHHosts(dep) {
+			if host != "" {
+				actions = append(actions, remoteECHDeployActions(e, dep, host, cfg, meta, req, matErr, d.Rotate, previousWillChange)...)
+				continue
+			}
+			label := echTargetLabel(e, dep, "")
+			if !d.Rotate && matErr != nil {
+				actions = append(actions, Action{Subject: "deploy " + label, Verb: "error", Detail: matErr.Error()})
+				continue
+			}
+			changes, content, err := plannedECHDeployChanges(dep, mat, d.Rotate, previousWillChange)
+			if err != nil {
+				return actions, fmt.Errorf("ech %q deploy %q: %w", e.Name, dep.Name, err)
+			}
+			var unseen []string
+			if !d.Rotate && matErr == nil {
+				unseen = deploy.UnseenECHKinds(meta, req, "")
+			}
+			switch {
+			case len(changes) > 0:
+				actions = append(actions, deployTargetActions(ad, label, "update", join(changes), content, content || len(unseen) > 0)...)
+			case len(unseen) > 0 && dep.After != "":
+				actions = append(actions, deployTargetActions(ad, label, "record", strings.Join(unseen, ", ")+" not recorded as deployed", false, true)...)
+			}
+		}
+	}
+	return actions, nil
+}
+
+func pendingECHDeployActions(e *config.ECH) []Action {
+	var actions []Action
+	for _, dep := range e.Deploys {
+		for _, host := range deploy.ECHHosts(dep) {
+			actions = append(actions, Action{
+				Subject: "deploy " + echTargetLabel(e, dep, host),
+				Verb:    "pending",
+				Detail:  "ECH key material not stored yet",
+			})
+		}
+	}
+	return actions
+}
+
+func echTargetLabel(e *config.ECH, d *config.ECHDeploy, host string) string {
+	label := "ech/" + e.Name + "/" + d.Name
+	if host != "" {
+		label += "@" + host
+	}
+	return label
+}
+
+func echDeployAsDeploy(d *config.ECHDeploy) *config.Deploy {
+	return &config.Deploy{
+		Name:   d.Name,
+		Owner:  d.Owner,
+		Group:  d.Group,
+		Mode:   d.Mode,
+		Before: d.Before,
+		After:  d.After,
+	}
+}
+
+func remoteECHDeployActions(e *config.ECH, dep *config.ECHDeploy, host string, cfg *config.Config, meta *storage.ECHMeta, req deploy.Request, matErr error, allWillChange, previousWillChange bool) []Action {
+	label := echTargetLabel(e, dep, host)
+	ad := echDeployAsDeploy(dep)
+	problem := func(verb, detail string) []Action {
+		return []Action{{Subject: "deploy " + label, Verb: verb, Detail: detail}}
+	}
+	if cfg.FindHost(host) == nil {
+		return problem("error", fmt.Sprintf("host %q is not configured", host))
+	}
+	if allWillChange {
+		dests := []struct{ kind, dst string }{
+			{"ech-current", dep.Current}, {"ech-previous", dep.Previous},
+			{"ech-config", dep.Config}, {"ech-config-pem", dep.ConfigPEM},
+			{"ech-config-b64", dep.ConfigB64}, {"ech-json", dep.JSON},
+		}
+		var kinds []string
+		for _, it := range dests {
+			if it.dst != "" {
+				kinds = append(kinds, it.kind)
+			}
+		}
+		if len(kinds) == 0 {
+			return nil
+		}
+		return deployTargetActions(ad, label, "update", strings.Join(kinds, ", "), true, true)
+	}
+	if matErr != nil {
+		return problem("error", matErr.Error())
+	}
+	recorded := deploy.RecordedECHOnHost(meta, req, host)
+	unseen := append([]string(nil), recorded.Unseen...)
+	if previousWillChange && dep.Previous != "" {
+		found := false
+		for _, k := range unseen {
+			if k == "ech-previous" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			unseen = append(unseen, "ech-previous")
+		}
+	}
+	if len(unseen) == 0 && len(recorded.Attrs) == 0 && recorded.Failure == nil {
+		return nil
+	}
+	var changes []string
+	for _, k := range unseen {
+		changes = append(changes, k+" update")
+	}
+	changes = append(changes, recorded.Attrs...)
+	hooks := len(unseen) > 0
+	if recorded.Failure == nil {
+		return deployTargetActions(ad, label, "update", join(changes), hooks, hooks)
+	}
+	detail := "last attempt failed: " + recorded.Failure.Error
+	if len(changes) > 0 {
+		detail = join(changes) + "; " + detail
+	}
+	return deployTargetActions(ad, label, "retry", detail, hooks, hooks)
+}
+
+func plannedECHDeployChanges(dep *config.ECHDeploy, mat deploy.ECHMaterial, allWillChange, previousWillChange bool) ([]string, bool, error) {
+	ad := echDeployAsDeploy(dep)
+	items := []struct {
+		name       string
+		dst        string
+		data       []byte
+		mode       os.FileMode
+		willChange bool
+	}{
+		{"ech-current", dep.Current, mat.Current, 0o600, allWillChange},
+		{"ech-previous", dep.Previous, mat.Previous, 0o600, allWillChange || previousWillChange},
+		{"ech-config", dep.Config, mat.Config, 0o644, allWillChange},
+		{"ech-config-pem", dep.ConfigPEM, mat.ConfigPEM, 0o644, allWillChange},
+		{"ech-config-b64", dep.ConfigB64, mat.ConfigB64, 0o644, allWillChange},
+		{"ech-json", dep.JSON, mat.JSON, 0o600, allWillChange},
+	}
+	var changes []string
+	content := false
+	for _, it := range items {
+		if it.dst == "" || (!it.willChange && len(it.data) == 0) {
+			continue
+		}
+		itemChanges, itemContent, err := plannedFileChanges(it.dst, it.name, it.data, it.mode, ad, it.willChange)
+		if err != nil {
+			return changes, content, err
+		}
+		changes = append(changes, itemChanges...)
+		content = content || itemContent
+	}
+	return changes, content, nil
 }
 
 func join(parts []string) string {

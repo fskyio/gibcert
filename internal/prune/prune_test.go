@@ -456,3 +456,55 @@ func TestApplyDeactivatesAccountsBeforeDeletingThem(t *testing.T) {
 		t.Error("other items were not removed")
 	}
 }
+
+func TestScanAndApplyOrphanECH(t *testing.T) {
+	store := newStore(t)
+	cfg := &config.Config{
+		ECHs: []*config.ECH{{Name: "live-edge"}},
+	}
+	if err := store.SaveECHMeta("live-edge", storage.ECHMeta{Name: "live-edge"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveECHMeta("old-edge", storage.ECHMeta{
+		Name:   "old-edge",
+		Active: &storage.ECHKeyRecord{ID: "k1"},
+		DNS: []storage.ECHDNSMeta{{
+			Target: "alias",
+			Published: []storage.ECHDNSRecord{
+				{Owner: "ech.example.com.", Type: "HTTPS", Mode: "replace", RData: "1 . ech=AA=="},
+			},
+		}},
+		Deploys: []storage.CertDeployMeta{
+			{Target: "nginx", Kind: "ech-current", Path: "/etc/nginx/ech/current.ech"},
+			{Target: "nginx", Host: "edge1", Kind: "ech-current", Path: "/etc/nginx/ech/current.ech"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveECHMeta("kept-edge", storage.ECHMeta{Name: "kept-edge"}); err != nil {
+		t.Fatal(err)
+	}
+
+	report := scan(t, cfg, store, Options{ECH: true, Except: []string{"ech/kept-edge"}})
+	wantItems(t, report, map[string]bool{
+		"ech/old-edge":  true,
+		"ech/kept-edge": false,
+	})
+	joined := strings.Join(findItem(t, report, "ech/old-edge").Warnings, "\n")
+	for _, want := range []string{"1 published ECH DNS record", "1 deployed local file", "remote host(s): edge1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("ech warnings %q missing %q", joined, want)
+		}
+	}
+
+	results := Apply(context.Background(), report, store, ApplyOptions{})
+	if len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("Apply results = %+v", results)
+	}
+	if exists(store.ECHDir("old-edge")) {
+		t.Error("old-edge survived prune")
+	}
+	if !exists(store.ECHDir("live-edge")) || !exists(store.ECHDir("kept-edge")) {
+		t.Error("configured or excepted ECH was removed")
+	}
+}

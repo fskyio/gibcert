@@ -1,12 +1,16 @@
 # fish completion for gibcert
 
 function __gibcert_no_subcommand
-    set -l commands help version check plan apply issue renew account ca dns-persist tlsa deploy host revoke delete rename prune list show import completion
+    set -l commands help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion
     not __fish_seen_subcommand_from $commands
 end
 
 function __gibcert_certs
     gibcert __complete certs 2>/dev/null
+end
+
+function __gibcert_echs
+    gibcert __complete echs 2>/dev/null
 end
 
 function __gibcert_hosts
@@ -38,6 +42,7 @@ complete -c gibcert -n __gibcert_no_subcommand -a account -d 'manage ACME accoun
 complete -c gibcert -n __gibcert_no_subcommand -a ca -d 'list, show, or export CA profiles'
 complete -c gibcert -n __gibcert_no_subcommand -a dns-persist -d 'manage dns-persist-01 standing records'
 complete -c gibcert -n __gibcert_no_subcommand -a tlsa -d 'manage DANE TLSA records'
+complete -c gibcert -n __gibcert_no_subcommand -a ech -d 'manage TLS Encrypted Client Hello (ECH) keys'
 complete -c gibcert -n __gibcert_no_subcommand -a deploy -d 'deploy stored certificate material'
 complete -c gibcert -n __gibcert_no_subcommand -a host -d 'manage and test remote deploy hosts'
 complete -c gibcert -n __gibcert_no_subcommand -a revoke -d 'revoke a stored certificate at the CA'
@@ -84,6 +89,20 @@ complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and not __fish_seen_su
 complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and __fish_seen_subcommand_from reconcile' -l all -d 'reconcile every certificate with a tlsa block'
 complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and __fish_seen_subcommand_from reconcile' -a '(__gibcert_certs)'
 
+# ech subcommands and ech arg
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a list -d 'list configured ECH blocks and status'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a show -d 'show ECH config, keys, DNS, and deploy status'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a reconcile -d 'reconcile ECH keys, deployments, and DNS'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a rotate -d 'rotate an ECH key immediately'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a deploy -d 'deploy stored ECH material'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a export -d 'export active ECHConfigList'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from reconcile' -l all -d 'reconcile every configured ech block'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l force -d 'discard any pending staged key and force rotation'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l purge-retiring -d 'immediately drop retiring and previous keys'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l host -d 'only deploy to this host' -x -a '(__gibcert_hosts)'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from export' -l format -d 'output format' -x -a 'b64 pem raw rdata'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from show reconcile rotate deploy export' -a '(__gibcert_echs)'
+
 # commands that take a cert name
 complete -c gibcert -n '__fish_seen_subcommand_from show' -a '(__gibcert_certs)'
 
@@ -113,6 +132,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from delete' -a '(__gibcert_certs
 
 # prune flags
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l certs -d 'prune orphan certs that are expired, revoked, or unreadable'
+complete -c gibcert -n '__fish_seen_subcommand_from prune' -l ech -d 'prune orphan ECH state'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l accounts -d 'prune accounts nothing uses'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l cas -d 'prune local CAs nothing uses'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l account-keys -d 'prune superseded account key archives'
@@ -148,4 +168,4 @@ complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subc
 complete -c gibcert -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 
 # help subcommands
-complete -c gibcert -n '__fish_seen_subcommand_from help' -a 'help version check plan apply issue renew account ca dns-persist deploy host revoke delete rename prune list show import completion'
+complete -c gibcert -n '__fish_seen_subcommand_from help' -a 'help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion'

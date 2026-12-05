@@ -176,6 +176,12 @@ func fromBlock(block scfg.Block) (*Config, error) {
 				return nil, err
 			}
 			cfg.Hosts = append(cfg.Hosts, h)
+		case "ech":
+			e, err := parseECH(d)
+			if err != nil {
+				return nil, err
+			}
+			cfg.ECHs = append(cfg.ECHs, e)
 		default:
 			return nil, fmt.Errorf("unknown top-level directive %q", d.Name)
 		}

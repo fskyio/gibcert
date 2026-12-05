@@ -118,6 +118,28 @@ func TestServeReturnsWarningsAndInstalledKindsOnHookFailure(t *testing.T) {
 	}
 }
 
+func TestServeApplyECHKinds(t *testing.T) {
+	dir := t.TempDir()
+	mode := fs.FileMode(0o640)
+	req := deploy.Request{
+		Cert:   "ech:edge",
+		Target: "nginx",
+		Files: []deploy.File{
+			{Kind: "ech-current", Path: filepath.Join(dir, "current.ech"), Data: []byte("cur")},
+			{Kind: "ech-previous", Path: filepath.Join(dir, "previous.ech"), Data: []byte("prev")},
+		},
+		Mode: &mode,
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Serve(envelope(t, Envelope{Op: OpApply, Request: &req}), &stdout, &stderr); code != 0 {
+		t.Fatalf("Serve = %d, stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+	resp := decode(t, stdout.String())
+	if !resp.OK || resp.Protocol != ProtocolVersion || strings.Join(resp.Changed, ",") != "ech-current,ech-previous" {
+		t.Fatalf("response = %+v", resp)
+	}
+}
+
 func TestServeDoesNotLetBackgroundedHooksHoldItsOutput(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {

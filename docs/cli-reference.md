@@ -29,9 +29,9 @@ Print build version information.
 
 ### `gibcert check`
 
-Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, and standalone listen address syntax.
+Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, and standalone listen address syntax. Non-fatal warnings are logged when an `ech` block's `public-name` is not covered by any configured certificate.
 
-Success output includes the number of configured accounts, providers, and certificates.
+Success output includes the number of configured accounts, providers, certificates, and (when configured) ECH blocks.
 
 ### `gibcert plan`
 
@@ -40,18 +40,19 @@ Show what `apply` would change. The plan can include:
 - ACME account registration or update.
 - Local CA creation or renewal.
 - Certificate issuance, renewal, signing, or resigning.
-- Deploy file creation, update, mode change, owner change, or group change.
+- Deploy file creation, update, mode change, owner change, or group change (for both certificates and ECH blocks).
 - Deploy hooks that would run.
 - TLSA record reconciliation when published owners differ from the configured `tlsa` names and ports, no records were published yet, or no published record covers the stored key.
-- Orphan certificate state that exists locally but is no longer configured.
+- ECH key bootstrap, rotation, staged rollout resumption, retiring-key purge, and `HTTPS`/`SVCB` DNS updates.
+- Orphan certificate or ECH state that exists locally but is no longer configured.
 
-`plan` works offline and does not connect to remote hosts. Remote targets are planned from gibcert's deploy records: nothing is shown for a host that holds the current material, `deploy CERT/TARGET@HOST: retry (... last attempt failed: ERROR)` for a target whose last attempt failed, `update (KIND update, ...)` plus hook lines when content is owed, and `update (KIND chmod MODE / chown USER / chgrp GROUP)` without hook lines for attribute-only changes. Files changed on a remote host outside gibcert are not detected; use `gibcert deploy` to repair them.
+`plan` works offline and does not connect to remote hosts. Remote targets are planned from gibcert's deploy records: nothing is shown for a host that holds the current material, `deploy CERT/TARGET@HOST: retry (... last attempt failed: ERROR)` for a target whose last attempt failed, `update (KIND update, ...)` plus hook lines when content is owed, and `update (KIND chmod MODE / chown USER / chgrp GROUP)` without hook lines for attribute-only changes. Files changed on a remote host outside gibcert are not detected; use `gibcert deploy` (or `gibcert ech deploy`) to repair them.
 
 ### `gibcert apply [--yes]`
 
 Reconcile local state and deployed files with the config.
 
-`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, or TLSA record actions are required, issues or renews due certificates, reconciles TLSA records (see `renew`), then deploys all configured certificate material.
+`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, TLSA, or ECH DNS actions are required, issues or renews due certificates, reconciles TLSA records (see `renew`), deploys all configured certificate material, and then reconciles configured `ech` blocks (deploying ECH material and reloading services before publishing ECH DNS records).
 
 When a plan is nonempty, `apply` still reconciles every configured certificate; a failed renewal does not prevent unrelated certificates from being processed. It reports deploy targets only when their file content changed; unchanged targets are not listed. A failed deploy of a required certificate skips its dependents. `apply` applies remote mode, owner, and group changes and contacts a remote host only when its deploy records show something owed (see `renew`).
 
@@ -82,6 +83,8 @@ TLSA reconciliation likewise runs for otherwise-current certificates with a `tls
 A remote host is contacted only when its deploy records show something owed: a recorded failure for that target and host, files not recorded as installed with the current content, or a changed `owner`, `group`, or `mode`. A host that already holds the current material is not contacted and may be offline. A host with a recorded failure is retried on every run until an attempt succeeds; `renew` exits `1` meanwhile. Remote hook output is always printed to stderr with a `HOST: ` prefix, also without `--verbose`; remote warnings follow the local rules.
 
 For `requires`, a certificate that was not due and only failed its deploy or TLSA reconciliation still counts as satisfied, so its dependents proceed; the error is reported and `renew` exits `1`. A certificate that was due and failed issuance or its deploy still holds back its dependents. When `renew` stops early because the state lock could not be acquired, it still runs reload commands already queued for certificates deployed earlier in that run.
+
+Configured `ech` blocks are also reconciled after certificates (without ACME jitter): due rotations, pending staged rollouts, retiring-key purges, local/remote deploy reconciliation, and DNS `HTTPS`/`SVCB` updates are processed and any shared `reload` commands are coalesced.
 
 | Flag | Description |
 | --- | --- |
@@ -151,6 +154,47 @@ A failure while reconciling one certificate is reported with its name, and the r
 
 With `--all`, a certificate that has no stored certificate or key yet is reported as skipped rather than failed. A certificate named explicitly in that state fails.
 
+### `gibcert ech list`
+
+List configured `ech` blocks (and any orphaned stored ECH directories) with `public-name`, KEM, status, next rotation time, deploy status, and DNS status.
+
+### `gibcert ech show <name>`
+
+Show one `ech` block's configuration, active/staged/retiring/standby key metadata, active base64 `ECHConfigList`, canonical state paths, DNS target publication state, per-target/per-file deploy status, and reload commands.
+
+### `gibcert ech reconcile (--all | <name>...)`
+
+Reconcile key rotation, retiring-key purge, local/remote deployment, and DNS `HTTPS`/`SVCB` publication for the named `ech` blocks, or with `--all` for every configured `ech` block. Follows deploy-before-DNS ordering: any deploy or reload failure while a staged key is pending holds back DNS publication.
+
+| Flag | Description |
+| --- | --- |
+| `--all` | Reconcile every configured `ech` block. Cannot be combined with names. |
+
+### `gibcert ech rotate [--force] [--purge-retiring] <name>`
+
+Immediately generate and roll out a fresh ECH keypair for `<name>`, deploying to all targets, running reloads, and publishing in DNS.
+
+| Flag | Description |
+| --- | --- |
+| `--force` | Discard an already-pending staged rollout and generate a fresh key. Without `--force`, `rotate` refuses to interrupt an incomplete staged rollout. |
+| `--purge-retiring` | Emergency compromise response: immediately drop the old active and retiring keys from deployed files (writing a fresh unpublished standby key into `previous` if configured) and delete their private keys from canonical state without waiting for `rotate.grace-period`. |
+
+### `gibcert ech deploy [--host NAME] <name>`
+
+Deploy stored canonical ECH material for `<name>` to its configured deploy targets, contacting every selected remote host regardless of deploy records so drifted remote files are repaired.
+
+| Flag | Description |
+| --- | --- |
+| `--host NAME` | Restrict deployment to targets installed on `NAME`. |
+
+### `gibcert ech export [--format b64|pem|raw|rdata] <name>`
+
+Write the active (or staged) `ECHConfigList` for `<name>` to stdout.
+
+| Flag | Description |
+| --- | --- |
+| `--format FORMAT` | Output format: `b64` (default, base64 with trailing newline), `pem` (`ECHCONFIG` PEM), `raw` (binary `ECHConfigList`), or `rdata` (`ech=<base64>` for DNS zonefiles and DNSControl). |
+
 ### `gibcert deploy [--host NAME] <certificate>`
 
 Deploy stored canonical certificate material for one configured certificate to its configured deploy targets, local and remote.
@@ -165,9 +209,9 @@ This command does not issue or renew the certificate. It always contacts every s
 
 Check remote deploy hosts. With no names, every configured `host` block is tested; an unknown name is a usage error (status `2`).
 
-For each host, gibcert connects over SSH and prints one line with the result and, on success, the login user, address, remote gibcert version, and uid. It then does a dry-run installation of every deploy target that installs on that host, using the stored material of the certificate. The dry run creates no directories, writes no material, and runs no hooks: it reads the existing destination files and probes permissions by creating and removing an empty `.gibcert-probe-*` file with the target owner, group, and mode in the destination directory or its nearest existing parent. The stored material, including the private key, is still sent to the host over SSH for the comparison. A certificate that has not been issued yet is tested with placeholder material, which checks permissions only.
+For each host, gibcert connects over SSH and prints one line with the result and, on success, the login user, address, remote gibcert version, and uid. It then does a dry-run installation of every certificate and ECH deploy target that installs on that host, using the stored material. The dry run creates no directories, writes no material, and runs no hooks: it reads the existing destination files and probes permissions by creating and removing an empty `.gibcert-probe-*` file with the target owner, group, and mode in the destination directory or its nearest existing parent. The stored material, including the private key, is still sent to the host over SSH for the comparison. A certificate that has not been issued yet (or an ECH block without stored keys) is tested with placeholder material, which checks permissions only.
 
-Each target is reported as `CERT/TARGET: ok` or `CERT/TARGET: FAIL` with the reason. For permission failures gibcert also prints an example setup for an unprivileged deploy user and a pointer to [Remote deploy](remote-deploy.md).
+Each target is reported as `CERT/TARGET: ok` (or `ech/NAME/TARGET: ok`) or `FAIL` with the reason. For permission failures gibcert also prints an example setup for an unprivileged deploy user and a pointer to [Remote deploy](remote-deploy.md).
 
 The command never installs files and never runs hooks. Exit status is `0` only if every host and target is ok, otherwise `1`.
 
@@ -218,15 +262,16 @@ Rename stored certificate state and update the stored metadata name.
 
 This command does not edit the configuration file. If the old name is still configured, gibcert prints a warning so you can update the matching `certificate` block.
 
-### `gibcert prune [--certs] [--accounts] [--cas] [--account-keys] [--include-valid] [--deactivate] [--except ID]... [--dry-run] [--yes]`
+### `gibcert prune [--certs] [--ech] [--accounts] [--cas] [--account-keys] [--include-valid] [--deactivate] [--except ID]... [--dry-run] [--yes]`
 
 Remove local state the config no longer uses. Prune prints every item it examined and asks for confirmation before deleting anything. By default it only deletes local files: it does not revoke certificates, remove deployed files, edit DNS, or contact any CA. `--deactivate` is the one exception, described below.
 
-Without a category flag, prune reviews all four categories interactively. `--yes` requires at least one category flag, so an unattended run has to name what it may delete. Prune refuses to run if the config fails to load or declares no certificates, because a wrong `--config` would make every stored certificate look orphaned.
+Without a category flag, prune reviews all five categories interactively. `--yes` requires at least one category flag, so an unattended run has to name what it may delete. Prune refuses to run if the config fails to load or declares neither certificates nor ECH blocks, because a wrong `--config` would make every stored item look orphaned.
 
 | Flag | Description |
 | --- | --- |
 | `--certs` | Prune certificate state that is not in the config and is expired, revoked, or has missing or unreadable metadata. |
+| `--ech` | Prune orphan ECH state directories that are no longer configured. |
 | `--include-valid` | With `--certs`, also prune orphan certificates that are still valid. Without it they are listed and kept. |
 | `--accounts` | Prune accounts nothing uses. |
 | `--deactivate` | With `--accounts`, deactivate each account at its CA before deleting its local state. This cannot be undone. |
@@ -246,7 +291,7 @@ remove  account/ca:buypass    not in config; no remaining certificate uses it
 keep    account/custom        in use: declared in config
 ```
 
-Items are identified as `cert/NAME`, `account/NAME`, `ca/NAME`, and `account-key/ACCOUNT/FILE`. Implicit ACME accounts are named `ca:<ca>`, for example `account/ca:letsencrypt`.
+Items are identified as `cert/NAME`, `ech/NAME`, `account/NAME`, `ca/NAME`, and `account-key/ACCOUNT/FILE`. Implicit ACME accounts are named `ca:<ca>`, for example `account/ca:letsencrypt`.
 
 Accounts and local CAs are only removed when nothing that stays needs them. An account is in use when it is declared in an `account` block, when a configured certificate issues through it as primary or failover issuer (the only way an implicit `ca:<ca>` account counts), or when a certificate that stays records it in its metadata. A local CA is in use when it is declared in a `ca` block or when a certificate that stays was signed by it. What stays depends on your selection: `--except cert/NAME` also keeps the account and CA that certificate needs, and `--accounts` without `--certs` keeps every account an orphan certificate still needs.
 

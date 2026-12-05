@@ -36,7 +36,13 @@ func New(root string) *Store {
 }
 
 func (s *Store) Init() error {
-	for _, d := range []string{s.Root, filepath.Join(s.Root, "accounts"), filepath.Join(s.Root, "cas"), filepath.Join(s.Root, "certs")} {
+	for _, d := range []string{
+		s.Root,
+		filepath.Join(s.Root, "accounts"),
+		filepath.Join(s.Root, "cas"),
+		filepath.Join(s.Root, "certs"),
+		filepath.Join(s.Root, "ech"),
+	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", d, err)
 		}

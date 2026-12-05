@@ -151,6 +151,34 @@ automatically when published owners differ from the configured names and
 ports; use it to apply other tlsa changes, such as ttl or type, before the next
 renewal.
 .TP
+.B ech list
+List configured ECH blocks (and orphaned stored ECH state) with public name,
+KEM, status, next rotation time, deploy status, and DNS status.
+.TP
+.B ech show \fINAME\fR
+Show one configured ECH block, its active/staged/retiring/standby keys,
+base64 ECHConfigList, canonical paths, DNS targets, deploy targets, and reload
+commands.
+.TP
+.B ech reconcile (\fB\-\-all\fR | \fINAME\fR...)
+Reconcile key rotation, retiring\-key purge, local and remote deployments, and
+DNS HTTPS/SVCB publication for the selected ECH blocks using deploy\-before\-DNS
+ordering. A deploy or reload failure while a staged key is pending holds back
+DNS publication.
+.TP
+.B ech rotate [\fB\-\-force\fR] [\fB\-\-purge\-retiring\fR] \fINAME\fR
+Force an immediate ECH key rotation for \fINAME\fR. \fB\-\-force\fR discards an
+incomplete staged rollout and generates a fresh key. \fB\-\-purge\-retiring\fR
+immediately removes old active and retiring keys from deployed files and deletes
+their canonical private keys without waiting for rotate.grace\-period.
+.TP
+.B ech deploy [\fB\-\-host\fR \fINAME\fR] \fIECH\fR
+Deploy stored canonical ECH material to configured local and remote targets,
+contacting every selected remote host regardless of deploy records.
+.TP
+.B ech export [\fB\-\-format\fR \fIb64\fR|\fIpem\fR|\fIraw\fR|\fIrdata\fR] \fINAME\fR
+Write the active (or staged) ECHConfigList for \fINAME\fR to stdout.
+.TP
 .B deploy [\fB\-\-host\fR \fINAME\fR] \fICERTIFICATE\fR
 Deploy stored canonical material for one configured certificate to its local
 and remote deploy targets. \fB\-\-host\fR restricts the deploy to targets
@@ -194,22 +222,25 @@ Rename stored certificate state and update the stored metadata name. This does
 not edit the configuration file; if the old name is still configured, gibcert
 prints a warning.
 .TP
-.B prune [\fB\-\-certs\fR] [\fB\-\-accounts\fR] [\fB\-\-cas\fR] [\fB\-\-account\-keys\fR] [\fB\-\-include\-valid\fR] [\fB\-\-deactivate\fR] [\fB\-\-except\fR \fIID\fR]... [\fB\-\-dry\-run\fR] [\fB\-\-yes\fR]
+.B prune [\fB\-\-certs\fR] [\fB\-\-ech\fR] [\fB\-\-accounts\fR] [\fB\-\-cas\fR] [\fB\-\-account\-keys\fR] [\fB\-\-include\-valid\fR] [\fB\-\-deactivate\fR] [\fB\-\-except\fR \fIID\fR]... [\fB\-\-dry\-run\fR] [\fB\-\-yes\fR]
 Remove local state the config no longer uses, after printing every item
 examined and asking for confirmation. By default only local files are deleted:
 nothing is revoked, undeployed, removed from DNS, or reported to a CA. Without a category
 flag all categories are reviewed interactively; \fB\-\-yes\fR requires at least
-one. Refuses to run when the config fails to load or declares no certificates.
+one. Refuses to run when the config fails to load or declares neither
+certificates nor ECH blocks.
 .IP
 \fB\-\-certs\fR prunes certificates that are not in the config and are expired,
 revoked, or have missing or unreadable metadata; \fB\-\-include\-valid\fR adds
-orphans that are still valid. \fB\-\-accounts\fR prunes accounts nothing uses
-and \fB\-\-cas\fR local CAs nothing uses, where nothing means no config entry,
-no configured certificate, and no certificate that stays. \fB\-\-account\-keys\fR
-prunes superseded account\-*.key archives, keeping the newest per account.
+orphans that are still valid. \fB\-\-ech\fR prunes orphaned ECH state
+directories that are not in the config. \fB\-\-accounts\fR prunes accounts
+nothing uses and \fB\-\-cas\fR local CAs nothing uses, where nothing means no
+config entry, no configured certificate, and no certificate that stays.
+\fB\-\-account\-keys\fR prunes superseded account\-*.key archives, keeping the
+newest per account.
 .IP
 \fB\-\-except\fR keeps one item and is repeatable. Items are named cert/NAME,
-account/NAME, ca/NAME, and account\-key/ACCOUNT/FILE, as printed by
+ech/NAME, account/NAME, ca/NAME, and account\-key/ACCOUNT/FILE, as printed by
 \fB\-\-dry\-run\fR, which is read\-only. An ID matching no item is an error.
 With \fB\-\-deactivate\fR, accounts selected for removal are first deactivated at
 their CA, and keep their local state if that fails. Without it, account removal

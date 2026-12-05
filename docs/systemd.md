@@ -62,7 +62,9 @@ secret api-key {
 
 The example timer runs once per day at 03:17 and has `RandomizedDelaySec=6h`. `gibcert renew` also has its own ACME jitter, with a default maximum of 5 minutes per due certificate.
 
-Each pass also retries pending deployments and success hooks for otherwise-current certificates, without reissuing them. Deployment-only work has no ACME jitter.
+Each pass also retries pending deployments and success hooks for otherwise-current certificates, without reissuing them, and reconciles configured `ech` blocks (key rotation, retiring-key purge, deployments, and `HTTPS`/`SVCB` DNS updates). Deployment-only and ECH work have no ACME jitter.
+
+If you rotate ECH keys more frequently than once a day (for example `rotate.every 6h` or `rotate.grace-period 2h`), add a second timer running `gibcert ech reconcile --all` on a shorter interval (for example hourly) so keys rotate and expired retiring keys are purged promptly. The shared state lock prevents overlap with `gibcert renew`.
 
 The two delays solve different problems:
 

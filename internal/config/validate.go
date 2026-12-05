@@ -182,7 +182,7 @@ func (c *Config) Validate() error {
 
 	seenCert := map[string]bool{}
 	type destinationKey struct{ host, path string }
-	type destination struct{ certificate, deploy, kind string }
+	type destination struct{ owner, deploy, kind string }
 	destinations := map[destinationKey]destination{}
 	for _, cert := range c.Certificates {
 		if err := ValidateStateName(cert.Name); err != nil {
@@ -282,12 +282,12 @@ func (c *Config) Validate() error {
 					key := destinationKey{host, path}
 					if previous, ok := destinations[key]; ok {
 						if host == "" {
-							errs = append(errs, fmt.Errorf("certificate %q: deploy %q: %s destination %q collides with certificate %q deploy %q %s", cert.Name, d.Name, output.kind, path, previous.certificate, previous.deploy, previous.kind))
+							errs = append(errs, fmt.Errorf("certificate %q: deploy %q: %s destination %q collides with %s deploy %q %s", cert.Name, d.Name, output.kind, path, previous.owner, previous.deploy, previous.kind))
 						} else {
-							errs = append(errs, fmt.Errorf("certificate %q: deploy %q: %s destination %q on host %q collides with certificate %q deploy %q %s", cert.Name, d.Name, output.kind, path, host, previous.certificate, previous.deploy, previous.kind))
+							errs = append(errs, fmt.Errorf("certificate %q: deploy %q: %s destination %q on host %q collides with %s deploy %q %s", cert.Name, d.Name, output.kind, path, host, previous.owner, previous.deploy, previous.kind))
 						}
 					} else {
-						destinations[key] = destination{cert.Name, d.Name, output.kind}
+						destinations[key] = destination{fmt.Sprintf("certificate %q", cert.Name), d.Name, output.kind}
 					}
 				}
 			}
@@ -311,6 +311,45 @@ func (c *Config) Validate() error {
 	}
 
 	errs = append(errs, validateDependencies(c.Certificates)...)
+
+	seenECH := map[string]bool{}
+	echDNSOwners := map[string]string{}
+	for _, e := range c.ECHs {
+		if seenECH[e.Name] {
+			errs = append(errs, fmt.Errorf("duplicate ech %q", e.Name))
+			continue
+		}
+		seenECH[e.Name] = true
+		errs = append(errs, validateECH(e, providers, c, echDNSOwners)...)
+		for _, d := range e.Deploys {
+			targets := slices.Compact(slices.Sorted(slices.Values(d.Hosts)))
+			if len(targets) == 0 {
+				targets = []string{""}
+			}
+			for _, output := range []struct{ kind, path string }{
+				{"current", d.Current}, {"previous", d.Previous},
+				{"config", d.Config}, {"config-pem", d.ConfigPEM},
+				{"config-b64", d.ConfigB64}, {"json", d.JSON},
+			} {
+				if output.path == "" {
+					continue
+				}
+				path := filepath.Clean(output.path)
+				for _, host := range targets {
+					key := destinationKey{host, path}
+					if previous, ok := destinations[key]; ok {
+						if host == "" {
+							errs = append(errs, fmt.Errorf("ech %q: deploy %q: %s destination %q collides with %s deploy %q %s", e.Name, d.Name, output.kind, path, previous.owner, previous.deploy, previous.kind))
+						} else {
+							errs = append(errs, fmt.Errorf("ech %q: deploy %q: %s destination %q on host %q collides with %s deploy %q %s", e.Name, d.Name, output.kind, path, host, previous.owner, previous.deploy, previous.kind))
+						}
+					} else {
+						destinations[key] = destination{fmt.Sprintf("ech %q", e.Name), d.Name, output.kind}
+					}
+				}
+			}
+		}
+	}
 
 	return errors.Join(errs...)
 }

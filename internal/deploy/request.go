@@ -29,7 +29,7 @@ import (
 
 // fileKinds lists every kind of material a deploy target can install, in
 // installation order.
-var fileKinds = [6]struct {
+var fileKinds = []struct {
 	name        string
 	defaultMode fs.FileMode
 	hookEnv     string
@@ -40,6 +40,12 @@ var fileKinds = [6]struct {
 	{"key", 0o600, "GIBCERT_KEY_PATH"},
 	{"cert-der", 0o644, "GIBCERT_CERT_DER_PATH"},
 	{"key-der", 0o600, "GIBCERT_KEY_DER_PATH"},
+	{"ech-current", 0o600, "GIBCERT_ECH_CURRENT_PATH"},
+	{"ech-previous", 0o600, "GIBCERT_ECH_PREVIOUS_PATH"},
+	{"ech-config", 0o644, "GIBCERT_ECH_CONFIG_PATH"},
+	{"ech-config-pem", 0o644, "GIBCERT_ECH_CONFIG_PEM_PATH"},
+	{"ech-config-b64", 0o644, "GIBCERT_ECH_CONFIG_B64_PATH"},
+	{"ech-json", 0o600, "GIBCERT_ECH_JSON_PATH"},
 }
 
 func validKind(kind string) bool {
@@ -52,7 +58,11 @@ func validKind(kind string) bool {
 }
 
 func privateKind(kind string) bool {
-	return kind == "key" || kind == "key-der"
+	switch kind {
+	case "key", "key-der", "ech-current", "ech-previous", "ech-json":
+		return true
+	}
+	return false
 }
 
 // Material is the canonical PEM material of one certificate.
@@ -217,9 +227,17 @@ func (r Request) Records(host string, at time.Time) []storage.CertDeployMeta {
 // UnseenKinds returns the kinds of r that meta does not record as already
 // installed, with identical content, on host.
 func UnseenKinds(meta *storage.CertMeta, r Request, host string) []string {
+	var deploys []storage.CertDeployMeta
+	if meta != nil {
+		deploys = meta.Deploys
+	}
+	return unseenKindsSlice(deploys, r, host)
+}
+
+func unseenKindsSlice(deploys []storage.CertDeployMeta, r Request, host string) []string {
 	var kinds []string
 	for _, rec := range r.Records(host, time.Time{}) {
-		if !deployRecordCurrent(meta, rec) {
+		if !deployRecordCurrentSlice(deploys, rec) {
 			kinds = append(kinds, rec.Kind)
 		}
 	}
@@ -248,18 +266,22 @@ func (h HostRecord) Current() bool {
 // the request leaves unset is not compared: the receiver leaves it alone, so
 // whatever was recorded before still holds.
 func RecordedOnHost(meta *storage.CertMeta, r Request, host string) HostRecord {
-	h := HostRecord{Unseen: UnseenKinds(meta, r, host)}
 	if meta == nil {
-		return h
+		return recordedOnHostSlices(nil, nil, r, host)
 	}
-	for i := range meta.DeployFailures {
-		if f := &meta.DeployFailures[i]; f.Target == r.Target && f.Host == host {
+	return recordedOnHostSlices(meta.Deploys, meta.DeployFailures, r, host)
+}
+
+func recordedOnHostSlices(deploys []storage.CertDeployMeta, failures []storage.CertDeployFailure, r Request, host string) HostRecord {
+	h := HostRecord{Unseen: unseenKindsSlice(deploys, r, host)}
+	for i := range failures {
+		if f := &failures[i]; f.Target == r.Target && f.Host == host {
 			h.Failure = f
 			break
 		}
 	}
 	for _, want := range r.Records(host, time.Time{}) {
-		for _, rec := range meta.Deploys {
+		for _, rec := range deploys {
 			if rec.Target != want.Target || rec.Host != want.Host || rec.Kind != want.Kind || rec.Path != want.Path {
 				continue
 			}

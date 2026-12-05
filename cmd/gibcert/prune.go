@@ -29,7 +29,7 @@ import (
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
-const pruneUsage = "usage: gibcert prune [--certs] [--accounts] [--cas] [--account-keys] [--include-valid] [--deactivate] [--except ID]... [--dry-run] [--yes]"
+const pruneUsage = "usage: gibcert prune [--certs] [--ech] [--accounts] [--cas] [--account-keys] [--include-valid] [--deactivate] [--except ID]... [--dry-run] [--yes]"
 
 func cmdPrune(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("prune", flag.ContinueOnError)
@@ -41,6 +41,7 @@ func cmdPrune(p *paths.Paths, args []string) int {
 	yes := false
 	deactivate := false
 	fs.BoolVar(&opts.Certs, "certs", false, "prune orphan certificates that are expired, revoked, or unreadable")
+	fs.BoolVar(&opts.ECH, "ech", false, "prune orphan ECH state")
 	fs.BoolVar(&opts.Accounts, "accounts", false, "prune accounts nothing uses")
 	fs.BoolVar(&opts.CAs, "cas", false, "prune local CAs nothing uses")
 	fs.BoolVar(&opts.AccountKeys, "account-keys", false, "prune superseded account key archives")
@@ -58,14 +59,14 @@ func cmdPrune(p *paths.Paths, args []string) int {
 	}
 	opts.Except = except
 
-	if !(opts.Certs || opts.Accounts || opts.CAs || opts.AccountKeys) {
+	if !(opts.Certs || opts.ECH || opts.Accounts || opts.CAs || opts.AccountKeys) {
 		// Without a selection, review everything interactively. An unattended
 		// run has to name what it may delete.
 		if yes {
-			logErrorMessage("--yes requires naming what to prune: --certs, --accounts, --cas, or --account-keys")
+			logErrorMessage("--yes requires naming what to prune: --certs, --ech, --accounts, --cas, or --account-keys")
 			return 2
 		}
-		opts.Certs, opts.Accounts, opts.CAs, opts.AccountKeys = true, true, true, true
+		opts.Certs, opts.ECH, opts.Accounts, opts.CAs, opts.AccountKeys = true, true, true, true, true
 	}
 	if opts.IncludeValid && !opts.Certs {
 		logErrorMessage("--include-valid requires --certs")

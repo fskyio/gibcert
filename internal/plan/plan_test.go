@@ -16,12 +16,14 @@
 package plan
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -29,8 +31,10 @@ import (
 	"testing"
 	"time"
 
+	"gitfield.org/fsky/gibcert/internal/challenge"
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/deploy"
+	"gitfield.org/fsky/gibcert/internal/ech"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
@@ -507,4 +511,203 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+type noopPlanDNSEditor struct{}
+
+func (noopPlanDNSEditor) AddRecord(context.Context, challenge.EditRequest) error {
+	return nil
+}
+
+func (noopPlanDNSEditor) RemoveRecord(context.Context, challenge.EditRequest) error {
+	return nil
+}
+
+func (noopPlanDNSEditor) ReplaceRRSet(_ context.Context, rrset challenge.RRSet, _ challenge.ReplaceOptions) (int, error) {
+	return rrset.TTL, nil
+}
+
+func TestComputePlansECHBootstrapRotatePurgeAndOrphan(t *testing.T) {
+	root := t.TempDir()
+	store := storage.New(filepath.Join(root, "state"))
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cfg := &config.Config{
+		Providers: []*config.Provider{{Name: "dns", Driver: "exec"}},
+		ECHs: []*config.ECH{{
+			Name:          "edge",
+			PublicName:    "public.example.com",
+			MaxNameLength: 64,
+			Key:           config.ECHKeySpec{KEM: "x25519"},
+			Rotate: config.ECHRotateSpec{
+				Every:       24 * time.Hour,
+				GracePeriod: 2 * time.Hour,
+			},
+			DNS: []*config.ECHDNS{{
+				Name:     "alias",
+				Provider: "dns",
+				Mode:     "replace",
+				Type:     "https",
+				TTL:      300,
+				Priority: 1,
+				Target:   ".",
+				Names:    []string{"ech.example.com"},
+			}},
+			Deploys: []*config.ECHDeploy{{
+				Name:     "nginx",
+				Current:  filepath.Join(root, "ech", "current.ech"),
+				Previous: filepath.Join(root, "ech", "previous.ech"),
+			}},
+		}},
+	}
+
+	// Bootstrap plan before any ECH key exists.
+	pl, err := Compute(cfg, store, t0)
+	if err != nil {
+		t.Fatalf("Compute bootstrap: %v", err)
+	}
+	got := renderActions(pl.Actions)
+	for _, want := range []string{
+		"ech edge:bootstrap:no active ECH key",
+		"deploy ech/edge/nginx:pending:ECH key material not stored yet",
+		"ech-dns edge:bootstrap:ECH DNS records not published",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("bootstrap actions:\n%s\nmissing %q", got, want)
+		}
+	}
+
+	// Reconcile once, then verify steady-state plan is empty.
+	ef := func(*config.Provider, io.Writer) (challenge.DNSEditor, error) {
+		return noopPlanDNSEditor{}, nil
+	}
+	if _, err := ech.Reconcile(context.Background(), cfg, store, cfg.ECHs[0], ech.ReconcileOptions{
+		Now:           t0,
+		EditorFactory: ef,
+	}); err != nil {
+		t.Fatalf("Reconcile bootstrap: %v", err)
+	}
+	pl, err = Compute(cfg, store, t0.Add(time.Hour))
+	if err != nil || !pl.Empty() {
+		t.Fatalf("steady state: err=%v actions:\n%s", err, renderActions(pl.Actions))
+	}
+
+	// Rotation due after 24h.
+	t1 := t0.Add(25 * time.Hour)
+	pl, err = Compute(cfg, store, t1)
+	if err != nil {
+		t.Fatalf("Compute rotate: %v", err)
+	}
+	got = renderActions(pl.Actions)
+	for _, want := range []string{
+		"ech edge:rotate:rotation interval elapsed",
+		"deploy ech/edge/nginx:update:ech-current update, ech-previous update",
+		"ech-dns edge:publish:publish rotated ECHConfig",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("rotate actions:\n%s\nmissing %q", got, want)
+		}
+	}
+
+	// Reconcile rotation so retiring key exists, then advance past grace period.
+	if _, err := ech.Reconcile(context.Background(), cfg, store, cfg.ECHs[0], ech.ReconcileOptions{
+		Now:           t1,
+		EditorFactory: ef,
+	}); err != nil {
+		t.Fatalf("Reconcile rotate: %v", err)
+	}
+	pl, err = Compute(cfg, store, t1.Add(3*time.Hour))
+	if err != nil {
+		t.Fatalf("Compute purge: %v", err)
+	}
+	got = renderActions(pl.Actions)
+	for _, want := range []string{
+		"ech edge:purge:retiring ECH key grace period elapsed",
+		"deploy ech/edge/nginx:update:ech-previous update",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("purge actions:\n%s\nmissing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "ech-dns edge") {
+		t.Fatalf("purge should not touch DNS:\n%s", got)
+	}
+
+	// Orphan ECH state is reported for review.
+	if err := os.MkdirAll(store.ECHDir("old-edge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pl, err = Compute(cfg, store, t1.Add(30*time.Minute))
+	if err != nil {
+		t.Fatalf("Compute orphan: %v", err)
+	}
+	if got := renderActions(pl.Actions); !strings.Contains(got, "orphan ech old-edge:review:local state exists but ech is not configured") {
+		t.Fatalf("orphan actions:\n%s", got)
+	}
+}
+
+func TestComputePlansECHRemoteRetryAndPendingStage(t *testing.T) {
+	root := t.TempDir()
+	store := storage.New(filepath.Join(root, "state"))
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cfg := &config.Config{
+		Hosts: []*config.Host{{Name: "web1", Address: "web1.example.net"}},
+		ECHs: []*config.ECH{{
+			Name:          "edge",
+			PublicName:    "public.example.com",
+			MaxNameLength: 64,
+			Key:           config.ECHKeySpec{KEM: "x25519"},
+			Rotate:        config.ECHRotateSpec{Every: 24 * time.Hour, GracePeriod: 24 * time.Hour},
+			Deploys: []*config.ECHDeploy{{
+				Name:    "nginx",
+				Hosts:   []string{"web1"},
+				Current: "/etc/nginx/ech/current.ech",
+			}},
+		}},
+	}
+	kp, err := ech.Generate(ech.GenerateParams{PublicName: "public.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteECHKeyFiles("edge", "k1", kp.PrivateKey, kp.Config); err != nil {
+		t.Fatal(err)
+	}
+	b64, err := kp.ConfigListBase64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveECHMeta("edge", storage.ECHMeta{
+		Name: "edge",
+		Staged: &storage.ECHKeyRecord{
+			ID: "k1", ConfigID: kp.ConfigID, KEM: kp.KEM, KEMID: kp.KEMID,
+			PublicName: kp.PublicName, MaxNameLength: 64,
+			CipherSuites:  []string{"hkdf-sha256/aes-128-gcm", "hkdf-sha256/chacha20-poly1305"},
+			CreatedAt:     t0,
+			ConfigListB64: b64,
+		},
+		DeployFailures: []storage.CertDeployFailure{{
+			Target: "nginx", Host: "web1", Since: t0, At: t0, Error: "ssh timed out",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl, err := Compute(cfg, store, t0.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	got := renderActions(pl.Actions)
+	for _, want := range []string{
+		"ech edge:resume:complete pending ECH key rollout",
+		"deploy ech/edge/nginx@web1:retry:ech-current update; last attempt failed: ssh timed out",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("actions:\n%s\nmissing %q", got, want)
+		}
+	}
 }

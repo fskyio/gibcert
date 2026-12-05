@@ -51,7 +51,7 @@ _gibcert() {
         cword=$COMP_CWORD
     }
 
-    local commands="help version check plan apply issue renew account ca dns-persist tlsa deploy host revoke delete rename prune list show import completion"
+    local commands="help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion"
 
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=($(compgen -W "$commands" -- "$cur"))
@@ -86,7 +86,7 @@ _gibcert() {
         esac
         ;;
     prune)
-        COMPREPLY=($(compgen -W "--certs --accounts --cas --account-keys --include-valid --deactivate --except --dry-run --yes" -- "$cur"))
+        COMPREPLY=($(compgen -W "--certs --ech --accounts --cas --account-keys --include-valid --deactivate --except --dry-run --yes" -- "$cur"))
         ;;
     account)
         case $cword in
@@ -115,6 +115,50 @@ _gibcert() {
             else
                 COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
             fi
+            ;;
+        esac
+        ;;
+    ech)
+        case $cword in
+        2) COMPREPLY=($(compgen -W "list show reconcile rotate deploy export" -- "$cur")) ;;
+        *)
+            case ${words[2]} in
+            show)
+                COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                ;;
+            reconcile)
+                if [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--all" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            rotate)
+                if [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--force --purge-retiring" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            deploy)
+                if [[ $prev == --host ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--host" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            export)
+                if [[ $prev == --format ]]; then
+                    COMPREPLY=($(compgen -W "b64 pem raw rdata" -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--format" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            esac
             ;;
         esac
         ;;
@@ -227,6 +271,7 @@ _gibcert() {
         prune)
             _arguments \
                 '--certs[prune orphan certs that are expired, revoked, or unreadable]' \
+                '--ech[prune orphan ECH state]' \
                 '--accounts[prune accounts nothing uses]' \
                 '--cas[prune local CAs nothing uses]' \
                 '--account-keys[prune superseded account key archives]' \
@@ -274,6 +319,39 @@ _gibcert() {
                     _arguments \
                         '--all[reconcile every certificate with a tlsa block]' \
                         '*: :_gibcert_certs'
+                    ;;
+                esac
+                ;;
+            esac
+            ;;
+        ech)
+            _arguments '1: :_gibcert_ech_subcmds' '*:: :->echargs'
+            case $state in
+            echargs)
+                case $words[1] in
+                show)
+                    _arguments '1: :_gibcert_echs'
+                    ;;
+                reconcile)
+                    _arguments \
+                        '--all[reconcile every configured ech block]' \
+                        '*: :_gibcert_echs'
+                    ;;
+                rotate)
+                    _arguments \
+                        '--force[discard any pending staged key and force rotation]' \
+                        '--purge-retiring[immediately drop retiring and previous keys]' \
+                        '1: :_gibcert_echs'
+                    ;;
+                deploy)
+                    _arguments \
+                        '--host[only deploy to this host]:host:_gibcert_hosts' \
+                        '1: :_gibcert_echs'
+                    ;;
+                export)
+                    _arguments \
+                        '--format[output format]:format:(b64 pem raw rdata)' \
+                        '1: :_gibcert_echs'
                     ;;
                 esac
                 ;;
@@ -355,6 +433,7 @@ _gibcert_commands() {
         'ca:list, show, or export CA profiles'
         'dns-persist:manage dns-persist-01 standing records'
         'tlsa:manage DANE TLSA records'
+        'ech:manage TLS Encrypted Client Hello (ECH) keys'
         'deploy:deploy stored certificate material to configured targets'
         'host:manage and test remote deploy hosts'
         'revoke:revoke a stored certificate at the CA'
@@ -411,6 +490,25 @@ _gibcert_tlsa_subcmds() {
     _describe 'subcommand' subcmds
 }
 
+_gibcert_ech_subcmds() {
+    local -a subcmds
+    subcmds=(
+        'list:list configured ECH blocks and status'
+        'show:show ECH config, keys, DNS, and deploy status'
+        'reconcile:reconcile ECH keys, deployments, and DNS'
+        'rotate:rotate an ECH key immediately'
+        'deploy:deploy stored ECH material to configured targets'
+        'export:export active ECHConfigList'
+    )
+    _describe 'subcommand' subcmds
+}
+
+_gibcert_echs() {
+    local -a echs
+    echs=(${(f)"$(gibcert __complete echs 2>/dev/null)"})
+    _describe 'ech' echs
+}
+
 _gibcert_host_subcmds() {
     local -a subcmds
     subcmds=('test:check SSH access and deploy permissions on remote hosts')
@@ -433,12 +531,16 @@ _gibcert
 const fishCompletion = `# fish completion for gibcert
 
 function __gibcert_no_subcommand
-    set -l commands help version check plan apply issue renew account ca dns-persist tlsa deploy host revoke delete rename prune list show import completion
+    set -l commands help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion
     not __fish_seen_subcommand_from $commands
 end
 
 function __gibcert_certs
     gibcert __complete certs 2>/dev/null
+end
+
+function __gibcert_echs
+    gibcert __complete echs 2>/dev/null
 end
 
 function __gibcert_hosts
@@ -470,6 +572,7 @@ complete -c gibcert -n __gibcert_no_subcommand -a account -d 'manage ACME accoun
 complete -c gibcert -n __gibcert_no_subcommand -a ca -d 'list, show, or export CA profiles'
 complete -c gibcert -n __gibcert_no_subcommand -a dns-persist -d 'manage dns-persist-01 standing records'
 complete -c gibcert -n __gibcert_no_subcommand -a tlsa -d 'manage DANE TLSA records'
+complete -c gibcert -n __gibcert_no_subcommand -a ech -d 'manage TLS Encrypted Client Hello (ECH) keys'
 complete -c gibcert -n __gibcert_no_subcommand -a deploy -d 'deploy stored certificate material'
 complete -c gibcert -n __gibcert_no_subcommand -a host -d 'manage and test remote deploy hosts'
 complete -c gibcert -n __gibcert_no_subcommand -a revoke -d 'revoke a stored certificate at the CA'
@@ -516,6 +619,20 @@ complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and not __fish_seen_su
 complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and __fish_seen_subcommand_from reconcile' -l all -d 'reconcile every certificate with a tlsa block'
 complete -c gibcert -n '__fish_seen_subcommand_from tlsa; and __fish_seen_subcommand_from reconcile' -a '(__gibcert_certs)'
 
+# ech subcommands and ech arg
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a list -d 'list configured ECH blocks and status'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a show -d 'show ECH config, keys, DNS, and deploy status'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a reconcile -d 'reconcile ECH keys, deployments, and DNS'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a rotate -d 'rotate an ECH key immediately'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a deploy -d 'deploy stored ECH material'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a export -d 'export active ECHConfigList'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from reconcile' -l all -d 'reconcile every configured ech block'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l force -d 'discard any pending staged key and force rotation'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l purge-retiring -d 'immediately drop retiring and previous keys'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l host -d 'only deploy to this host' -x -a '(__gibcert_hosts)'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from export' -l format -d 'output format' -x -a 'b64 pem raw rdata'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from show reconcile rotate deploy export' -a '(__gibcert_echs)'
+
 # commands that take a cert name
 complete -c gibcert -n '__fish_seen_subcommand_from show' -a '(__gibcert_certs)'
 
@@ -545,6 +662,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from delete' -a '(__gibcert_certs
 
 # prune flags
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l certs -d 'prune orphan certs that are expired, revoked, or unreadable'
+complete -c gibcert -n '__fish_seen_subcommand_from prune' -l ech -d 'prune orphan ECH state'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l accounts -d 'prune accounts nothing uses'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l cas -d 'prune local CAs nothing uses'
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l account-keys -d 'prune superseded account key archives'
@@ -580,7 +698,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subc
 complete -c gibcert -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 
 # help subcommands
-complete -c gibcert -n '__fish_seen_subcommand_from help' -a 'help version check plan apply issue renew account ca dns-persist deploy host revoke delete rename prune list show import completion'
+complete -c gibcert -n '__fish_seen_subcommand_from help' -a 'help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion'
 `
 
 func cmdCompletion(args []string) int {
@@ -626,6 +744,23 @@ func cmdInternalComplete(p *paths.Paths, args []string) int {
 		}
 		store := storage.New(p.State)
 		if storageNames, err := store.ListCertNames(); err == nil {
+			for _, name := range storageNames {
+				if _, ok := seen[name]; !ok {
+					fmt.Println(name)
+				}
+			}
+		}
+	case "echs":
+		seen := make(map[string]struct{})
+		cfg, _ := config.Load(p.Config)
+		if cfg != nil {
+			for _, e := range cfg.ECHs {
+				fmt.Println(e.Name)
+				seen[e.Name] = struct{}{}
+			}
+		}
+		store := storage.New(p.State)
+		if storageNames, err := store.ListECHNames(); err == nil {
 			for _, name := range storageNames {
 				if _, ok := seen[name]; !ok {
 					fmt.Println(name)

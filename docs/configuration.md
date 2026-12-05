@@ -50,6 +50,7 @@ Top-level directives are:
 - `group`
 - `host`
 - `certificate`
+- `ech`
 
 Unknown top-level directives are rejected.
 
@@ -876,6 +877,105 @@ If a DNS provider or network failure interrupts TLSA publishing after certificat
 ### Supported DNS drivers
 
 The `manual` driver does not implement persistent record edits and cannot be used as a TLSA provider. Use `exec`, `nsupdate`/`rfc2136`, or `powerdns`/`pdns`. See [External DNS Providers](exec-dns-providers.md) for the gibdns exec binding covering both ACME challenge TXT records and persistent record edits like TLSA.
+
+## `ech`
+
+Declares a managed TLS Encrypted Client Hello (ECH, RFC 9849) key set, its rotation policy, optional DNS `HTTPS`/`SVCB` publication targets, and local or remote deploy targets. ECH blocks are top-level because a single ECH key set often covers multiple virtual hosts and rotates on a much shorter cadence than X.509 certificates.
+
+```scfg
+ech edge {
+  public-name public.example.com
+  max-name-length 64
+
+  key {
+    kem x25519
+    cipher-suite hkdf-sha256 aes-128-gcm
+    cipher-suite hkdf-sha256 chacha20-poly1305
+  }
+
+  rotate {
+    every 24h
+    grace-period 2h
+  }
+
+  dns alias-target {
+    provider cloudflare
+    mode replace
+    type https
+    ttl 300
+    priority 1
+    target .
+    alpn h3 h2
+    names ech.example.com
+  }
+
+  deploy nginx {
+    current /etc/nginx/ech/current.ech
+    previous /etc/nginx/ech/previous.ech
+    owner root
+    group www-data
+    mode 0640
+  }
+
+  reload "systemctl reload nginx"
+}
+```
+
+Top-level directives inside `ech NAME { ... }`:
+
+| Directive | Description |
+| --- | --- |
+| `public-name HOSTNAME` | Required. Outer SNI hostname encoded in the `ECHConfig` and presented during ECH `retry_configs` fallback. Wildcards and IP addresses are rejected. `gibcert check` warns if no configured `certificate` covers this hostname. |
+| `max-name-length N` | Maximum inner SNI padding length in `1..255`. Default is `64`. |
+| `key { ... }` | Optional HPKE key parameters. `kem` selects `x25519` (default), `p256`, `p384`, or `mlkem768-x25519`. `cipher-suite KDF AEAD` is repeatable (`hkdf-sha256`, `hkdf-sha384`, `hkdf-sha512` with `aes-128-gcm`, `aes-256-gcm`, `chacha20-poly1305`); defaults to `hkdf-sha256/aes-128-gcm` and `hkdf-sha256/chacha20-poly1305`. `mlkem768-x25519` cannot be deployed as RFC 9934 PEM (`current`/`previous`); use `json` or `config*` outputs. |
+| `rotate { ... }` | Optional rotation schedule. `every DURATION` sets the rotation interval (default `24h`, minimum `1m`). `grace-period DURATION` sets how long a retired key stays deployed for decryption after DNS flips (default equal to `every`, minimum `1m`). |
+| `dns NAME { ... }` | Optional, repeatable. Publishes the active `ECHConfigList` to DNS `HTTPS` or `SVCB` records. Omit all `dns` blocks for deploy-only management with `gibcert ech export`. |
+| `deploy NAME { ... }` | Optional, repeatable. Installs rendered ECH files locally or on remote `host` entries. |
+| `reload COMMAND` | Optional, repeatable. Coalesced local reload command. When a staged key is about to be published in DNS, `gibcert` flushes `reload` after deployment and before updating DNS; a reload failure holds back DNS publication. |
+
+### `ech` `dns` block
+
+| Directive | Description |
+| --- | --- |
+| `provider NAME` | Required. DNS provider name. `mode replace` supports `exec`, `powerdns`/`pdns`, and `rfc2136`/`nsupdate`. `mode patch` requires RRset reads and supports `exec` and `powerdns`/`pdns`. |
+| `mode replace\|patch` | Ownership mode. Default is `replace`. In `replace` mode, gibcert owns the entire RRset and removes stale owners previously published by gibcert when dropped from config. In `patch` mode, gibcert reads the existing RRset, preserves all non-`ech` parameters (`alpn`, `ipv4hint`, `ipv6hint`, `port`, etc.), updates only `ech=` on ServiceMode (`priority > 0`) records using conditional `if_revision` retries, and refuses missing RRsets, AliasMode-only (`priority 0`) RRsets, or existing TTLs `>= rotate.grace-period`. |
+| `type https\|svcb` | DNS record type. Default is `https`. |
+| `scheme NAME` | Required when `type svcb` (for example `dns` or `smtp`). Rejected for `type https`. |
+| `port N` | Service port in `1..65535`. Optional for `https` (default `443`; non-443 publishes under `_<port>._https.<name>`). Required for `svcb` (publishes under `_<port>._<scheme>.<name>`). |
+| `ttl SECONDS` | Record TTL. Must be `< rotate.grace-period`. Default is `300` in `replace` mode; omitted in `patch` mode to preserve the existing RRset TTL. |
+| `priority N` | `replace` mode only. ServiceMode priority in `1..65535` (default `1`). |
+| `target NAME` | `replace` mode only. SvcTargetName (default `.`). |
+| `alpn PROTO...` | `replace` mode only. Repeatable ALPN protocol IDs (for example `h3 h2`). |
+| `no-default-alpn` | `replace` mode only. Sets the `no-default-alpn` SvcParam. |
+| `ipv4hint ADDR...` | `replace` mode only. Repeatable IPv4 hint addresses. |
+| `ipv6hint ADDR...` | `replace` mode only. Repeatable IPv6 hint addresses. |
+| `names NAME...` | Required. One or more DNS owner names (no wildcards or IPs). Owner + record type combinations must be unique across all `ech` blocks. |
+
+If another tool such as DNSControl or Terraform owns your apex `HTTPS` records, you can either use `mode patch` on those names or point them at a dedicated target with an RFC 9460 AliasMode record (`HTTPS 0 ech.example.com.`) and let gibcert own `ech.example.com` in `mode replace`.
+
+### `ech` `deploy` block
+
+| Directive | Description |
+| --- | --- |
+| `current PATH` | Private RFC 9934 `.ech` PEM file (PKCS#8 `PRIVATE KEY` + `ECHCONFIG`) for the active or newly staged key. Default mode `0600`. |
+| `previous PATH` | Private RFC 9934 `.ech` PEM file for the retiring key during `grace-period`. When no retiring key exists (initial bootstrap or after grace-period purge), gibcert writes a fresh, never-published standby keypair so static server configs such as NGINX `ssl_ech_file` stay valid while expired keys are truly removed from disk and memory. Default mode `0600`. |
+| `config PATH` | Public raw binary `ECHConfigList`. Default mode `0644`. |
+| `config-pem PATH` | Public `ECHCONFIG` PEM file. Default mode `0644`. |
+| `config-b64 PATH` | Public base64-encoded `ECHConfigList` with trailing newline. Default mode `0644`. |
+| `json PATH` | Private structured JSON array containing active and retiring keys (matching Go `crypto/tls.EncryptedClientHelloKey`). Default mode `0600`. |
+| `owner USER`, `group GROUP`, `mode OCTAL` | Same ownership and strict private-key mode rules (`mode & 0117 == 0` when `current`, `previous`, or `json` is set) as certificate `deploy` blocks. Destination paths are checked for per-host collisions across both `certificate` and `ech` blocks. |
+| `before COMMAND`, `after COMMAND` | Per-deploy hooks, exporting `GIBCERT_ECH_CURRENT_PATH`, `GIBCERT_ECH_PREVIOUS_PATH`, `GIBCERT_ECH_CONFIG_PATH`, `GIBCERT_ECH_CONFIG_PEM_PATH`, `GIBCERT_ECH_CONFIG_B64_PATH`, and `GIBCERT_ECH_JSON_PATH` for configured destinations. |
+| `host NAME...` | Optional remote deploy hosts (see [Remote Deploy](remote-deploy.md)). |
+
+### How ECH rotation works
+
+ECH uses **deploy-before-DNS** ordering (the inverse of DANE TLSA):
+
+1. When bootstrapping, rotating (`rotate.every` elapsed or config changed), or forced via `gibcert ech rotate`, gibcert generates a staged keypair with a distinct 8-bit `config_id`.
+2. gibcert deploys the staged key (in `current`) alongside the outgoing active key (in `previous`, or a fresh unpublished standby key on initial bootstrap) to every local and remote target, and runs any configured `reload` command.
+3. If **any** local or remote deploy target or reload fails while a staged key is pending, gibcert **holds back DNS publication** and exits non-zero. The next run retries the failed target before advertising the staged key in DNS.
+4. Once every target holds the staged key, gibcert publishes the new `ECHConfigList` in DNS, promotes `staged` to `active`, and moves the previous `active` key to `retiring` until `now + rotate.grace-period`.
+5. Once `rotate.grace-period` elapses, the next `apply`, `renew`, or `ech reconcile` removes the retiring key from deployed files (writing a fresh unpublished standby key into `previous` if configured) and deletes its private key file from `<state>/ech/<name>/keys/`.
 
 ## Local CA Notes
 

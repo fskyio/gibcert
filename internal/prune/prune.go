@@ -36,19 +36,21 @@ type Kind string
 
 const (
 	KindCert       Kind = "cert"
+	KindECH        Kind = "ech"
 	KindAccount    Kind = "account"
 	KindCA         Kind = "ca"
 	KindAccountKey Kind = "account-key"
 )
 
-// ErrNoCertificates is returned when the config declares no certificates. A
-// wrong config path or an include that matched nothing looks exactly like this,
-// and every stored certificate would then appear orphaned.
+// ErrNoCertificates is returned when the config declares no certificates or
+// ECH blocks. A wrong config path or an include that matched nothing looks
+// exactly like this, and every stored item would then appear orphaned.
 var ErrNoCertificates = errors.New("config declares no certificates; refusing to prune (wrong --config?)")
 
 // Options selects what Scan may mark for removal.
 type Options struct {
 	Certs       bool
+	ECH         bool
 	Accounts    bool
 	CAs         bool
 	AccountKeys bool
@@ -107,7 +109,7 @@ type Result struct {
 // excepted keep the accounts and CAs they reference. Accounts and CAs are
 // therefore only removable once nothing that remains needs them.
 func Scan(cfg *config.Config, store *storage.Store, now time.Time, opts Options) (Report, error) {
-	if len(cfg.Certificates) == 0 {
+	if len(cfg.Certificates) == 0 && len(cfg.ECHs) == 0 {
 		return Report{}, ErrNoCertificates
 	}
 	except := make(map[string]bool, len(opts.Except))
@@ -116,12 +118,20 @@ func Scan(cfg *config.Config, store *storage.Store, now time.Time, opts Options)
 	}
 
 	configured := map[string]bool{}
+	configuredECHs := map[string]bool{}
+	for _, e := range cfg.ECHs {
+		configuredECHs[e.Name] = true
+	}
 	accountRefs, caRefs := refs{}, refs{}
 	if err := configRefs(cfg, configured, accountRefs, caRefs); err != nil {
 		return Report{}, err
 	}
 
 	certs, err := scanCerts(store, configured, now, opts, except)
+	if err != nil {
+		return Report{}, err
+	}
+	echs, err := scanECHs(store, configuredECHs, opts, except)
 	if err != nil {
 		return Report{}, err
 	}
@@ -149,7 +159,7 @@ func Scan(cfg *config.Config, store *storage.Store, now time.Time, opts Options)
 	}
 
 	var all []Item
-	for _, group := range [][]Item{certs, accounts, cas, keys} {
+	for _, group := range [][]Item{certs, echs, accounts, cas, keys} {
 		all = append(all, group...)
 	}
 	known := make(map[string]bool, len(all))
@@ -164,6 +174,7 @@ func Scan(cfg *config.Config, store *storage.Store, now time.Time, opts Options)
 
 	selected := map[Kind]bool{
 		KindCert:       opts.Certs,
+		KindECH:        opts.ECH,
 		KindAccount:    opts.Accounts,
 		KindCA:         opts.CAs,
 		KindAccountKey: opts.AccountKeys,
@@ -199,6 +210,8 @@ func Apply(ctx context.Context, report Report, store *storage.Store, opts ApplyO
 		switch it.Kind {
 		case KindCert:
 			err = store.DeleteCert(it.Name)
+		case KindECH:
+			err = store.DeleteECH(it.Name)
 		case KindAccount:
 			err = removeAccount(ctx, store, it, opts)
 		case KindCA:
@@ -347,9 +360,60 @@ func certWarnings(meta *storage.CertMeta, now time.Time) []string {
 	if meta.TLSA != nil && len(meta.TLSA.Published) > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d published TLSA record(s) stay in DNS", len(meta.TLSA.Published)))
 	}
+	warnings = append(warnings, deployWarnings(meta.Deploys)...)
+	if meta.RevokedAt == nil && meta.IssuerType != "local" && meta.NotAfter.After(now) {
+		warnings = append(warnings, "certificate is still valid and is not revoked at the CA")
+	}
+	return warnings
+}
+
+func scanECHs(store *storage.Store, configured map[string]bool, opts Options, except map[string]bool) ([]Item, error) {
+	names, err := store.ListECHNames()
+	if err != nil {
+		return nil, err
+	}
+	var items []Item
+	for _, name := range names {
+		if configured[name] {
+			continue
+		}
+		it := Item{Kind: KindECH, Name: name}
+		meta, err := store.LoadECHMeta(name)
+		switch {
+		case err != nil:
+			it.Reason = "not in config; metadata missing or unreadable"
+		case meta.Active != nil:
+			it.Reason = "not in config; active key " + meta.Active.ID
+		default:
+			it.Reason = "not in config; no active ECH key"
+		}
+		decide(&it, opts.ECH, except)
+		if it.Remove && meta != nil {
+			it.Warnings = echWarnings(meta)
+		}
+		items = append(items, it)
+	}
+	return items, nil
+}
+
+func echWarnings(meta *storage.ECHMeta) []string {
+	var warnings []string
+	published := 0
+	for _, d := range meta.DNS {
+		published += len(d.Published)
+	}
+	if published > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d published ECH DNS record(s) stay in DNS", published))
+	}
+	warnings = append(warnings, deployWarnings(meta.Deploys)...)
+	return warnings
+}
+
+func deployWarnings(deploys []storage.CertDeployMeta) []string {
+	var warnings []string
 	paths := map[string]bool{}
 	hosts := map[string]bool{}
-	for _, d := range meta.Deploys {
+	for _, d := range deploys {
 		if d.Host != "" {
 			hosts[d.Host] = true
 		} else if d.Path != "" {
@@ -366,9 +430,6 @@ func certWarnings(meta *storage.CertMeta, now time.Time) []string {
 		}
 		sort.Strings(names)
 		warnings = append(warnings, "deployed files stay on remote host(s): "+strings.Join(names, ", "))
-	}
-	if meta.RevokedAt == nil && meta.IssuerType != "local" && meta.NotAfter.After(now) {
-		warnings = append(warnings, "certificate is still valid and is not revoked at the CA")
 	}
 	return warnings
 }

@@ -36,7 +36,9 @@ import (
 )
 
 const (
-	GibDNSProtocolVersion   = "gibdns/draft-01"
+	GibDNSProtocolDraft01   = "gibdns/draft-01"
+	GibDNSProtocolDraft02   = "gibdns/draft-02"
+	GibDNSProtocolVersion   = GibDNSProtocolDraft02
 	gibDNSOutputLimit       = 128 * 1024
 	gibDNSDiagnosticLimit   = 32 * 1024
 	gibDNSOperationTimeout  = 2 * time.Minute
@@ -48,8 +50,9 @@ type gibDNSClient struct {
 	provider *config.Provider
 	out      io.Writer
 
-	mu   sync.Mutex
-	caps *GibDNSCapabilities
+	mu      sync.Mutex
+	caps    *GibDNSCapabilities
+	version string
 }
 
 type gibDNSRequest struct {
@@ -88,6 +91,31 @@ type gibDNSGetParams struct {
 	Zone string    `json:"zone,omitempty"`
 }
 
+type gibDNSReplaceParams struct {
+	RRSet      gibDNSRRSet `json:"rrset"`
+	Zone       string      `json:"zone,omitempty"`
+	IfRevision string      `json:"if_revision,omitempty"`
+	IfAbsent   bool        `json:"if_absent,omitempty"`
+	TTLPolicy  string      `json:"ttl_policy,omitempty"`
+}
+
+type gibDNSBatchParams struct {
+	Zone   string          `json:"zone,omitempty"`
+	Atomic bool            `json:"atomic"`
+	Ops    []gibDNSBatchOp `json:"ops"`
+}
+
+type gibDNSBatchOp struct {
+	Method string `json:"method"`
+	Params any    `json:"params"`
+}
+
+type gibDNSBatchResult struct {
+	Changed *bool                  `json:"changed"`
+	Zone    string                 `json:"zone"`
+	Results []gibDNSMutationResult `json:"results"`
+}
+
 type gibDNSWireResponse struct {
 	Version string          `json:"version"`
 	ID      json.RawMessage `json:"id"`
@@ -110,6 +138,8 @@ type GibDNSError struct {
 	Retryable         bool
 	RetryAfterSeconds *int64
 	Diagnostic        string
+	Details           json.RawMessage
+	ResponseVersion   string
 }
 
 func (e *GibDNSError) Error() string {
@@ -124,6 +154,13 @@ func (e *GibDNSError) Error() string {
 		msg += "\ndiagnostic:\n" + e.Diagnostic
 	}
 	return msg
+}
+
+func (e *GibDNSError) Unwrap() error {
+	if e != nil && e.Code == "conflict" {
+		return ErrConflict
+	}
+	return nil
 }
 
 type GibDNSCapabilities struct {
@@ -152,17 +189,25 @@ type gibDNSFeatures struct {
 	ZoneDiscovery       bool
 	ConcurrentSafePatch bool
 	Preconditions       map[string][]string
+	PreconditionLevels  map[string]map[string]string
+	BatchAtomic         *bool
+}
+
+type gibDNSBatchFeaturesWire struct {
+	Atomic *bool `json:"atomic"`
 }
 
 type gibDNSFeaturesWire struct {
-	ZoneDiscovery       *bool               `json:"zone_discovery"`
-	ConcurrentSafePatch *bool               `json:"concurrent_safe_patch,omitempty"`
-	Preconditions       map[string][]string `json:"preconditions"`
+	ZoneDiscovery       *bool                      `json:"zone_discovery"`
+	ConcurrentSafePatch *bool                      `json:"concurrent_safe_patch,omitempty"`
+	Preconditions       map[string]json.RawMessage `json:"preconditions"`
+	Batch               *gibDNSBatchFeaturesWire   `json:"batch,omitempty"`
 }
 
 type gibDNSConstraints struct {
-	MinimumTTL *int `json:"minimum_ttl,omitempty"`
-	MaximumTTL *int `json:"maximum_ttl,omitempty"`
+	MinimumTTL      *int `json:"minimum_ttl,omitempty"`
+	MaximumTTL      *int `json:"maximum_ttl,omitempty"`
+	MaximumBatchOps *int `json:"maximum_batch_ops,omitempty"`
 }
 
 type gibDNSConfiguration struct {
@@ -186,7 +231,7 @@ type gibDNSSecretDescriptor struct {
 type gibDNSRRSet struct {
 	Owner string   `json:"owner"`
 	Type  string   `json:"type"`
-	TTL   *int     `json:"ttl"`
+	TTL   *int     `json:"ttl,omitempty"`
 	RData []string `json:"rdata"`
 }
 
@@ -242,6 +287,15 @@ func (c GibDNSCapabilities) SupportsPrecondition(method, precondition string) bo
 	return slices.Contains(c.Features.Preconditions[method], precondition)
 }
 
+func (c *gibDNSClient) protocolVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.version != "" {
+		return c.version
+	}
+	return GibDNSProtocolVersion
+}
+
 func (c *gibDNSClient) capabilities(ctx context.Context) (GibDNSCapabilities, error) {
 	c.mu.Lock()
 	if c.caps != nil {
@@ -253,21 +307,48 @@ func (c *gibDNSClient) capabilities(ctx context.Context) (GibDNSCapabilities, er
 
 	cctx, cancel := contextWithTimeout(ctx, gibDNSCapabilityTimeout)
 	defer cancel()
+	version := GibDNSProtocolDraft02
 	var wire gibDNSCapabilitiesWire
-	if err := c.invoke(cctx, "capabilities", struct{}{}, false, nil, &wire); err != nil {
+	err := c.invokeVersion(cctx, version, "capabilities", struct{}{}, false, nil, &wire)
+	if err != nil {
+		var providerErr *GibDNSError
+		if errors.As(err, &providerErr) && providerErr.Code == "unsupported_version" &&
+			gibDNSSupportsFallbackDraft01(providerErr) {
+			version = GibDNSProtocolDraft01
+			wire = gibDNSCapabilitiesWire{}
+			err = c.invokeVersion(cctx, version, "capabilities", struct{}{}, false, nil, &wire)
+		}
+	}
+	if err != nil {
 		return GibDNSCapabilities{}, fmt.Errorf("gibdns capabilities: %w", err)
 	}
-	caps, err := validateGibDNSCapabilities(wire)
+	caps, err := validateGibDNSCapabilities(wire, version)
 	if err != nil {
 		return GibDNSCapabilities{}, fmt.Errorf("gibdns capabilities response: %w", err)
 	}
 	c.mu.Lock()
 	if c.caps == nil {
 		c.caps = &caps
+		c.version = version
 	}
 	caps = *c.caps
 	c.mu.Unlock()
 	return caps, nil
+}
+
+func gibDNSSupportsFallbackDraft01(e *GibDNSError) bool {
+	if e == nil {
+		return false
+	}
+	if len(e.Details) > 0 {
+		var d struct {
+			SupportedVersions []string `json:"supported_versions"`
+		}
+		if json.Unmarshal(e.Details, &d) == nil && len(d.SupportedVersions) > 0 {
+			return slices.Contains(d.SupportedVersions, GibDNSProtocolDraft01)
+		}
+	}
+	return e.ResponseVersion == GibDNSProtocolDraft01
 }
 
 func (c *gibDNSClient) patch(ctx context.Context, params gibDNSPatchParams) error {
@@ -329,56 +410,241 @@ func (c *gibDNSClient) patch(ctx context.Context, params gibDNSPatchParams) erro
 	return fmt.Errorf("gibdns patch conflicted %d times", gibDNSConflictAttempts)
 }
 
-func adaptGibDNSPatch(params gibDNSPatchParams, caps GibDNSCapabilities) (gibDNSPatchParams, error) {
-	code, err := gibDNSTypeCode(params.Key.Type)
+func adaptGibDNSKey(key gibDNSKey, caps GibDNSCapabilities) (gibDNSKey, bool, error) {
+	code, err := gibDNSTypeCode(key.Type)
 	if err != nil {
-		return gibDNSPatchParams{}, err
+		return gibDNSKey{}, false, err
 	}
 	for _, advertised := range caps.RecordTypes {
 		if advertised == "*" {
-			return genericGibDNSPatch(params, fmt.Sprintf("TYPE%d", code))
+			key.Type = fmt.Sprintf("TYPE%d", code)
+			return key, true, nil
 		}
 		advertisedCode, err := gibDNSTypeCode(advertised)
 		if err != nil || advertisedCode != code {
 			continue
 		}
 		if strings.HasPrefix(advertised, "TYPE") {
-			return genericGibDNSPatch(params, advertised)
+			key.Type = advertised
+			return key, true, nil
 		}
-		return params, nil
+		return key, false, nil
 	}
-	return gibDNSPatchParams{}, fmt.Errorf("gibdns provider does not support %s records", params.Key.Type)
+	return gibDNSKey{}, false, fmt.Errorf("gibdns provider does not support %s records", key.Type)
 }
 
-func genericGibDNSPatch(params gibDNSPatchParams, recordType string) (gibDNSPatchParams, error) {
-	originalType := params.Key.Type
-	convert := func(values []string) ([]string, error) {
-		converted := make([]string, len(values))
-		for i, value := range values {
-			wire, err := gibDNSSemanticRData(originalType, value)
-			if err != nil {
-				return nil, err
-			}
-			if len(wire) == 0 {
-				converted[i] = `\# 0`
-			} else {
-				converted[i] = fmt.Sprintf(`\# %d %x`, len(wire), wire)
-			}
+func convertToGenericRData(originalType string, values []string) ([]string, error) {
+	converted := make([]string, len(values))
+	for i, value := range values {
+		wire, err := gibDNSSemanticRData(originalType, value)
+		if err != nil {
+			return nil, err
 		}
-		return converted, nil
+		if len(wire) == 0 {
+			converted[i] = `\# 0`
+		} else {
+			converted[i] = fmt.Sprintf(`\# %d %x`, len(wire), wire)
+		}
 	}
-	add, err := convert(params.Add)
+	return converted, nil
+}
+
+func adaptGibDNSPatch(params gibDNSPatchParams, caps GibDNSCapabilities) (gibDNSPatchParams, error) {
+	adaptedKey, generic, err := adaptGibDNSKey(params.Key, caps)
 	if err != nil {
 		return gibDNSPatchParams{}, err
 	}
-	remove, err := convert(params.Remove)
+	if !generic {
+		return params, nil
+	}
+	add, err := convertToGenericRData(params.Key.Type, params.Add)
 	if err != nil {
 		return gibDNSPatchParams{}, err
 	}
-	params.Key.Type = recordType
+	remove, err := convertToGenericRData(params.Key.Type, params.Remove)
+	if err != nil {
+		return gibDNSPatchParams{}, err
+	}
+	params.Key = adaptedKey
 	params.Add = add
 	params.Remove = remove
 	return params, nil
+}
+
+func adaptGibDNSReplace(params gibDNSReplaceParams, caps GibDNSCapabilities) (gibDNSReplaceParams, error) {
+	adaptedKey, generic, err := adaptGibDNSKey(gibDNSKey{Owner: params.RRSet.Owner, Type: params.RRSet.Type}, caps)
+	if err != nil {
+		return gibDNSReplaceParams{}, err
+	}
+	if !generic {
+		return params, nil
+	}
+	rdata, err := convertToGenericRData(params.RRSet.Type, params.RRSet.RData)
+	if err != nil {
+		return gibDNSReplaceParams{}, err
+	}
+	params.RRSet.Type = adaptedKey.Type
+	params.RRSet.RData = rdata
+	return params, nil
+}
+
+func (c *gibDNSClient) getRRSet(ctx context.Context, owner, recordType, zone string) (RRSet, error) {
+	caps, err := c.capabilities(ctx)
+	if err != nil {
+		return RRSet{}, err
+	}
+	if !caps.Supports("rrset.get") {
+		return RRSet{}, fmt.Errorf("gibdns provider does not support rrset.get")
+	}
+	if !caps.Features.ZoneDiscovery && zone == "" {
+		return RRSet{}, fmt.Errorf("gibdns provider requires an explicit zone")
+	}
+	key, _, err := adaptGibDNSKey(gibDNSKey{Owner: ensureDot(owner), Type: strings.ToUpper(recordType)}, caps)
+	if err != nil {
+		return RRSet{}, err
+	}
+	res, err := c.get(ctx, key, zone, caps)
+	if err != nil {
+		return RRSet{}, err
+	}
+	out := RRSet{
+		Owner:  ensureDot(owner),
+		Type:   strings.ToUpper(recordType),
+		Exists: *res.Exists,
+	}
+	if res.Revision != nil {
+		out.Revision = *res.Revision
+	}
+	if res.RRSet != nil {
+		if res.RRSet.TTL != nil {
+			out.TTL = *res.RRSet.TTL
+		}
+		out.RData = append([]string(nil), res.RRSet.RData...)
+	}
+	return out, nil
+}
+
+func (c *gibDNSClient) replace(ctx context.Context, params gibDNSReplaceParams) (gibDNSMutationResult, error) {
+	if err := validateGibDNSReplaceParams(params); err != nil {
+		return gibDNSMutationResult{}, err
+	}
+	caps, err := c.capabilities(ctx)
+	if err != nil {
+		return gibDNSMutationResult{}, err
+	}
+	if !caps.Supports("rrset.replace") {
+		return gibDNSMutationResult{}, fmt.Errorf("gibdns provider does not support rrset.replace")
+	}
+	if !caps.Features.ZoneDiscovery && params.Zone == "" {
+		return gibDNSMutationResult{}, fmt.Errorf("gibdns provider requires an explicit zone")
+	}
+	if params.IfRevision != "" && !caps.SupportsPrecondition("rrset.replace", "if_revision") {
+		return gibDNSMutationResult{}, fmt.Errorf("gibdns provider does not support if_revision for rrset.replace")
+	}
+	if params.IfAbsent && !caps.SupportsPrecondition("rrset.replace", "if_absent") {
+		return gibDNSMutationResult{}, fmt.Errorf("gibdns provider does not support if_absent for rrset.replace")
+	}
+	params, err = adaptGibDNSReplace(params, caps)
+	if err != nil {
+		return gibDNSMutationResult{}, err
+	}
+	var result gibDNSMutationResult
+	if err := c.invoke(ctx, "rrset.replace", params, true, nil, &result); err != nil {
+		return gibDNSMutationResult{}, err
+	}
+	if err := validateGibDNSReplaceResult(result, params, caps); err != nil {
+		return gibDNSMutationResult{}, fmt.Errorf("gibdns rrset.replace response: %w", err)
+	}
+	c.printWarnings(result.Warnings)
+	return result, nil
+}
+
+func (c *gibDNSClient) batch(ctx context.Context, ops []gibDNSBatchOp, zone string) ([]gibDNSMutationResult, error) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	caps, err := c.capabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !caps.Supports("rrset.batch") {
+		return nil, fmt.Errorf("gibdns provider does not support rrset.batch")
+	}
+	if !caps.Features.ZoneDiscovery && zone == "" {
+		return nil, fmt.Errorf("gibdns provider requires an explicit zone")
+	}
+	atomic := caps.Features.BatchAtomic != nil && *caps.Features.BatchAtomic
+	adapted := make([]gibDNSBatchOp, len(ops))
+	for i, op := range ops {
+		switch op.Method {
+		case "rrset.patch":
+			p := op.Params.(gibDNSPatchParams)
+			p.Zone = ""
+			if err := validateGibDNSPatchParams(p); err != nil {
+				return nil, err
+			}
+			p, err = adaptGibDNSPatch(p, caps)
+			if err != nil {
+				return nil, err
+			}
+			adapted[i] = gibDNSBatchOp{Method: "rrset.patch", Params: p}
+		case "rrset.replace":
+			p := op.Params.(gibDNSReplaceParams)
+			p.Zone = ""
+			if err := validateGibDNSReplaceParams(p); err != nil {
+				return nil, err
+			}
+			p, err = adaptGibDNSReplace(p, caps)
+			if err != nil {
+				return nil, err
+			}
+			adapted[i] = gibDNSBatchOp{Method: "rrset.replace", Params: p}
+		default:
+			return nil, fmt.Errorf("unsupported batch method %q", op.Method)
+		}
+	}
+	reqParams := gibDNSBatchParams{
+		Zone:   zone,
+		Atomic: atomic,
+		Ops:    adapted,
+	}
+	var result gibDNSBatchResult
+	if err := c.invoke(ctx, "rrset.batch", reqParams, true, nil, &result); err != nil {
+		return nil, err
+	}
+	if result.Changed == nil || result.Zone == "" || len(result.Results) != len(adapted) {
+		return nil, fmt.Errorf("gibdns rrset.batch response: malformed batch result")
+	}
+	if err := validateGibDNSResultZone(result.Zone, zone); err != nil {
+		return nil, fmt.Errorf("gibdns rrset.batch response: %w", err)
+	}
+	for i, item := range result.Results {
+		switch adapted[i].Method {
+		case "rrset.patch":
+			p := adapted[i].Params.(gibDNSPatchParams)
+			p.Zone = result.Zone
+			if err := validateGibDNSMutationResult(item, p, caps); err != nil {
+				return nil, fmt.Errorf("gibdns rrset.batch response[%d]: %w", i, err)
+			}
+		case "rrset.replace":
+			p := adapted[i].Params.(gibDNSReplaceParams)
+			p.Zone = result.Zone
+			if err := validateGibDNSReplaceResult(item, p, caps); err != nil {
+				return nil, fmt.Errorf("gibdns rrset.batch response[%d]: %w", i, err)
+			}
+		}
+		c.printWarnings(item.Warnings)
+	}
+	return result.Results, nil
+}
+
+func (c *gibDNSClient) printWarnings(warnings []gibDNSWarning) {
+	if c.out == nil {
+		return
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(c.out, "warning: gibdns %s: %s\n", *warning.Code, *warning.Message)
+	}
 }
 
 func (c *gibDNSClient) invokePatch(ctx context.Context, params gibDNSPatchParams, caps GibDNSCapabilities) error {
@@ -389,11 +655,7 @@ func (c *gibDNSClient) invokePatch(ctx context.Context, params gibDNSPatchParams
 	if err := validateGibDNSMutationResult(result, params, caps); err != nil {
 		return fmt.Errorf("gibdns rrset.patch response: %w", err)
 	}
-	for _, warning := range result.Warnings {
-		if c.out != nil {
-			fmt.Fprintf(c.out, "warning: gibdns %s: %s\n", *warning.Code, *warning.Message)
-		}
-	}
+	c.printWarnings(result.Warnings)
 	return nil
 }
 
@@ -410,6 +672,10 @@ func (c *gibDNSClient) get(ctx context.Context, key gibDNSKey, zone string, caps
 }
 
 func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, includeSecrets bool, requestContext map[string]string, result any) error {
+	return c.invokeVersion(ctx, c.protocolVersion(), method, params, includeSecrets, requestContext, result)
+}
+
+func (c *gibDNSClient) invokeVersion(ctx context.Context, version, method string, params any, includeSecrets bool, requestContext map[string]string, result any) error {
 	if c.provider == nil {
 		return fmt.Errorf("missing provider")
 	}
@@ -426,7 +692,7 @@ func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, in
 		return fmt.Errorf("generate gibdns request id: %w", err)
 	}
 	req := gibDNSRequest{
-		Version:  GibDNSProtocolVersion,
+		Version:  version,
 		ID:       id,
 		Method:   method,
 		Params:   params,
@@ -454,7 +720,7 @@ func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, in
 	diagnostic := redactSecrets(stderr.String(), secretValues)
 	if ctx.Err() != nil {
 		msg := fmt.Sprintf("gibdns %s execution: %v", method, ctx.Err())
-		if method == "rrset.patch" || method == "rrset.replace" {
+		if method == "rrset.patch" || method == "rrset.replace" || method == "rrset.batch" {
 			msg += "; mutation outcome may be indeterminate"
 		}
 		if diagnostic != "" {
@@ -482,7 +748,7 @@ func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, in
 		return errors.New(msg)
 	}
 
-	wire, err := decodeGibDNSResponse([]byte(stdout.buf.String()), id)
+	wire, err := decodeGibDNSResponse([]byte(stdout.buf.String()), id, version)
 	if err != nil {
 		msg := fmt.Sprintf("gibdns %s protocol violation: %v", method, err)
 		if diagnostic != "" {
@@ -515,6 +781,9 @@ func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, in
 	if obj.Code == nil || *obj.Code == "" || obj.Message == nil || obj.Retryable == nil {
 		return fmt.Errorf("gibdns %s error response: code, message, and retryable are required", method)
 	}
+	if wire.Version != version && *obj.Code != "unsupported_version" {
+		return fmt.Errorf("gibdns %s protocol violation: response version %q, want %q", method, wire.Version, version)
+	}
 	if obj.RetryAfterSeconds != nil && *obj.RetryAfterSeconds < 0 {
 		return fmt.Errorf("gibdns %s error response: retry_after_seconds must be non-negative", method)
 	}
@@ -527,6 +796,8 @@ func (c *gibDNSClient) invoke(ctx context.Context, method string, params any, in
 		Retryable:         *obj.Retryable,
 		RetryAfterSeconds: obj.RetryAfterSeconds,
 		Diagnostic:        diagnostic,
+		Details:           append(json.RawMessage(nil), obj.Details...),
+		ResponseVersion:   wire.Version,
 	}
 }
 
@@ -587,7 +858,7 @@ func (c *gibDNSClient) providerInput(ctx context.Context, includeSecrets bool) (
 	return provider, nil, nil
 }
 
-func validateGibDNSCapabilities(wire gibDNSCapabilitiesWire) (GibDNSCapabilities, error) {
+func validateGibDNSCapabilities(wire gibDNSCapabilitiesWire, version string) (GibDNSCapabilities, error) {
 	if wire.Provider.Name == "" || wire.Provider.Version == "" {
 		return GibDNSCapabilities{}, fmt.Errorf("provider name and version are required")
 	}
@@ -607,6 +878,23 @@ func validateGibDNSCapabilities(wire gibDNSCapabilitiesWire) (GibDNSCapabilities
 	if hasPatch != (wire.Features.ConcurrentSafePatch != nil) {
 		return GibDNSCapabilities{}, fmt.Errorf("features.concurrent_safe_patch must be present exactly when rrset.patch is advertised")
 	}
+	hasBatch := slices.Contains(wire.Methods, "rrset.batch")
+	if version == GibDNSProtocolDraft01 && hasBatch {
+		return GibDNSCapabilities{}, fmt.Errorf("rrset.batch is not valid in gibdns/draft-01")
+	}
+	var batchAtomic *bool
+	if hasBatch {
+		if !hasPatch || !slices.Contains(wire.Methods, "rrset.replace") {
+			return GibDNSCapabilities{}, fmt.Errorf("rrset.batch requires rrset.patch and rrset.replace")
+		}
+		if wire.Features.Batch == nil || wire.Features.Batch.Atomic == nil {
+			return GibDNSCapabilities{}, fmt.Errorf("features.batch.atomic is required when rrset.batch is advertised")
+		}
+		v := *wire.Features.Batch.Atomic
+		batchAtomic = &v
+	} else if wire.Features.Batch != nil {
+		return GibDNSCapabilities{}, fmt.Errorf("features.batch must be omitted when rrset.batch is not advertised")
+	}
 	seenTypes := make(map[int]struct{})
 	for i, recordType := range *wire.RecordTypes {
 		if recordType == "*" {
@@ -624,20 +912,51 @@ func validateGibDNSCapabilities(wire gibDNSCapabilitiesWire) (GibDNSCapabilities
 		}
 		seenTypes[code] = struct{}{}
 	}
-	for method, preconditions := range wire.Features.Preconditions {
+	preconditions := make(map[string][]string, len(wire.Features.Preconditions))
+	preconditionLevels := make(map[string]map[string]string, len(wire.Features.Preconditions))
+	for method, raw := range wire.Features.Preconditions {
 		if !slices.Contains(wire.Methods, method) {
 			return GibDNSCapabilities{}, fmt.Errorf("preconditions names unadvertised method %q", method)
 		}
-		if hasDuplicateStrings(preconditions) {
-			return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s contain duplicates", method)
-		}
-		if preconditions == nil {
-			return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s must be an array", method)
-		}
-		for _, precondition := range preconditions {
-			if precondition == "if_revision" && !slices.Contains(wire.Methods, "rrset.get") {
-				return GibDNSCapabilities{}, fmt.Errorf("if_revision requires rrset.get")
+		trimmed := bytes.TrimSpace(raw)
+		if version == GibDNSProtocolDraft01 {
+			if len(trimmed) == 0 || trimmed[0] != '[' {
+				return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s must be an array", method)
 			}
+			var list []string
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s must be an array: %w", method, err)
+			}
+			if hasDuplicateStrings(list) {
+				return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s contain duplicates", method)
+			}
+			for _, precondition := range list {
+				if precondition == "if_revision" && !slices.Contains(wire.Methods, "rrset.get") {
+					return GibDNSCapabilities{}, fmt.Errorf("if_revision requires rrset.get")
+				}
+			}
+			preconditions[method] = list
+		} else {
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s must be an object in gibdns/draft-02", method)
+			}
+			var levels map[string]string
+			if err := json.Unmarshal(raw, &levels); err != nil {
+				return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s: %w", method, err)
+			}
+			names := make([]string, 0, len(levels))
+			for name, level := range levels {
+				if level != "atomic" && level != "check_then_write" {
+					return GibDNSCapabilities{}, fmt.Errorf("preconditions for %s.%s has invalid enforcement level %q", method, name, level)
+				}
+				if name == "if_revision" && !slices.Contains(wire.Methods, "rrset.get") {
+					return GibDNSCapabilities{}, fmt.Errorf("if_revision requires rrset.get")
+				}
+				names = append(names, name)
+			}
+			slices.Sort(names)
+			preconditions[method] = names
+			preconditionLevels[method] = levels
 		}
 	}
 	if wire.Constraints != nil {
@@ -661,7 +980,9 @@ func validateGibDNSCapabilities(wire gibDNSCapabilitiesWire) (GibDNSCapabilities
 		Features: gibDNSFeatures{
 			ZoneDiscovery:       *wire.Features.ZoneDiscovery,
 			ConcurrentSafePatch: concurrentSafe,
-			Preconditions:       wire.Features.Preconditions,
+			Preconditions:       preconditions,
+			PreconditionLevels:  preconditionLevels,
+			BatchAtomic:         batchAtomic,
 		},
 		Constraints: wire.Constraints,
 	}, nil
@@ -675,6 +996,9 @@ func validateGibDNSConstraints(c gibDNSConstraints) error {
 	}
 	if c.MinimumTTL != nil && c.MaximumTTL != nil && *c.MinimumTTL > *c.MaximumTTL {
 		return fmt.Errorf("constraint minimum_ttl exceeds maximum_ttl")
+	}
+	if c.MaximumBatchOps != nil && *c.MaximumBatchOps < 1 {
+		return fmt.Errorf("constraint maximum_batch_ops must be at least 1")
 	}
 	return nil
 }
@@ -965,7 +1289,106 @@ func capabilitiesRequireRevision(caps GibDNSCapabilities) bool {
 	return false
 }
 
-func decodeGibDNSResponse(raw []byte, requestID string) (gibDNSWireResponse, error) {
+func validateGibDNSReplaceParams(params gibDNSReplaceParams) error {
+	key := gibDNSKey{Owner: params.RRSet.Owner, Type: params.RRSet.Type}
+	if err := validateGibDNSKey(key); err != nil {
+		return err
+	}
+	if params.RRSet.TTL != nil && (*params.RRSet.TTL < 0 || *params.RRSet.TTL > 2147483647) {
+		return fmt.Errorf("gibdns ttl is outside the DNS TTL range")
+	}
+	if len(params.RRSet.RData) == 0 && params.RRSet.TTL != nil {
+		return fmt.Errorf("gibdns replace deletion must omit ttl")
+	}
+	if params.Zone != "" {
+		if _, err := parseGibDNSName(params.Zone); err != nil {
+			return fmt.Errorf("gibdns zone: %w", err)
+		}
+		if !gibDNSNameWithin(key.Owner, params.Zone) {
+			return fmt.Errorf("gibdns zone %q is not an ancestor of owner %q", params.Zone, key.Owner)
+		}
+	}
+	if params.IfRevision != "" && params.IfAbsent {
+		return fmt.Errorf("gibdns if_revision and if_absent are mutually exclusive")
+	}
+	if params.RRSet.TTL == nil && params.TTLPolicy != "" {
+		return fmt.Errorf("gibdns ttl_policy requires ttl")
+	}
+	if params.TTLPolicy != "" && params.TTLPolicy != "exact" && params.TTLPolicy != "provider-adjust" {
+		return fmt.Errorf("gibdns ttl_policy must be exact or provider-adjust")
+	}
+	seen := make(map[string]struct{}, len(params.RRSet.RData))
+	for _, rdata := range params.RRSet.RData {
+		semantic, err := gibDNSSemanticRData(key.Type, rdata)
+		if err != nil {
+			return fmt.Errorf("gibdns replace rdata: %w", err)
+		}
+		if _, ok := seen[string(semantic)]; ok {
+			return fmt.Errorf("gibdns replace contains duplicate rdata")
+		}
+		seen[string(semantic)] = struct{}{}
+	}
+	return nil
+}
+
+func validateGibDNSReplaceResult(result gibDNSMutationResult, params gibDNSReplaceParams, caps GibDNSCapabilities) error {
+	key := gibDNSKey{Owner: params.RRSet.Owner, Type: params.RRSet.Type}
+	if result.Changed == nil || result.Exists == nil || result.Zone == "" {
+		return fmt.Errorf("changed, exists, and zone are required")
+	}
+	if err := validateGibDNSResultZone(result.Zone, params.Zone); err != nil {
+		return err
+	}
+	if !gibDNSNameWithin(key.Owner, result.Zone) {
+		return fmt.Errorf("result zone %q is not an ancestor of owner %q", result.Zone, key.Owner)
+	}
+	for _, warning := range result.Warnings {
+		if warning.Code == nil || *warning.Code == "" || warning.Message == nil {
+			return fmt.Errorf("warning code and message are required")
+		}
+		if err := validateOptionalJSONObject(warning.Details); err != nil {
+			return fmt.Errorf("warning %q details: %w", *warning.Code, err)
+		}
+	}
+	if len(params.RRSet.RData) == 0 {
+		if *result.Exists || result.RRSet != nil || result.Revision != nil {
+			return fmt.Errorf("delete result reports existing RRset")
+		}
+		return nil
+	}
+	if !*result.Exists || result.RRSet == nil {
+		return fmt.Errorf("replace result omits RRset")
+	}
+	if err := validateGibDNSRRSet(*result.RRSet, key); err != nil {
+		return err
+	}
+	if result.Revision != nil && *result.Revision == "" {
+		return fmt.Errorf("existing RRset result contains an empty revision")
+	}
+	if capabilitiesRequireRevision(caps) && result.Revision == nil {
+		return fmt.Errorf("existing RRset result omits required revision")
+	}
+	if len(result.RRSet.RData) != len(params.RRSet.RData) {
+		return fmt.Errorf("replace result member count does not match request")
+	}
+	got := make(map[string]struct{}, len(result.RRSet.RData))
+	for _, rdata := range result.RRSet.RData {
+		semantic, err := gibDNSSemanticRData(key.Type, rdata)
+		if err != nil {
+			return err
+		}
+		got[string(semantic)] = struct{}{}
+	}
+	for _, rdata := range params.RRSet.RData {
+		semantic, _ := gibDNSSemanticRData(key.Type, rdata)
+		if _, ok := got[string(semantic)]; !ok {
+			return fmt.Errorf("replace result does not match requested rdata")
+		}
+	}
+	return nil
+}
+
+func decodeGibDNSResponse(raw []byte, requestID, wantVersion string) (gibDNSWireResponse, error) {
 	if err := validateStrictJSONObject(raw); err != nil {
 		return gibDNSWireResponse{}, err
 	}
@@ -973,15 +1396,15 @@ func decodeGibDNSResponse(raw []byte, requestID string) (gibDNSWireResponse, err
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return gibDNSWireResponse{}, err
 	}
-	if wire.Version != GibDNSProtocolVersion {
-		return gibDNSWireResponse{}, fmt.Errorf("response version %q, want %q", wire.Version, GibDNSProtocolVersion)
+	if wire.OK == nil {
+		return gibDNSWireResponse{}, fmt.Errorf("response omits ok")
+	}
+	if wire.Version != wantVersion && *wire.OK {
+		return gibDNSWireResponse{}, fmt.Errorf("response version %q, want %q", wire.Version, wantVersion)
 	}
 	var id string
 	if err := json.Unmarshal(wire.ID, &id); err != nil || id != requestID {
 		return gibDNSWireResponse{}, fmt.Errorf("response id does not match request")
-	}
-	if wire.OK == nil {
-		return gibDNSWireResponse{}, fmt.Errorf("response omits ok")
 	}
 	return wire, nil
 }

@@ -18,6 +18,7 @@ package challenge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -441,5 +442,49 @@ func TestDNSPowerDNSApplyEditsChangesNothingWhenAnOpHasNoZone(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.patches) != 0 || len(fake.rrsets) != 0 {
 		t.Fatalf("DNS changed despite the failed batch: patches=%+v rrsets=%+v", fake.patches, fake.rrsets)
+	}
+}
+
+func TestDNSPowerDNSGetAndReplaceRRSet(t *testing.T) {
+	fake := newFakePowerDNS("topsecret")
+	fake.rrsets["example.com.|HTTPS"] = []powerDNSRecord{{Content: `1 . alpn="h2,h3" ipv4hint=192.0.2.1`}}
+	srv := httptest.NewServer(fake.handler(t))
+	defer srv.Close()
+
+	d := &DNSPowerDNS{Provider: providerForFake(srv.URL), Out: io.Discard}
+	cur, err := d.GetRRSet(context.Background(), "example.com", "HTTPS")
+	if err != nil {
+		t.Fatalf("GetRRSet: %v", err)
+	}
+	if !cur.Exists || cur.Revision == "" || len(cur.RData) != 1 {
+		t.Fatalf("GetRRSet = %+v", cur)
+	}
+
+	// Stale revision fails with ErrConflict.
+	_, err = d.ReplaceRRSet(context.Background(), RRSet{
+		Owner: "example.com", Type: "HTTPS", TTL: 300,
+		RData: []string{`1 . alpn="h2,h3" ipv4hint=192.0.2.1 ech=AQIDBA==`},
+	}, ReplaceOptions{IfRevision: "wrong"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale ReplaceRRSet err = %v, want ErrConflict", err)
+	}
+
+	// Matching revision replaces atomically.
+	ttl, err := d.ReplaceRRSet(context.Background(), RRSet{
+		Owner: "example.com", Type: "HTTPS", TTL: 300,
+		RData: []string{`1 . alpn="h2,h3" ipv4hint=192.0.2.1 ech=AQIDBA==`},
+	}, ReplaceOptions{IfRevision: cur.Revision})
+	if err != nil || ttl != 300 {
+		t.Fatalf("ReplaceRRSet ttl=%d err=%v", ttl, err)
+	}
+
+	// Empty RData deletes the RRset.
+	ttl, err = d.ReplaceRRSet(context.Background(), RRSet{Owner: "example.com", Type: "HTTPS"}, ReplaceOptions{})
+	if err != nil || ttl != 0 {
+		t.Fatalf("delete ReplaceRRSet ttl=%d err=%v", ttl, err)
+	}
+	after, err := d.GetRRSet(context.Background(), "example.com", "HTTPS")
+	if err != nil || after.Exists {
+		t.Fatalf("after delete = %+v, err=%v", after, err)
 	}
 }

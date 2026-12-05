@@ -27,14 +27,19 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 **DANE / TLSA**
 - Automatic TLSA record publication and rotation with safe pre-staging across renewals
 
+**ECH (Encrypted Client Hello)**
+- Declarative ECH keypair generation, rotation, and forward-secret retiring-key deletion (RFC 9849 / RFC 9934)
+- Deploy-before-DNS rollover to local and remote servers (NGINX `.ech` PEM, raw/PEM/base64 `ECHConfigList`, structured JSON)
+- Automatic DNS `HTTPS`/`SVCB` publication in `replace` mode (including RFC 9460 AliasMode targets) or in-place `patch` mode
+
 **Operations**
-- Atomic deployment of cert, chain, fullchain, and key files with strict mode enforcement
+- Atomic deployment of cert, chain, fullchain, key, and ECH files with strict mode enforcement
 - Deploy hooks for reloading services after changed material is installed
-- Native remote deployment over SSH: install certificates on other hosts with the same staging, rollback, and hooks (`docs/remote-deploy.md`)
+- Native remote deployment over SSH: install certificates and ECH keys on other hosts with the same staging, rollback, and hooks (`docs/remote-deploy.md`)
 - Certificate dependencies: sequence issuance across certs that rely on each other
 - Renewal and deploy groups: share settings and template deploy paths across certs
-- Plan mode: inspect every pending account, certificate, deploy, and hook action before committing
-- Prune: review and remove stale certificates, accounts, local CAs, and old account key archives with a dry run and per-item exceptions
+- Plan mode: inspect every pending account, certificate, ECH, deploy, and hook action before committing
+- Prune: review and remove stale certificates, ECH state, accounts, local CAs, and old account key archives with a dry run and per-item exceptions
 - Account deactivation: retire ACME accounts at the CA, on their own or as part of prune
 - Local CA support for private certificates
 

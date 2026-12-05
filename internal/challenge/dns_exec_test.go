@@ -445,15 +445,33 @@ func runGibDNSTestProvider(mode, logPath string) int {
 		return 0
 	}
 	if mode == "wrong-version" {
-		writeGibDNSTestJSON(map[string]any{"version": "gibdns/draft-02", "id": req.ID, "ok": true, "result": map[string]any{}})
+		writeGibDNSTestJSON(map[string]any{"version": "gibdns/draft-99", "id": req.ID, "ok": true, "result": map[string]any{}})
 		return 0
 	}
-	if req.Version != GibDNSProtocolVersion {
+	if mode == "draft01-only" {
+		if req.Version != GibDNSProtocolDraft01 {
+			writeGibDNSTestJSON(map[string]any{
+				"version": GibDNSProtocolDraft01,
+				"id":      req.ID,
+				"ok":      false,
+				"error": map[string]any{
+					"code":      "unsupported_version",
+					"message":   "only draft-01 supported",
+					"retryable": false,
+					"details": map[string]any{
+						"requested_version":  req.Version,
+						"supported_versions": []string{GibDNSProtocolDraft01},
+					},
+				},
+			})
+			return 1
+		}
+	} else if req.Version != GibDNSProtocolVersion {
 		return writeGibDNSTestError(req.ID, "unsupported_version", "wrong version", false)
 	}
 	if mode == "missing-error-message" {
 		writeGibDNSTestJSON(map[string]any{
-			"version": GibDNSProtocolVersion,
+			"version": req.Version,
 			"id":      req.ID,
 			"ok":      false,
 			"error":   map[string]any{"code": "temporary", "retryable": true},
@@ -462,7 +480,7 @@ func runGibDNSTestProvider(mode, logPath string) int {
 	}
 	if mode == "invalid-error-details" {
 		writeGibDNSTestJSON(map[string]any{
-			"version": GibDNSProtocolVersion,
+			"version": req.Version,
 			"id":      req.ID,
 			"ok":      false,
 			"error": map[string]any{
@@ -477,25 +495,47 @@ func runGibDNSTestProvider(mode, logPath string) int {
 		}
 		concurrentSafe := mode != "unsafe" && mode != "unsafe-cas"
 		methods := []string{"capabilities", "rrset.patch"}
-		preconditions := map[string][]string{}
-		if mode == "unsafe-cas" {
-			methods = append(methods, "rrset.get")
-			preconditions["rrset.patch"] = []string{"if_revision", "if_absent"}
+		var preconditions any
+		if req.Version == GibDNSProtocolDraft01 {
+			p := map[string][]string{}
+			if mode == "unsafe-cas" {
+				methods = append(methods, "rrset.get")
+				p["rrset.patch"] = []string{"if_revision", "if_absent"}
+			}
+			preconditions = p
+		} else {
+			p := map[string]map[string]string{}
+			if mode == "unsafe-cas" {
+				methods = append(methods, "rrset.get")
+				p["rrset.patch"] = map[string]string{"if_revision": "check_then_write", "if_absent": "check_then_write"}
+			}
+			if mode == "batch-https" {
+				methods = append(methods, "rrset.get", "rrset.replace", "rrset.batch")
+				p["rrset.patch"] = map[string]string{"if_revision": "atomic", "if_absent": "atomic"}
+				p["rrset.replace"] = map[string]string{"if_revision": "atomic", "if_absent": "atomic"}
+			}
+			preconditions = p
+		}
+		features := map[string]any{
+			"zone_discovery":        true,
+			"concurrent_safe_patch": concurrentSafe,
+			"preconditions":         preconditions,
+		}
+		recordTypes := []string{"TXT", "TLSA"}
+		if mode == "batch-https" {
+			recordTypes = append(recordTypes, "HTTPS", "SVCB")
+			features["batch"] = map[string]any{"atomic": true}
 		}
 		result := map[string]any{
 			"provider":     map[string]any{"name": "test-provider", "version": "1"},
 			"methods":      methods,
-			"record_types": []string{"TXT", "TLSA"},
-			"features": map[string]any{
-				"zone_discovery":        true,
-				"concurrent_safe_patch": concurrentSafe,
-				"preconditions":         preconditions,
-			},
+			"record_types": recordTypes,
+			"features":     features,
 		}
 		if mode == "wildcard" {
 			result["record_types"] = []string{"*"}
 		}
-		return writeGibDNSTestSuccess(req.ID, result)
+		return writeGibDNSTestSuccessVersion(req.Version, req.ID, result)
 	}
 	if mode == "provider-error" {
 		fmt.Fprint(os.Stderr, "diagnostic contains supersecret")
@@ -506,9 +546,73 @@ func runGibDNSTestProvider(mode, logPath string) int {
 		if json.Unmarshal(req.Params, &params) != nil {
 			return 2
 		}
-		return writeGibDNSTestSuccess(req.ID, map[string]any{
+		if mode == "batch-https" {
+			return writeGibDNSTestSuccessVersion(req.Version, req.ID, map[string]any{
+				"exists":   true,
+				"zone":     testEffectiveZone(params.Zone),
+				"revision": "rev-1",
+				"rrset": map[string]any{
+					"owner": params.Key.Owner,
+					"type":  params.Key.Type,
+					"ttl":   300,
+					"rdata": []string{`1 . alpn="h2,h3" ipv4hint=192.0.2.1`},
+				},
+			})
+		}
+		return writeGibDNSTestSuccessVersion(req.Version, req.ID, map[string]any{
 			"exists": false,
 			"zone":   testEffectiveZone(params.Zone),
+		})
+	}
+	if req.Method == "rrset.replace" {
+		var params gibDNSReplaceParams
+		if json.Unmarshal(req.Params, &params) != nil {
+			return 2
+		}
+		if params.IfRevision == "stale" {
+			return writeGibDNSTestError(req.ID, "conflict", "revision mismatch", false)
+		}
+		return writeGibDNSTestSuccessVersion(req.Version, req.ID, testReplaceResult(params, testEffectiveZone(params.Zone)))
+	}
+	if req.Method == "rrset.batch" {
+		var params gibDNSBatchParams
+		if json.Unmarshal(req.Params, &params) != nil {
+			return 2
+		}
+		zone := testEffectiveZone(params.Zone)
+		results := make([]any, len(params.Ops))
+		for i, op := range params.Ops {
+			rawOp, _ := json.Marshal(op.Params)
+			switch op.Method {
+			case "rrset.replace":
+				var rp gibDNSReplaceParams
+				_ = json.Unmarshal(rawOp, &rp)
+				results[i] = testReplaceResult(rp, zone)
+			case "rrset.patch":
+				var pp gibDNSPatchParams
+				_ = json.Unmarshal(rawOp, &pp)
+				ttl := 60
+				if pp.TTL != nil {
+					ttl = *pp.TTL
+				}
+				results[i] = map[string]any{
+					"changed":  true,
+					"exists":   len(pp.Add) > 0,
+					"zone":     zone,
+					"revision": "rev-batch",
+					"rrset": map[string]any{
+						"owner": pp.Key.Owner,
+						"type":  pp.Key.Type,
+						"ttl":   ttl,
+						"rdata": pp.Add,
+					},
+				}
+			}
+		}
+		return writeGibDNSTestSuccessVersion(req.Version, req.ID, map[string]any{
+			"changed": true,
+			"zone":    zone,
+			"results": results,
 		})
 	}
 	if req.Method != "rrset.patch" {
@@ -526,7 +630,7 @@ func runGibDNSTestProvider(mode, logPath string) int {
 		return 2
 	}
 	if len(params.Add) == 0 {
-		return writeGibDNSTestSuccess(req.ID, map[string]any{
+		return writeGibDNSTestSuccessVersion(req.Version, req.ID, map[string]any{
 			"changed": true,
 			"exists":  false,
 			"zone":    testEffectiveZone(params.Zone),
@@ -550,7 +654,33 @@ func runGibDNSTestProvider(mode, logPath string) int {
 	if mode == "unsafe-cas" {
 		result["revision"] = "revision-1"
 	}
-	return writeGibDNSTestSuccess(req.ID, result)
+	return writeGibDNSTestSuccessVersion(req.Version, req.ID, result)
+}
+
+func testReplaceResult(params gibDNSReplaceParams, zone string) map[string]any {
+	if len(params.RRSet.RData) == 0 {
+		return map[string]any{
+			"changed": true,
+			"exists":  false,
+			"zone":    zone,
+		}
+	}
+	ttl := 300
+	if params.RRSet.TTL != nil {
+		ttl = *params.RRSet.TTL
+	}
+	return map[string]any{
+		"changed":  true,
+		"exists":   true,
+		"zone":     zone,
+		"revision": "rev-2",
+		"rrset": map[string]any{
+			"owner": params.RRSet.Owner,
+			"type":  params.RRSet.Type,
+			"ttl":   ttl,
+			"rdata": params.RRSet.RData,
+		},
+	}
 }
 
 func gibDNSTestProvider(mode, logPath string) *config.Provider {
@@ -593,14 +723,82 @@ func readGibDNSTestRequests(t *testing.T, path string) []gibDNSTestRequest {
 	return requests
 }
 
-func writeGibDNSTestSuccess(id string, result any) int {
+func writeGibDNSTestSuccessVersion(version, id string, result any) int {
 	writeGibDNSTestJSON(map[string]any{
-		"version": GibDNSProtocolVersion,
+		"version": version,
 		"id":      id,
 		"ok":      true,
 		"result":  result,
 	})
 	return 0
+}
+
+func TestDNSExecNegotiatesDraft01Fallback(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	d := &DNSExec{Provider: gibDNSTestProvider("draft01-only", logPath)}
+	if err := d.AddRecord(context.Background(), EditRequest{
+		Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 abcdef", TTL: 300,
+	}); err != nil {
+		t.Fatalf("AddRecord: %v", err)
+	}
+	requests := readGibDNSTestRequests(t, logPath)
+	if len(requests) != 3 {
+		t.Fatalf("requests got %d, want draft-02 cap, draft-01 cap, draft-01 patch", len(requests))
+	}
+	if requests[0].Version != GibDNSProtocolDraft02 || requests[1].Version != GibDNSProtocolDraft01 || requests[2].Version != GibDNSProtocolDraft01 {
+		t.Fatalf("versions = %q, %q, %q", requests[0].Version, requests[1].Version, requests[2].Version)
+	}
+}
+
+func TestDNSExecDraft02BatchAndReplaceHTTPS(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	d := &DNSExec{Provider: gibDNSTestProvider("batch-https", logPath)}
+
+	rrset, err := d.GetRRSet(context.Background(), "example.com", "HTTPS")
+	if err != nil {
+		t.Fatalf("GetRRSet: %v", err)
+	}
+	if !rrset.Exists || rrset.Revision != "rev-1" || rrset.TTL != 300 || len(rrset.RData) != 1 {
+		t.Fatalf("GetRRSet = %+v", rrset)
+	}
+
+	// Conflict maps to ErrConflict.
+	_, err = d.ReplaceRRSet(context.Background(), RRSet{
+		Owner: "example.com", Type: "HTTPS", TTL: 300,
+		RData: []string{`1 . alpn="h2,h3" ipv4hint=192.0.2.1 ech=AQIDBA==`},
+	}, ReplaceOptions{IfRevision: "stale"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale replace err = %v, want ErrConflict", err)
+	}
+
+	// Batch replace sends one rrset.batch with atomic=true.
+	ttls, err := ReplaceRRSets(context.Background(), d, []RRSetReplaceOp{
+		{RRSet: RRSet{
+			Owner: "example.com", Type: "HTTPS", TTL: 300,
+			RData: []string{`1 . alpn="h2,h3" ech=AQIDBA==`},
+		}, Options: ReplaceOptions{IfRevision: "rev-1"}},
+		{RRSet: RRSet{
+			Owner: "old.example.com", Type: "HTTPS",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ReplaceRRSets: %v", err)
+	}
+	if !slices.Equal(ttls, []int{300, 0}) {
+		t.Fatalf("ttls = %v, want [300 0]", ttls)
+	}
+	requests := readGibDNSTestRequests(t, logPath)
+	last := requests[len(requests)-1]
+	if last.Method != "rrset.batch" {
+		t.Fatalf("last method = %q, want rrset.batch", last.Method)
+	}
+	var batch gibDNSBatchParams
+	if err := json.Unmarshal(last.Params, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if !batch.Atomic || len(batch.Ops) != 2 {
+		t.Fatalf("batch params = %+v", batch)
+	}
 }
 
 func writeGibDNSTestError(id, code, message string, retryable bool) int {

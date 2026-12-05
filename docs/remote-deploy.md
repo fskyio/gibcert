@@ -1,6 +1,6 @@
 # Remote Deploy
 
-gibcert can install certificate material on other machines over SSH. A `deploy` block names one or more `host` blocks; gibcert runs `gibcert receive` on each host and sends the files through the ssh connection.
+gibcert can install certificate and ECH material on other machines over SSH. A `deploy` block (inside either a `certificate` or an `ech` block) names one or more `host` blocks; gibcert runs `gibcert receive` on each host and sends the files through the ssh connection.
 
 Use it when a certificate is issued on one machine (the controller) and consumed by services on others, and you want the same staging, rollback, and hook behavior as a local deploy without writing copy scripts. For targets that cannot run gibcert, see `contrib/deploy/`.
 
@@ -10,7 +10,7 @@ Use it when a certificate is issued on one machine (the controller) and consumed
 2. It writes one JSON request to the receiver's standard input: the final file contents, destination paths, owner, group, mode, and the `before`/`after` hooks.
 3. The receiver stages and installs the files with the same all-or-nothing staging, rollback, and hook rules as a local deploy, then writes one JSON response on standard output.
 
-Once the receiver has read a request it finishes it, or rolls it back, even if the connection drops or it receives SIGHUP, SIGPIPE, SIGTERM, or SIGINT, so a `before` hook cannot leave a service stopped by an interrupted session. Only SIGKILL or a power loss can still interrupt an installation. The controller and the receiver must speak the same protocol version (currently 1); a mismatch is reported instead of guessed around.
+Once the receiver has read a request it finishes it, or rolls it back, even if the connection drops or it receives SIGHUP, SIGPIPE, SIGTERM, or SIGINT, so a `before` hook cannot leave a service stopped by an interrupted session. Only SIGKILL or a power loss can still interrupt an installation. The controller and the receiver must speak the same protocol version (currently 2, which supports certificate and ECH file kinds); a mismatch is reported instead of guessed around.
 
 Each remote host is independent. Hook output from a remote host is printed on standard error with a `HOST: ` prefix, also by `gibcert renew` without `--verbose`. Warnings from a remote host get the same prefix and are shown like local warnings. Text reported by a remote host is cleaned before it is printed or stored: control characters other than tab are removed, newlines become `; `, and text is capped at 2048 bytes.
 
@@ -19,7 +19,7 @@ Each remote host is independent. Hook output from a remote host is printed on st
 gibcert does not inspect remote hosts before deploying. It keeps a record of what it installed on each host: the content of every file, and the `owner`, `group`, and `mode` the target asked for.
 
 - `gibcert renew` and `gibcert apply` skip a host whose records show the current material installed with the configured `owner`, `group`, and `mode`, and no failed attempt since. Such a host is not contacted at all, so a host that is offline but already up to date does not make the run fail. It is contacted again when there is new material, when one of those attributes changes in the configuration, or after a failed attempt.
-- `gibcert deploy CERTIFICATE` contacts every selected host regardless of the records. Use it to repair a host whose files were changed or removed behind gibcert's back.
+- `gibcert deploy CERTIFICATE` and `gibcert ech deploy NAME` contact every selected host regardless of the records. Use them to repair a host whose files were changed or removed behind gibcert's back.
 - `gibcert plan` works offline. It plans remote targets from the records and never connects to a host: a host whose records are current has no action, a failed attempt is planned as `retry` with the recorded error, material not recorded on the host is planned as an update of those kinds with the hooks, and a changed `owner`, `group`, or `mode` is planned as an update of the attributes alone, without hooks. Changes made on the host itself are not visible to `plan`.
 
 ## Requirements

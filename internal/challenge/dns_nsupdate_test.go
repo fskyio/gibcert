@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,5 +238,41 @@ func TestDNSNSUpdateApplyEditsWithoutZoneSendsOneMessagePerOp(t *testing.T) {
 	}
 	if got := strings.Count(string(raw), "send\n---\n"); got != 2 {
 		t.Fatalf("nsupdate ran %d times, want one message per op:\n%s", got, raw)
+	}
+}
+
+func TestDNSNSUpdateReplaceRRSet(t *testing.T) {
+	provider, logPath := nsupdateBatchProvider(t, true)
+	d := &DNSNSUpdate{Provider: provider}
+
+	if _, err := d.ReplaceRRSet(context.Background(), RRSet{
+		Owner: "ech.example.com", Type: "HTTPS", TTL: 300, RData: []string{`1 . ech=AQIDBA==`},
+	}, ReplaceOptions{IfRevision: "rev"}); err == nil {
+		t.Fatal("expected conditional replace to fail on nsupdate")
+	}
+
+	ttls, err := ReplaceRRSets(context.Background(), d, []RRSetReplaceOp{
+		{RRSet: RRSet{Owner: "ech.example.com", Type: "HTTPS", TTL: 300, RData: []string{`1 . alpn="h2" ech=AQIDBA==`}}},
+		{RRSet: RRSet{Owner: "old.example.com", Type: "HTTPS"}},
+	})
+	if err != nil {
+		t.Fatalf("ReplaceRRSets: %v", err)
+	}
+	if !slices.Equal(ttls, []int{300, 0}) {
+		t.Fatalf("ttls = %v, want [300 0]", ttls)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "server 192.0.2.53\n" +
+		"zone example.com.\n" +
+		"update delete ech.example.com. HTTPS\n" +
+		"update add ech.example.com. 300 HTTPS 1 . alpn=\"h2\" ech=AQIDBA==\n" +
+		"update delete old.example.com. HTTPS\n" +
+		"send\n" +
+		"---\n"
+	if string(raw) != want {
+		t.Fatalf("nsupdate script:\n%s\nwant:\n%s", raw, want)
 	}
 }

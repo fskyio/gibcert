@@ -168,6 +168,8 @@ func gibDNSSemanticRData(recordType, presentation string) ([]byte, error) {
 		return parseGibDNSTXTRData(presentation)
 	case 52:
 		return parseGibDNSTLSARData(presentation)
+	case 64, 65:
+		return parseGibDNSSVCBRData(presentation)
 	default:
 		return nil, fmt.Errorf("type-specific rdata parsing for %s is not supported by gibcert", recordType)
 	}
@@ -216,6 +218,8 @@ func validateGibDNSWireRData(code int, wire []byte) error {
 		if len(wire) < 3 {
 			return fmt.Errorf("generic TLSA rdata is shorter than three octets")
 		}
+	case 64, 65:
+		return validateSVCBWire(wire)
 	}
 	return nil
 }

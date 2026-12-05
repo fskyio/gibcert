@@ -81,6 +81,66 @@ func (d *DNSNSUpdate) ApplyEdits(ctx context.Context, ops []EditOp) error {
 	return d.send(ctx, "batch", changes)
 }
 
+func (d *DNSNSUpdate) ReplaceRRSet(ctx context.Context, rrset RRSet, opts ReplaceOptions) (int, error) {
+	ttls, err := d.ReplaceRRSets(ctx, []RRSetReplaceOp{{RRSet: rrset, Options: opts}})
+	if err != nil {
+		return 0, err
+	}
+	if len(ttls) == 0 {
+		return 0, nil
+	}
+	return ttls[0], nil
+}
+
+func (d *DNSNSUpdate) ReplaceRRSets(ctx context.Context, ops []RRSetReplaceOp) ([]int, error) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	if d.Provider == nil {
+		return nil, fmt.Errorf("missing provider")
+	}
+	for _, op := range ops {
+		if op.Options.IfRevision != "" || op.Options.IfAbsent {
+			return nil, fmt.Errorf("nsupdate does not support conditional RRset replacement")
+		}
+	}
+	ttls := make([]int, len(ops))
+	buildChanges := func(op RRSetReplaceOp, idx int) []nsupdateChange {
+		typ := strings.ToUpper(op.RRSet.Type)
+		changes := []nsupdateChange{{op: "delete-rrset", fqdn: op.RRSet.Owner, recordType: typ}}
+		if len(op.RRSet.RData) == 0 {
+			return changes
+		}
+		ttl := op.RRSet.TTL
+		if ttl <= 0 {
+			ttl = 300
+		}
+		ttls[idx] = ttl
+		for _, rdata := range op.RRSet.RData {
+			changes = append(changes, nsupdateChange{
+				op: "add", fqdn: op.RRSet.Owner, recordType: typ, rdata: rdata, ttl: ttl,
+			})
+		}
+		return changes
+	}
+	if firstField(d.Provider, "zone") == "" && len(ops) > 1 {
+		for i, op := range ops {
+			if err := d.send(ctx, "replace", buildChanges(op, i)); err != nil {
+				return ttls, err
+			}
+		}
+		return ttls, nil
+	}
+	var all []nsupdateChange
+	for i, op := range ops {
+		all = append(all, buildChanges(op, i)...)
+	}
+	if err := d.send(ctx, "replace", all); err != nil {
+		return ttls, err
+	}
+	return ttls, nil
+}
+
 type nsupdateChange struct {
 	op         string
 	fqdn       string
@@ -129,6 +189,8 @@ func (d *DNSNSUpdate) script(changes []nsupdateChange) string {
 			fmt.Fprintf(&b, "update add %s %d %s %s\n", ensureDot(c.fqdn), c.ttl, c.recordType, c.rdata)
 		case "delete":
 			fmt.Fprintf(&b, "update delete %s %s %s\n", ensureDot(c.fqdn), c.recordType, c.rdata)
+		case "delete-rrset":
+			fmt.Fprintf(&b, "update delete %s %s\n", ensureDot(c.fqdn), c.recordType)
 		}
 	}
 	b.WriteString("send\n")

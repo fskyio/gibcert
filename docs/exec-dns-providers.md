@@ -5,24 +5,25 @@ gibcert does not embed every DNS API. Built-in drivers cover manual DNS, RFC
 [gibdns](https://gitfield.org/gibdns/gibdns) provider binary and point the
 `exec` driver at it.
 
-The `exec` driver implements the frozen
-[`gibdns/draft-01`](https://gitfield.org/gibdns/gibdns) `exec-json` binding.
-The older `DNSREC_*` environment protocol is not supported. Starting with
-gibcert v0.2, an exec provider must implement `gibdns/draft-01`.
+The `exec` driver negotiates [`gibdns/draft-02`](https://gitfield.org/gibdns/gibdns)
+over the `exec-json` binding and falls back automatically to `gibdns/draft-01`
+when a provider responds with `unsupported_version`. The older `DNSREC_*`
+environment protocol is not supported. Starting with gibcert v0.2, an exec
+provider must implement `gibdns/draft-01` or `gibdns/draft-02`.
 
-If you only need to issue certificates with Cloudflare, deSEC, or Gcore, use
-the operator steps below. Binding details for custom providers follow after
-that.
+If you only need to issue certificates or publish ECH records with Cloudflare,
+deSEC, or Gcore, use the operator steps below. Binding details for custom
+providers follow after that.
 
 ## Official providers
 
 Install one of these programs next to gibcert, then set `command` to its path.
 
-| Provider | Service | Binary | TXT | TLSA | Install |
-| --- | --- | --- | --- | --- | --- |
-| [gibdns-cloudflare](https://gitfield.org/gibdns/gibdns-cloudflare) | Cloudflare DNS | `gibdns-cloudflare` | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-cloudflare/releases) |
-| [gibdns-desec](https://gitfield.org/gibdns/gibdns-desec) | deSEC | `gibdns-desec` | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-desec/releases) |
-| [gibdns-gcore](https://gitfield.org/gibdns/gibdns-gcore) | Gcore DNS | `gibdns-gcore` | yes | no | [releases](https://gitfield.org/gibdns/gibdns-gcore/releases) |
+| Provider | Service | Binary | TXT | TLSA | HTTPS / SVCB | Install |
+| --- | --- | --- | --- | --- | --- | --- |
+| [gibdns-cloudflare](https://gitfield.org/gibdns/gibdns-cloudflare) | Cloudflare DNS | `gibdns-cloudflare` | yes | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-cloudflare/releases) |
+| [gibdns-desec](https://gitfield.org/gibdns/gibdns-desec) | deSEC | `gibdns-desec` | yes | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-desec/releases) |
+| [gibdns-gcore](https://gitfield.org/gibdns/gibdns-gcore) | Gcore DNS | `gibdns-gcore` | yes | no | yes | [releases](https://gitfield.org/gibdns/gibdns-gcore/releases) |
 
 The live catalog is [gibdns PROVIDERS.md](https://gitfield.org/gibdns/gibdns/src/branch/main/docs/PROVIDERS.md).
 Operator setup that is not gibcert-specific is in
@@ -192,18 +193,21 @@ where the DNS service supports that.
 
 ## Required provider behavior
 
-An exec provider must implement `capabilities` and `rrset.patch` for the record
-types with which it will be used:
+An exec provider must implement `capabilities` plus the mutation methods for the
+features with which it will be used:
 
-- `TXT` for ACME DNS-01 and dns-persist-01 installation;
-- `TLSA` for automatic DANE publication.
+- `rrset.patch` on `TXT` for ACME DNS-01 and dns-persist-01 installation;
+- `rrset.patch` on `TLSA` for automatic DANE publication;
+- `rrset.replace` on `HTTPS` and/or `SVCB` for ECH `dns` blocks in `mode replace`;
+- `rrset.get` and `rrset.replace` (with `if_revision` precondition support when
+  advertised) on `HTTPS` and/or `SVCB` for ECH `dns` blocks in `mode patch`.
 
 The provider may instead advertise the sole `record_types` value `"*"`.
-gibcert then uses numeric `TYPE16` or `TYPE52` keys and RFC 3597 generic RDATA,
-as required by the wildcard capability.
+gibcert then uses numeric `TYPE16`, `TYPE52`, `TYPE64`, or `TYPE65` keys and
+RFC 3597 generic RDATA, as required by the wildcard capability.
 
-gibcert requires safe updates to shared RRsets. A provider can satisfy this in
-one of two ways:
+gibcert requires safe updates to shared RRsets for `rrset.patch`. A provider can
+satisfy this in one of two ways:
 
 1. advertise `features.concurrent_safe_patch: true`; or
 2. advertise `rrset.get` plus both `if_revision` and `if_absent` preconditions
@@ -221,9 +225,14 @@ For TLSA publication, gibcert patch-adds the desired TLSA member with
 `ttl_policy: exact`. Removal patches omit TTL so they cannot change the TTL of
 remaining members.
 
-`gibdns/draft-01` mutations concern exactly one RRset, so gibcert sends one
-patch per TLSA member. The built-in `powerdns` and `rfc2136` drivers batch
-TLSA changes instead; see [configuration](configuration.md).
+For ECH publication, gibcert uses `rrset.replace` to set the target `HTTPS` or
+`SVCB` RRset (preserving existing non-`ech` SvcParams and retrying on
+`conflict` when `mode patch` is used). When the provider negotiates
+`gibdns/draft-02` and advertises `rrset.batch`, gibcert batches multiple TLSA
+patches or multiple ECH RRset replacements into `rrset.batch` requests up to
+`constraints.maximum_batch_ops`. Otherwise gibcert sends one request per RRset.
+The built-in `powerdns` and `rfc2136` drivers batch mutations natively; see
+[configuration](configuration.md).
 
 ## Invocation and output
 

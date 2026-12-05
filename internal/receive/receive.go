@@ -43,7 +43,7 @@ import (
 
 // ProtocolVersion is the wire protocol version. The sender and the receiver
 // must agree exactly; a mismatch is reported instead of guessed around.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // maxEnvelopeBytes bounds the request a receiver reads, so a misbehaving
 // sender cannot make it buffer without limit.

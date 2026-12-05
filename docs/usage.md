@@ -333,6 +333,16 @@ Deployed files are copies of this canonical material. Private keys are written w
 
 When a certificate key is replaced, gibcert archives the previous key in the certificate state directory and prunes older private key archives.
 
+For each configured `ech` block, gibcert stores canonical ECH keypairs and metadata under:
+
+```text
+ech/<name>/keys/<key-id>.key
+ech/<name>/keys/<key-id>.echconfig
+ech/<name>/meta.json
+```
+
+Unlike certificate keys, expired ECH private keys are deleted from canonical state (never archived) once their retiring grace period elapses and all deploy targets have been updated, preserving forward secrecy.
+
 ## Importing Existing Certificates
 
 Importing copies existing certificate material into gibcert's canonical state. It does not create renewal config, ACME account config, challenge config, or deploy targets.
@@ -446,3 +456,31 @@ Reload hooks always run on the machine running gibcert, including for targets th
 ## Remote Deployment
 
 A `deploy` block can install on remote hosts over SSH by naming `host` blocks. Per-deploy `before`/`after` hooks of such a target run on the remote host. See [Remote deploy](remote-deploy.md) for setup, the unprivileged deploy user, and limitations.
+
+## ECH (Encrypted Client Hello)
+
+Top-level `ech` blocks manage TLS ECH HPKE keypairs, deploy them to local or remote frontends (such as NGINX 1.29.4+ `ssl_ech_file`), and publish `ECHConfigList` values in DNS `HTTPS` or `SVCB` records. See `contrib/examples/ech-nginx.scfg` and [Configuration Reference](configuration.md#ech) for a complete setup.
+
+Preview and apply ECH alongside certificates:
+
+```sh
+gibcert check
+gibcert plan
+gibcert apply
+```
+
+Inspect, export, reconcile, or rotate ECH keys directly:
+
+```sh
+gibcert ech list
+gibcert ech show edge
+gibcert ech export --format rdata edge
+gibcert ech reconcile --all
+gibcert ech rotate edge
+```
+
+To respond to an ECH key compromise immediately without waiting for `rotate.grace-period`, pass `--purge-retiring`:
+
+```sh
+gibcert ech rotate --purge-retiring edge
+```

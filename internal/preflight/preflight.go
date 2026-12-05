@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/config"
 )
@@ -41,6 +42,19 @@ func Check(cfg *config.Config) error {
 				}
 				if d.Group != "" {
 					errs = append(errs, fmt.Errorf("certificate %q deploy %q: group %q requires root", cert.Name, d.Name, d.Group))
+				}
+			}
+		}
+		for _, e := range cfg.ECHs {
+			for _, d := range e.Deploys {
+				if len(d.Hosts) != 0 {
+					continue
+				}
+				if d.Owner != "" {
+					errs = append(errs, fmt.Errorf("ech %q deploy %q: owner %q requires root", e.Name, d.Name, d.Owner))
+				}
+				if d.Group != "" {
+					errs = append(errs, fmt.Errorf("ech %q deploy %q: group %q requires root", e.Name, d.Name, d.Group))
 				}
 			}
 		}
@@ -77,6 +91,39 @@ func Check(cfg *config.Config) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Warnings returns non-fatal configuration advisories surfaced by "gibcert check".
+func Warnings(cfg *config.Config) []string {
+	var warnings []string
+	for _, e := range cfg.ECHs {
+		if !certCoversHostname(cfg.Certificates, e.PublicName) {
+			warnings = append(warnings, fmt.Sprintf("ech %q: public-name %q is not covered by any configured certificate (a valid TLS certificate for public-name is required for ECH retry_configs fallback)", e.Name, e.PublicName))
+		}
+	}
+	return warnings
+}
+
+func certCoversHostname(certs []*config.Certificate, hostname string) bool {
+	target := strings.ToLower(strings.TrimSuffix(hostname, "."))
+	for _, c := range certs {
+		for _, n := range c.Names {
+			cand := strings.ToLower(strings.TrimSuffix(n, "."))
+			if cand == target {
+				return true
+			}
+			if strings.HasPrefix(cand, "*.") {
+				suffix := cand[1:] // ".example.com"
+				if strings.HasSuffix(target, suffix) {
+					prefix := strings.TrimSuffix(target, suffix)
+					if prefix != "" && !strings.Contains(prefix, ".") {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func checkListen(certName, chType, listen string) error {

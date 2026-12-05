@@ -46,7 +46,7 @@ type stagedFile struct {
 }
 
 type stagedDeploy struct {
-	files  [6]stagedFile
+	files  []stagedFile
 	result Result
 	// refuseSymlinks makes a symbolic link at a destination an error rather
 	// than something to replace. Receivers set it so that a destination
@@ -63,6 +63,7 @@ func (s *stagedDeploy) prepare(req Request, out io.Writer) error {
 		return err
 	}
 	s.result.Target = req.Target
+	s.files = make([]stagedFile, len(fileKinds))
 	for i, k := range fileKinds {
 		f := req.file(k.name)
 		s.files[i] = stagedFile{kind: k.name, dst: f.Path, data: f.Data, defaultMode: k.defaultMode}

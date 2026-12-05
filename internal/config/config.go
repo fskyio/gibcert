@@ -28,6 +28,7 @@ type Config struct {
 	Providers       []*Provider
 	Groups          []*Group
 	Certificates    []*Certificate
+	ECHs            []*ECH
 	Hosts           []*Host
 	GlobalChallenge *GlobalChallenge
 }

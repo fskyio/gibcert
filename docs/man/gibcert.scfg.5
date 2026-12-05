@@ -608,6 +608,61 @@ issuance or with gibcert tlsa reconcile.
 A failed reconciliation is reported and the run exits 1, but stored material
 is still deployed unless TLSA records were published and none covers its key.
 In that case deployment is held back until TLSA publication succeeds.
+.SH ECH
+.TP
+.B ech \fINAME\fR { ... }
+Manage TLS Encrypted Client Hello (ECH, RFC 9849) HPKE keypairs, local or
+remote server deployments, and optional DNS HTTPS/SVCB publication. Directives
+inside an ech block are:
+.TP
+.B public\-name \fIHOSTNAME\fR
+Required. Outer SNI hostname encoded in the ECHConfig and used for retry_configs
+fallback. Wildcards and IP addresses are rejected. gibcert check warns when no
+configured certificate covers this hostname.
+.TP
+.B max\-name\-length \fIN\fR
+Maximum inner SNI padding length in 1..255. Default is 64.
+.TP
+.B key { ... }
+Optional HPKE key settings: \fBkem\fR (x25519 default, p256, p384, or
+mlkem768\-x25519) and repeatable \fBcipher\-suite\fR \fIKDF\fR \fIAEAD\fR.
+mlkem768\-x25519 cannot be deployed as RFC 9934 PEM (current/previous).
+.TP
+.B rotate { ... }
+Optional rotation schedule: \fBevery\fR \fIDURATION\fR (default 24h, minimum
+1m) and \fBgrace\-period\fR \fIDURATION\fR (default equal to every, minimum
+1m).
+.TP
+.B dns \fINAME\fR { ... }
+Optional, repeatable DNS publication target. Supports \fBprovider\fR,
+\fBmode\fR (replace default, or patch), \fBtype\fR (https default, or svcb),
+\fBscheme\fR (required for svcb), \fBport\fR, \fBttl\fR (must be less than
+rotate.grace\-period), \fBnames\fR, and in replace mode \fBpriority\fR,
+\fBtarget\fR, \fBalpn\fR, \fBno\-default\-alpn\fR, \fBipv4hint\fR, and
+\fBipv6hint\fR. Mode replace supports exec, powerdns/pdns, and rfc2136/nsupdate.
+Mode patch reads the existing RRset, updates only ech= on ServiceMode records
+preserving other parameters, and supports exec and powerdns/pdns.
+.TP
+.B deploy \fINAME\fR { ... }
+Optional, repeatable local or remote deploy target. Accepts \fBcurrent\fR and
+\fBprevious\fR (private RFC 9934 .ech PEM, default mode 0600), \fBconfig\fR
+(raw binary ECHConfigList, 0644), \fBconfig\-pem\fR (ECHCONFIG PEM, 0644),
+\fBconfig\-b64\fR (base64 ECHConfigList, 0644), \fBjson\fR (private JSON key
+bundle, 0600), plus \fBowner\fR, \fBgroup\fR, \fBmode\fR, \fBbefore\fR,
+\fBafter\fR, and \fBhost\fR. When \fBprevious\fR is set and no retiring key
+exists, gibcert writes a fresh unpublished standby keypair so static server
+configs remain valid while expired keys are deleted from disk and memory.
+.TP
+.B reload \fICOMMAND\fR
+Optional, repeatable coalesced local reload command. When a staged key is about
+to be advertised in DNS, reload runs after deploy and before DNS publication; a
+reload failure holds back DNS.
+.PP
+ECH uses deploy\-before\-DNS rollover: staged keys are deployed to all local and
+remote targets before DNS HTTPS/SVCB records are updated. If any target or
+reload fails while a staged key is pending, DNS publication is held back until
+a subsequent run succeeds. Expired retiring keys are deleted from canonical
+state (never archived) once grace\-period elapses and all targets are updated.
 .SH DURATIONS
 Expiry-related fields accept Go duration syntax or an integer day suffix such
 as 30d. Other duration fields use Go duration syntax such as 120s or 5m.

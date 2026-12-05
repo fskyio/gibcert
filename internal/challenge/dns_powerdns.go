@@ -18,6 +18,8 @@ package challenge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,6 +219,179 @@ func (p *powerDNSRRsetPlan) rrset(existing []powerDNSRecord, defaultTTL int) pow
 	return rrset
 }
 
+func (d *DNSPowerDNS) GetRRSet(ctx context.Context, owner, recordType string) (RRSet, error) {
+	api, err := d.api(ctx)
+	if err != nil {
+		return RRSet{}, err
+	}
+	zones, err := powerDNSListZones(ctx, api.client, api.url, api.server, api.key)
+	if err != nil {
+		return RRSet{}, err
+	}
+	name := ensureDot(owner)
+	typ := strings.ToUpper(recordType)
+	zone := powerDNSPickZone(zones, name)
+	if zone == "" {
+		return RRSet{}, fmt.Errorf("powerdns: no zone on server %q matches %q", api.server, owner)
+	}
+	zoneURL := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s", api.url, api.server, zone)
+	existing, err := powerDNSReadRRsets(ctx, api.client, zoneURL, api.key)
+	if err != nil {
+		return RRSet{}, err
+	}
+	rec, ok := existing[powerDNSRRsetKey(name, typ)]
+	if !ok || len(rec.Records) == 0 {
+		return RRSet{Owner: name, Type: typ, Exists: false}, nil
+	}
+	rdata := make([]string, 0, len(rec.Records))
+	for _, r := range rec.Records {
+		if !r.Disabled {
+			rdata = append(rdata, r.Content)
+		}
+	}
+	if len(rdata) == 0 {
+		return RRSet{Owner: name, Type: typ, Exists: false}, nil
+	}
+	return RRSet{
+		Owner:    name,
+		Type:     typ,
+		TTL:      rec.TTL,
+		RData:    rdata,
+		Revision: powerDNSRevision(name, typ, rec.TTL, rdata),
+		Exists:   true,
+	}, nil
+}
+
+func (d *DNSPowerDNS) ReplaceRRSet(ctx context.Context, rrset RRSet, opts ReplaceOptions) (int, error) {
+	ttls, err := d.ReplaceRRSets(ctx, []RRSetReplaceOp{{RRSet: rrset, Options: opts}})
+	if err != nil {
+		return 0, err
+	}
+	if len(ttls) == 0 {
+		return 0, nil
+	}
+	return ttls[0], nil
+}
+
+func (d *DNSPowerDNS) ReplaceRRSets(ctx context.Context, ops []RRSetReplaceOp) ([]int, error) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	api, err := d.api(ctx)
+	if err != nil {
+		return nil, err
+	}
+	zones, err := powerDNSListZones(ctx, api.client, api.url, api.server, api.key)
+	if err != nil {
+		return nil, err
+	}
+	type indexedOp struct {
+		idx int
+		op  RRSetReplaceOp
+	}
+	type zoneGroup struct {
+		zone string
+		ops  []indexedOp
+	}
+	var groups []*zoneGroup
+	for i, op := range ops {
+		name := ensureDot(op.RRSet.Owner)
+		zone := powerDNSPickZone(zones, name)
+		if zone == "" {
+			return nil, fmt.Errorf("powerdns: no zone on server %q matches %q", api.server, op.RRSet.Owner)
+		}
+		var g *zoneGroup
+		for _, candidate := range groups {
+			if candidate.zone == zone {
+				g = candidate
+				break
+			}
+		}
+		if g == nil {
+			g = &zoneGroup{zone: zone}
+			groups = append(groups, g)
+		}
+		g.ops = append(g.ops, indexedOp{idx: i, op: op})
+	}
+	ttls := make([]int, len(ops))
+	for _, g := range groups {
+		zoneURL := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s", api.url, api.server, g.zone)
+		existing, err := powerDNSReadRRsets(ctx, api.client, zoneURL, api.key)
+		if err != nil {
+			return ttls, err
+		}
+		rrsets := make([]powerDNSRRset, 0, len(g.ops))
+		for _, item := range g.ops {
+			name := ensureDot(item.op.RRSet.Owner)
+			typ := strings.ToUpper(item.op.RRSet.Type)
+			key := powerDNSRRsetKey(name, typ)
+			cur, hasCur := existing[key]
+			var curRData []string
+			if hasCur {
+				for _, r := range cur.Records {
+					if !r.Disabled {
+						curRData = append(curRData, r.Content)
+					}
+				}
+			}
+			exists := len(curRData) > 0
+			if item.op.Options.IfAbsent && exists {
+				return ttls, fmt.Errorf("powerdns %s %s: %w", name, typ, ErrConflict)
+			}
+			if item.op.Options.IfRevision != "" {
+				if !exists || powerDNSRevision(name, typ, cur.TTL, curRData) != item.op.Options.IfRevision {
+					return ttls, fmt.Errorf("powerdns %s %s: %w", name, typ, ErrConflict)
+				}
+			}
+			if len(item.op.RRSet.RData) == 0 {
+				rrsets = append(rrsets, powerDNSRRset{Name: name, Type: typ, ChangeType: "DELETE"})
+				ttls[item.idx] = 0
+				continue
+			}
+			ttl := item.op.RRSet.TTL
+			if ttl <= 0 {
+				if exists && cur.TTL > 0 {
+					ttl = cur.TTL
+				} else {
+					ttl = api.ttl
+				}
+			}
+			recs := make([]powerDNSRecord, len(item.op.RRSet.RData))
+			for j, rd := range item.op.RRSet.RData {
+				recs[j] = powerDNSRecord{Content: rd}
+			}
+			rrsets = append(rrsets, powerDNSRRset{
+				Name:       name,
+				Type:       typ,
+				TTL:        ttl,
+				ChangeType: "REPLACE",
+				Records:    recs,
+			})
+			ttls[item.idx] = ttl
+		}
+		if err := api.sendPatch(ctx, g.zone, zoneURL, rrsets); err != nil {
+			return ttls, err
+		}
+	}
+	return ttls, nil
+}
+
+func powerDNSRevision(owner, recordType string, ttl int, rdata []string) string {
+	sorted := append([]string(nil), rdata...)
+	slices.Sort(sorted)
+	h := sha256.New()
+	h.Write([]byte(strings.ToLower(ensureDot(owner))))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.ToUpper(recordType)))
+	h.Write([]byte{0})
+	h.Write([]byte(strconv.Itoa(ttl)))
+	for _, r := range sorted {
+		h.Write([]byte{0})
+		h.Write([]byte(r))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (a *powerDNSAPI) patchZone(ctx context.Context, plan *powerDNSZonePlan) error {
 	zoneURL := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s", a.url, a.server, plan.zone)
 	existing, err := powerDNSReadRRsets(ctx, a.client, zoneURL, a.key)
@@ -225,8 +400,12 @@ func (a *powerDNSAPI) patchZone(ctx context.Context, plan *powerDNSZonePlan) err
 	}
 	rrsets := make([]powerDNSRRset, 0, len(plan.rrsets))
 	for _, p := range plan.rrsets {
-		rrsets = append(rrsets, p.rrset(existing[p.key], a.ttl))
+		rrsets = append(rrsets, p.rrset(existing[p.key].Records, a.ttl))
 	}
+	return a.sendPatch(ctx, plan.zone, zoneURL, rrsets)
+}
+
+func (a *powerDNSAPI) sendPatch(ctx context.Context, zone, zoneURL string, rrsets []powerDNSRRset) error {
 	body, err := json.Marshal(map[string]any{"rrsets": rrsets})
 	if err != nil {
 		return err
@@ -239,12 +418,12 @@ func (a *powerDNSAPI) patchZone(ctx context.Context, plan *powerDNSZonePlan) err
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("powerdns patch zone %s: %w", plan.zone, err)
+		return fmt.Errorf("powerdns patch zone %s: %w", zone, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("powerdns patch zone %s: %s: %s", plan.zone, resp.Status, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("powerdns patch zone %s: %s: %s", zone, resp.Status, strings.TrimSpace(string(msg)))
 	}
 	return nil
 }
@@ -307,9 +486,14 @@ func powerDNSPickZone(zones []string, fqdn string) string {
 	return best
 }
 
-// powerDNSReadRRsets reads a zone once and indexes its member records by
-// powerDNSRRsetKey.
-func powerDNSReadRRsets(ctx context.Context, client *http.Client, zoneURL, apiKey string) (map[string][]powerDNSRecord, error) {
+type powerDNSExistingRRset struct {
+	TTL     int
+	Records []powerDNSRecord
+}
+
+// powerDNSReadRRsets reads a zone once and indexes its member records and TTL
+// by powerDNSRRsetKey.
+func powerDNSReadRRsets(ctx context.Context, client *http.Client, zoneURL, apiKey string) (map[string]powerDNSExistingRRset, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, zoneURL, nil)
 	if err != nil {
 		return nil, err
@@ -328,15 +512,16 @@ func powerDNSReadRRsets(ctx context.Context, client *http.Client, zoneURL, apiKe
 		RRsets []struct {
 			Name    string           `json:"name"`
 			Type    string           `json:"type"`
+			TTL     int              `json:"ttl"`
 			Records []powerDNSRecord `json:"records"`
 		} `json:"rrsets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&z); err != nil {
 		return nil, fmt.Errorf("powerdns get zone: decode: %w", err)
 	}
-	out := make(map[string][]powerDNSRecord, len(z.RRsets))
+	out := make(map[string]powerDNSExistingRRset, len(z.RRsets))
 	for _, r := range z.RRsets {
-		out[powerDNSRRsetKey(r.Name, r.Type)] = r.Records
+		out[powerDNSRRsetKey(r.Name, r.Type)] = powerDNSExistingRRset{TTL: r.TTL, Records: r.Records}
 	}
 	return out, nil
 }

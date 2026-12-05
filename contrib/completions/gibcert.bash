@@ -8,7 +8,7 @@ _gibcert() {
         cword=$COMP_CWORD
     }
 
-    local commands="help version check plan apply issue renew account ca dns-persist tlsa deploy host revoke delete rename prune list show import completion"
+    local commands="help version check plan apply issue renew account ca dns-persist tlsa ech deploy host revoke delete rename prune list show import completion"
 
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=($(compgen -W "$commands" -- "$cur"))
@@ -43,7 +43,7 @@ _gibcert() {
         esac
         ;;
     prune)
-        COMPREPLY=($(compgen -W "--certs --accounts --cas --account-keys --include-valid --deactivate --except --dry-run --yes" -- "$cur"))
+        COMPREPLY=($(compgen -W "--certs --ech --accounts --cas --account-keys --include-valid --deactivate --except --dry-run --yes" -- "$cur"))
         ;;
     account)
         case $cword in
@@ -72,6 +72,50 @@ _gibcert() {
             else
                 COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
             fi
+            ;;
+        esac
+        ;;
+    ech)
+        case $cword in
+        2) COMPREPLY=($(compgen -W "list show reconcile rotate deploy export" -- "$cur")) ;;
+        *)
+            case ${words[2]} in
+            show)
+                COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                ;;
+            reconcile)
+                if [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--all" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            rotate)
+                if [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--force --purge-retiring" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            deploy)
+                if [[ $prev == --host ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--host" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            export)
+                if [[ $prev == --format ]]; then
+                    COMPREPLY=($(compgen -W "b64 pem raw rdata" -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--format" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
+                fi
+                ;;
+            esac
             ;;
         esac
         ;;

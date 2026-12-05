@@ -83,6 +83,75 @@ func applyEditsSequentially(ctx context.Context, editor DNSEditor, ops []EditOp)
 	return errors.Join(errs...)
 }
 
+// ErrConflict reports that a conditional RRset write failed because the remote
+// RRset changed concurrently.
+var ErrConflict = errors.New("dns rrset revision conflict")
+
+// RRSet describes a single DNS RRset read from or written to a DNS provider.
+type RRSet struct {
+	Owner    string
+	Type     string
+	TTL      int
+	RData    []string
+	Revision string
+	Exists   bool
+}
+
+// ReplaceOptions controls conditional replacement and TTL handling.
+type ReplaceOptions struct {
+	IfRevision string
+	IfAbsent   bool
+	TTLPolicy  string
+}
+
+// RRSetReplaceOp is one RRset replacement or deletion inside a batch.
+type RRSetReplaceOp struct {
+	RRSet   RRSet
+	Options ReplaceOptions
+}
+
+// RRSetReader is implemented by DNS editors that can read an authoritative
+// RRset (required for ECH patch mode).
+type RRSetReader interface {
+	GetRRSet(ctx context.Context, owner, recordType string) (RRSet, error)
+}
+
+// RRSetReplacer is implemented by DNS editors that can replace or delete a
+// complete RRset. An empty RData slice deletes the RRset. It returns the
+// effective TTL reported by the provider (0 when unknown or deleted).
+type RRSetReplacer interface {
+	ReplaceRRSet(ctx context.Context, rrset RRSet, opts ReplaceOptions) (int, error)
+}
+
+// RRSetBatchReplacer is optionally implemented by editors that can replace or
+// delete several RRsets in fewer round trips.
+type RRSetBatchReplacer interface {
+	ReplaceRRSets(ctx context.Context, ops []RRSetReplaceOp) ([]int, error)
+}
+
+// ReplaceRRSets applies ops through replacer, using batch support when
+// available and falling back to one ReplaceRRSet call per op otherwise.
+func ReplaceRRSets(ctx context.Context, replacer RRSetReplacer, ops []RRSetReplaceOp) ([]int, error) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	if batch, ok := replacer.(RRSetBatchReplacer); ok {
+		return batch.ReplaceRRSets(ctx, ops)
+	}
+	ttls := make([]int, len(ops))
+	for i, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return ttls, err
+		}
+		ttl, err := replacer.ReplaceRRSet(ctx, op.RRSet, op.Options)
+		if err != nil {
+			return ttls, fmt.Errorf("replace %s %s: %w", op.RRSet.Owner, op.RRSet.Type, err)
+		}
+		ttls[i] = ttl
+	}
+	return ttls, nil
+}
+
 // CapabilityReporter is implemented by editors that can report which operations
 // and record types they support via gibdns capability discovery.
 type CapabilityReporter interface {

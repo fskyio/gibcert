@@ -296,18 +296,22 @@ func Apply(req Request, opts ApplyOptions) (Result, error) {
 var timeNow = func() time.Time { return time.Now().UTC() }
 
 func upsertDeployRecords(meta *storage.CertMeta, records []storage.CertDeployMeta) {
+	upsertDeployRecordsSlice(&meta.Deploys, records)
+}
+
+func upsertDeployRecordsSlice(deploys *[]storage.CertDeployMeta, records []storage.CertDeployMeta) {
 	for _, rec := range records {
 		replaced := false
-		for i := range meta.Deploys {
-			existing := &meta.Deploys[i]
+		for i := range *deploys {
+			existing := &(*deploys)[i]
 			if existing.Target == rec.Target && existing.Host == rec.Host && existing.Kind == rec.Kind && existing.Path == rec.Path {
-				meta.Deploys[i] = rec
+				(*deploys)[i] = rec
 				replaced = true
 				break
 			}
 		}
 		if !replaced {
-			meta.Deploys = append(meta.Deploys, rec)
+			*deploys = append(*deploys, rec)
 		}
 	}
 }
@@ -315,20 +319,28 @@ func upsertDeployRecords(meta *storage.CertMeta, records []storage.CertDeployMet
 // noteFailure records a failed attempt for the target on host, keeping the
 // time of the first failure of an unbroken streak.
 func noteFailure(meta *storage.CertMeta, target, host string, err error, now time.Time) {
-	for i := range meta.DeployFailures {
-		f := &meta.DeployFailures[i]
+	noteFailureSlice(&meta.DeployFailures, target, host, err, now)
+}
+
+func noteFailureSlice(failures *[]storage.CertDeployFailure, target, host string, err error, now time.Time) {
+	for i := range *failures {
+		f := &(*failures)[i]
 		if f.Target == target && f.Host == host {
 			f.At, f.Error = now, err.Error()
 			return
 		}
 	}
-	meta.DeployFailures = append(meta.DeployFailures, storage.CertDeployFailure{
+	*failures = append(*failures, storage.CertDeployFailure{
 		Target: target, Host: host, Since: now, At: now, Error: err.Error(),
 	})
 }
 
 func clearFailure(meta *storage.CertMeta, target, host string) {
-	meta.DeployFailures = slices.DeleteFunc(meta.DeployFailures, func(f storage.CertDeployFailure) bool {
+	clearFailureSlice(&meta.DeployFailures, target, host)
+}
+
+func clearFailureSlice(failures *[]storage.CertDeployFailure, target, host string) {
+	*failures = slices.DeleteFunc(*failures, func(f storage.CertDeployFailure) bool {
 		return f.Target == target && f.Host == host
 	})
 }
@@ -347,11 +359,8 @@ func hookChangedKinds(changed, unseen []string) []string {
 	return kinds
 }
 
-func deployRecordCurrent(meta *storage.CertMeta, rec storage.CertDeployMeta) bool {
-	if meta == nil {
-		return false
-	}
-	for _, existing := range meta.Deploys {
+func deployRecordCurrentSlice(deploys []storage.CertDeployMeta, rec storage.CertDeployMeta) bool {
+	for _, existing := range deploys {
 		if existing.Target == rec.Target &&
 			existing.Host == rec.Host &&
 			existing.Kind == rec.Kind &&
