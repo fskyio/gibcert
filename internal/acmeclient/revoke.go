@@ -21,6 +21,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -30,7 +31,11 @@ import (
 )
 
 func Revoke(ctx context.Context, store *storage.Store, certName, accountName, directoryURL, reason string) error {
-	client, err := LoadExisting(ctx, store, accountName, directoryURL)
+	return RevokeWithClient(ctx, store, certName, accountName, directoryURL, reason, nil)
+}
+
+func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accountName, directoryURL, reason string, httpClient *http.Client) error {
+	client, err := loadExisting(ctx, store, accountName, directoryURL, httpClient)
 	if err != nil {
 		return err
 	}

@@ -16,3 +16,6 @@ Local modifications:
   - tlsalpn01.go moved into package acme and the golang.org/x/net/idna dependency
     dropped (identifier values are used verbatim, consistent with the rest of
     gibcert's issuance path).
+  - Added RFC 9799 (.onion) support: onion-csr-01 challenge fields (nonce,
+    authKey), onionCAARequired problem type, inBandOnionCAARequired directory
+    metadata, and optional onionCAA payload on order finalization.

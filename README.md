@@ -12,11 +12,11 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 ## Features
 
 **ACME**
-- HTTP-01, DNS-01, TLS-ALPN-01, and dns-persist-01 challenges
+- HTTP-01, DNS-01, TLS-ALPN-01, dns-persist-01, and onion-csr-01 (RFC 9799) challenges
 - Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, Buypass, SSL.com
 - ACME Renewal Information (ARI): server-driven renewal scheduling
 - ACME profiles: request specific certificate types where supported
-- IP identifier support
+- IP identifier (RFC 8738) and Tor v3 `.onion` identifier (RFC 9799) support, including SOCKS5/HTTP proxy transport and in-band `onionCAA`
 - CA failover: automatic fallback to alternate issuers during outages or rate-limits
 - DNS-01 providers: manual, RFC 2136/nsupdate, PowerDNS out of the box
 - External DNS: install a [gibdns](https://gitfield.org/gibdns/gibdns) provider (Cloudflare, deSEC, Gcore, or your own) and point `command` at it

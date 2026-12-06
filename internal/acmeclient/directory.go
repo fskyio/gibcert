@@ -17,6 +17,7 @@ package acmeclient
 
 import (
 	"context"
+	"net/http"
 )
 
 // DirectoryMeta holds the advertised metadata of an ACME directory.
@@ -26,6 +27,7 @@ type DirectoryMeta struct {
 	Website                 string
 	CAAIdentities           []string
 	ExternalAccountRequired bool
+	InBandOnionCAARequired  bool
 	// Profiles maps advertised certificate profile names to their
 	// human-readable descriptions. Empty if the CA advertises no profiles.
 	Profiles map[string]string
@@ -34,7 +36,13 @@ type DirectoryMeta struct {
 // FetchDirectoryMeta retrieves an ACME directory and returns its advertised
 // metadata. The fetch is an unauthenticated GET, so no account is required.
 func FetchDirectoryMeta(ctx context.Context, directoryURL string) (DirectoryMeta, error) {
-	dir, err := newACMEClient(directoryURL, nil).GetDirectory(ctx)
+	return FetchDirectoryMetaWithClient(ctx, directoryURL, nil)
+}
+
+// FetchDirectoryMetaWithClient retrieves an ACME directory using httpClient
+// (for example, a Tor SOCKS5 proxy client).
+func FetchDirectoryMetaWithClient(ctx context.Context, directoryURL string, httpClient *http.Client) (DirectoryMeta, error) {
+	dir, err := newACMEClient(directoryURL, httpClient).GetDirectory(ctx)
 	if err != nil {
 		return DirectoryMeta{}, err
 	}
@@ -44,6 +52,7 @@ func FetchDirectoryMeta(ctx context.Context, directoryURL string) (DirectoryMeta
 		m.Website = dir.Meta.Website
 		m.CAAIdentities = dir.Meta.CAAIdentities
 		m.ExternalAccountRequired = dir.Meta.ExternalAccountRequired
+		m.InBandOnionCAARequired = dir.Meta.RequiresInBandOnionCAA()
 		m.Profiles = dir.Meta.Profiles
 	}
 	m.RenewalInfo = dir.RenewalInfo

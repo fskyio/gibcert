@@ -171,6 +171,16 @@ func (c *Client) GetOrder(ctx context.Context, account Account, order Order) (Or
 	return order, err
 }
 
+// OnionCAA represents an in-band signed CAA record set for one .onion domain
+// sent in an order finalization request (RFC 9799 section 6.4).
+type OnionCAA struct {
+	// CAA is the hidden service descriptor CAA lines, or nil (JSON null) when
+	// the hidden service has no CAA record set.
+	CAA       *string `json:"caa"`
+	Expiry    int64   `json:"expiry"`
+	Signature string  `json:"signature"`
+}
+
 // FinalizeOrder finalizes the order with the server and polls under the server has
 // updated the order status. The CSR must be in ASN.1 DER-encoded format. If this
 // succeeds, the certificate is ready to download once this returns.
@@ -178,6 +188,12 @@ func (c *Client) GetOrder(ctx context.Context, account Account, order Order) (Or
 // "Once the client believes it has fulfilled the server's requirements,
 // it should send a POST request to the order resource's finalize URL." §7.4
 func (c *Client) FinalizeOrder(ctx context.Context, account Account, order Order, csrASN1DER []byte) (Order, error) {
+	return c.FinalizeOrderWithOnionCAA(ctx, account, order, csrASN1DER, nil)
+}
+
+// FinalizeOrderWithOnionCAA finalizes the order with an optional RFC 9799
+// section 6.4 onionCAA map keyed by .onion domain name.
+func (c *Client) FinalizeOrderWithOnionCAA(ctx context.Context, account Account, order Order, csrASN1DER []byte, onionCAA map[string]OnionCAA) (Order, error) {
 	if err := c.provision(ctx); err != nil {
 		return order, err
 	}
@@ -189,8 +205,11 @@ func (c *Client) FinalizeOrder(ctx context.Context, account Account, order Order
 		// field uses base64url, and does not include headers, it is
 		// different from PEM.) §7.4
 		CSR string `json:"csr"`
+		// onionCAA (optional, map): RFC 9799 section 6.4 in-band CAA records.
+		OnionCAA map[string]OnionCAA `json:"onionCAA,omitempty"`
 	}{
-		CSR: base64.RawURLEncoding.EncodeToString(csrASN1DER),
+		CSR:      base64.RawURLEncoding.EncodeToString(csrASN1DER),
+		OnionCAA: onionCAA,
 	}
 
 	resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, order.Finalize, body, &order)

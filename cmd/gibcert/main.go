@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -363,7 +365,12 @@ func cmdAccountRotateKey(p *paths.Paths, name string) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := acmeclient.RotateAccountKey(ctx, store, account.Name, account.Directory, nil, os.Stdout); err != nil {
+	httpClient, err := acmeHTTPClient(account.Proxy)
+	if err != nil {
+		logError(err)
+		return 1
+	}
+	if err := acmeclient.RotateAccountKey(ctx, store, account.Name, account.Directory, httpClient, os.Stdout); err != nil {
 		logError(err)
 		return 1
 	}
@@ -436,10 +443,13 @@ func cmdCAShow(cfg *config.Config, store *storage.Store, name string) int {
 	switch ca.Type {
 	case "acme":
 		fmt.Printf("directory:   %s\n", ca.Directory)
+		if ca.Proxy != "" {
+			fmt.Printf("proxy:       %s\n", redactProxyURL(ca.Proxy))
+		}
 		if ca.Profile != "" {
 			fmt.Printf("profile:     %s\n", ca.Profile)
 		}
-		printACMEDirectoryMeta(ca.Directory)
+		printACMEDirectoryMeta(ca.Directory, ca.Proxy)
 	case "local":
 		commonName := ca.CommonName
 		if commonName == "" {
@@ -469,10 +479,19 @@ func cmdCAShow(cfg *config.Config, store *storage.Store, name string) int {
 // printACMEDirectoryMeta fetches the ACME directory and prints its advertised
 // metadata. Discovery is a best-effort, unauthenticated GET; if the CA is
 // unreachable we note that rather than failing the command.
-func printACMEDirectoryMeta(directoryURL string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func printACMEDirectoryMeta(directoryURL, proxyURL string) {
+	timeout := 15 * time.Second
+	if proxyURL != "" {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	dir, err := acmeclient.FetchDirectoryMeta(ctx, directoryURL)
+	httpClient, err := acmeHTTPClient(proxyURL)
+	if err != nil {
+		fmt.Printf("metadata:    unavailable (%v)\n", err)
+		return
+	}
+	dir, err := acmeclient.FetchDirectoryMetaWithClient(ctx, directoryURL, httpClient)
 	if err != nil {
 		fmt.Printf("metadata:    unavailable (%v)\n", err)
 		return
@@ -491,6 +510,9 @@ func printACMEDirectoryMeta(directoryURL string) {
 		eab = "yes"
 	}
 	fmt.Printf("eab required: %s\n", eab)
+	if dir.InBandOnionCAARequired {
+		fmt.Printf("onion caa:   in-band required\n")
+	}
 	if len(dir.CAAIdentities) > 0 {
 		fmt.Printf("caa ids:     %s\n", strings.Join(dir.CAAIdentities, ", "))
 	}
@@ -1728,6 +1750,7 @@ func acmeAccountOptions(account *config.Account) acmeclient.AccountOptions {
 	opts := acmeclient.AccountOptions{
 		Name:         account.Name,
 		DirectoryURL: account.Directory,
+		ProxyURL:     account.Proxy,
 		Email:        account.Email,
 	}
 	if account.EAB != nil {
@@ -1929,6 +1952,7 @@ func randomJitter(max time.Duration) (time.Duration, error) {
 type certIdentity struct {
 	account   string
 	directory string
+	proxy     string
 }
 
 func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) (certIdentity, error) {
@@ -1938,6 +1962,7 @@ func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) 
 		}
 		id := certIdentity{account: meta.Account, directory: meta.Directory}
 		if id.account != "" && id.directory != "" {
+			id.proxy = proxyForAccount(cfg, id.account, id.directory)
 			return id, nil
 		}
 		if cfg != nil {
@@ -1950,10 +1975,14 @@ func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) 
 				if account, err := config.ACMEAccountForCertificate(cfg, cert); err == nil {
 					id.account = account.Name
 					id.directory = account.Directory
+					id.proxy = account.Proxy
 				}
 			}
 		}
 		if id.account != "" && id.directory != "" {
+			if id.proxy == "" {
+				id.proxy = proxyForAccount(cfg, id.account, id.directory)
+			}
 			return id, nil
 		}
 		return certIdentity{}, fmt.Errorf("certificate %q metadata is missing account or directory", name)
@@ -1977,7 +2006,46 @@ func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) 
 	if err != nil {
 		return certIdentity{}, err
 	}
-	return certIdentity{account: account.Name, directory: account.Directory}, nil
+	return certIdentity{account: account.Name, directory: account.Directory, proxy: account.Proxy}, nil
+}
+
+func acmeHTTPClient(proxyURL string) (*http.Client, error) {
+	if proxyURL == "" {
+		return nil, nil
+	}
+	return acmeclient.HTTPClientForProxy(proxyURL)
+}
+
+func proxyForAccount(cfg *config.Config, accountName, directory string) string {
+	if cfg == nil {
+		return ""
+	}
+	for _, a := range cfg.Accounts {
+		if a.Name == accountName && a.Proxy != "" {
+			return a.Proxy
+		}
+	}
+	if caName, ok := strings.CutPrefix(accountName, "ca:"); ok {
+		if ca := config.CAProfiles(cfg.CAs)[caName]; ca != nil && ca.Proxy != "" {
+			return ca.Proxy
+		}
+	}
+	if directory != "" {
+		for _, ca := range cfg.CAs {
+			if ca.Type == "acme" && ca.Directory == directory && ca.Proxy != "" {
+				return ca.Proxy
+			}
+		}
+	}
+	return ""
+}
+
+func redactProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Redacted()
 }
 
 func cmdRevoke(p *paths.Paths, args []string) int {
@@ -2048,7 +2116,12 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := acmeclient.Revoke(ctx, store, name, id.account, id.directory, reason); err != nil {
+	httpClient, err := acmeHTTPClient(id.proxy)
+	if err != nil {
+		logError(err)
+		return 1
+	}
+	if err := acmeclient.RevokeWithClient(ctx, store, name, id.account, id.directory, reason, httpClient); err != nil {
 		logError(err)
 		return 1
 	}
@@ -2150,7 +2223,12 @@ func cmdDelete(p *paths.Paths, args []string) int {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if err := acmeclient.Revoke(ctx, store, name, id.account, id.directory, reason); err != nil {
+		httpClient, err := acmeHTTPClient(id.proxy)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		if err := acmeclient.RevokeWithClient(ctx, store, name, id.account, id.directory, reason, httpClient); err != nil {
 			logError(err)
 			return 1
 		}
@@ -2374,8 +2452,13 @@ func cmdShow(p *paths.Paths, args []string) int {
 	fmt.Printf("certificate: %s\n", cert.Name)
 	if cert.Account != "" {
 		fmt.Printf("account:     %s\n", cert.Account)
-		if account, err := config.ACMEAccountForCertificate(cfg, cert); err == nil && account.Directory != "" {
-			fmt.Printf("directory:   %s\n", account.Directory)
+		if account, err := config.ACMEAccountForCertificate(cfg, cert); err == nil {
+			if account.Directory != "" {
+				fmt.Printf("directory:   %s\n", account.Directory)
+			}
+			if account.Proxy != "" {
+				fmt.Printf("proxy:       %s\n", redactProxyURL(account.Proxy))
+			}
 		}
 	} else if cert.CA != "" {
 		ca, _ := findCA(cfg, cert.CA)
@@ -2388,6 +2471,9 @@ func cmdShow(p *paths.Paths, args []string) int {
 			fmt.Printf("account:     implicit %s\n", config.ImplicitACMEAccountName(ca.Name))
 			if ca.Directory != "" {
 				fmt.Printf("directory:   %s\n", ca.Directory)
+			}
+			if ca.Proxy != "" {
+				fmt.Printf("proxy:       %s\n", redactProxyURL(ca.Proxy))
 			}
 		}
 	}
@@ -2425,6 +2511,17 @@ func cmdShow(p *paths.Paths, args []string) int {
 		}
 		if webroot != "" {
 			fmt.Printf("webroot:     %s\n", webroot)
+		}
+		if cert.Onion != nil {
+			if len(cert.Onion.HSDirs) > 0 {
+				fmt.Printf("onion dir:   %s\n", strings.Join(cert.Onion.HSDirs, ", "))
+			}
+			if len(cert.Onion.SecretKeys) > 0 {
+				fmt.Printf("onion keys:  %d secret-key(s)\n", len(cert.Onion.SecretKeys))
+			}
+			if len(cert.Onion.CAA) > 0 {
+				fmt.Printf("onion caa:   %d record(s)\n", len(cert.Onion.CAA))
+			}
 		}
 	}
 	fmt.Printf("renew:       before expiry %s\n", renewWindow(cert, d))

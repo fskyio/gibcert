@@ -26,6 +26,10 @@ CA type. Default is acme.
 .B directory \fIURL\fR
 ACME directory URL. Required for custom ACME CAs.
 .TP
+.B proxy \fIURL\fR
+Optional proxy URL (http, https, socks5, or socks5h) for ACME requests, such as
+socks5h://127.0.0.1:9050 for Tor .onion CAs. Only valid for ACME CAs.
+.TP
 .B common-name \fINAME\fR
 Local CA certificate common name.
 .TP
@@ -61,6 +65,10 @@ ACME CA profile. If omitted, the account name is used as the CA name.
 .TP
 .B email \fIADDRESS\fR
 Optional ACME account email contact.
+.TP
+.B proxy \fIURL\fR
+Optional proxy URL overriding the CA's proxy for this account (http, https,
+socks5, or socks5h).
 .TP
 .B eab { kid \fIKID\fR; hmac-key { file \fIPATH\fR } }
 Optional External Account Binding for new account registration. hmac-key
@@ -200,6 +208,7 @@ A group may set
 .BR valid-for ,
 .BR key ,
 .BR challenge ,
+.BR onion ,
 .BR renew ,
 .BR deploy ,
 and
@@ -261,7 +270,9 @@ Other certificates that should run before this one, without gating. See
 .B names \fINAME\fR...
 Subject names. Required. A name that parses as an IP address is requested as
 an IP identifier (RFC 8738); IP identifiers require the http-01 or
-tls-alpn-01 challenge.
+tls-alpn-01 challenge. Tor v3 .onion names follow RFC 9799 and require http-01,
+tls-alpn-01, or onion-csr-01 (wildcards require onion-csr-01; v2 addresses are
+rejected for ACME).
 .TP
 .B valid-for \fIDURATION\fR
 Local CA certificate validity. Default is 90 days. Only valid with a local CA.
@@ -281,7 +292,12 @@ Certificate key settings.
 .TP
 .B challenge \fITYPE\fR { ... }
 ACME challenge settings. Supported types are http-01, dns-01, tls-alpn-01,
-and dns-persist-01.
+dns-persist-01, and onion-csr-01.
+.TP
+.B onion { ... }
+Tor hidden service identity keys and optional in-band CAA records for ACME
+\&.onion certificates (RFC 9799). See
+.B ONION.
 .TP
 .B renew { before-expiry \fIDURATION\fR }
 Renewal window. If unset, gibcert uses one third of the current certificate
@@ -421,6 +437,34 @@ With alias-domain, gibcert publishes at _acme-challenge.<domain>.<alias-domain>.
 Use the dns-persist-01 standing-record challenge. The provider is only used by
 gibcert dns-persist install; renewals never write DNS. Wildcard names require a
 standing record with policy=wildcard.
+.TP
+.B challenge onion-csr-01
+Use the RFC 9799 onion-csr-01 challenge for Tor v3 .onion names (including
+wildcards). Takes no child directives; configure hidden service keys in a
+sibling
+.B onion
+block.
+.SH ONION
+.B onion { ... }
+configures Tor v3 hidden service identity keys and optional in-band CAA records
+(RFC 9799) for an ACME certificate with .onion names. Only valid for ACME
+certificates.
+.TP
+.B hs-dir \fIPATH\fR
+Repeatable. Absolute path to a Tor HiddenServiceDir containing
+hs_ed25519_secret_key (and optional hs_ed25519_public_key and hostname files).
+Supports {cert} and {name} placeholders.
+.TP
+.B secret-key { file|systemd-credential|command|env|value ... }
+Repeatable. Load a hidden service private key (Tor 96-byte binary
+hs_ed25519_secret_key or PKCS#8 Ed25519 PEM). file supports {cert} and {name}
+placeholders.
+.TP
+.B caa \fIFLAGS\fR \fITAG\fR \fIVALUE\fR
+Repeatable. Optional in-band CAA record signed and sent in the ACME finalize
+onionCAA payload (RFC 9799 section 6.4). Requires at least one hs-dir or
+secret-key. When omitted, gibcert still signs a null onionCAA payload
+automatically if the CA requires in-band CAA and a matching key is configured.
 .SH DEPLOY
 .TP
 .B deploy \fINAME\fR { ... }

@@ -1,0 +1,49 @@
+# Tor v3 .onion certificate via RFC 9799 (onion-csr-01 over Tor SOCKS5).
+#
+# No publicly trusted WebPKI CA currently operates production RFC 9799 ACME;
+# this example points at the AS207960 reference test CA over its Tor hidden
+# service endpoint. Remember that publicly trusted ACME CAs publish issued
+# certificates to Certificate Transparency logs, which reveals the .onion
+# address publicly (RFC 9799 section 8.9). Use a local CA for private services.
+
+ca acmeforonions {
+	type acme
+	directory http://acme.api.35ukth27shac6ef2n3brtcjoft3yg64qxjkadvkx7ueytjolzvbyvnqd.onion/directory
+	proxy socks5h://127.0.0.1:9050
+}
+
+# Use a separate ACME account (without email) per hidden service if you do not
+# want the CA to correlate multiple .onion services (RFC 9799 section 8.9).
+account my-onion-acct {
+	ca acmeforonions
+}
+
+certificate my-onion {
+	account my-onion-acct
+	names 5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion *.5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion
+	challenge onion-csr-01
+
+	onion {
+		hs-dir /var/lib/tor/my-onion
+
+		# Optional: load the key via systemd LoadCredential= instead of granting
+		# gibcert direct access to /var/lib/tor/:
+		# secret-key {
+		# 	systemd-credential my-onion-hs-key
+		# }
+
+		# Optional: explicit in-band CAA records (RFC 9799 section 6.4).
+		# When omitted, gibcert still signs a null in-band CAA payload
+		# automatically if the CA requires in-band CAA.
+		# caa 128 issue "test.acmeforonions.org;validationmethods=onion-csr-01"
+	}
+
+	deploy nginx {
+		fullchain /etc/nginx/tls/my-onion/fullchain.pem
+		key /etc/nginx/tls/my-onion/privkey.pem
+		owner root
+		group www-data
+		mode 0640
+		after "systemctl reload nginx"
+	}
+}

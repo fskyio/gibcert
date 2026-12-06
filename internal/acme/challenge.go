@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -101,6 +102,13 @@ type Challenge struct {
 	// Fields used by dns-persist-01 (draft-ietf-acme-dns-persist).
 	AccountURI        string   `json:"accounturi,omitempty"`
 	IssuerDomainNames []string `json:"issuer-domain-names,omitempty"`
+
+	// Fields used by RFC 9799 (.onion challenges).
+	// Nonce is the base64-encoded challenge nonce for onion-csr-01 (RFC 9799 section 3.2).
+	Nonce string `json:"nonce,omitempty"`
+	// AuthKey is the ACME server's optional JWK for authenticating to a private
+	// Tor hidden service (RFC 9799 section 4).
+	AuthKey json.RawMessage `json:"authKey,omitempty"`
 }
 
 // HTTP01ResourcePath returns the URI path for solving the http-01 challenge.
@@ -198,4 +206,5 @@ const (
 	ChallengeTypeEmailReply00   = "email-reply-00"   // RFC 8823 §5.2
 	ChallengeTypeAuthorityToken = "tkauth-01"        // RFC 9447 §3 - ACME Authority Token challenge type
 	ChallengeTypeDNSAccount01   = "dns-account-01"   // draft-ietf-acme-dns-account-label-01 §5
+	ChallengeTypeOnionCSR01     = "onion-csr-01"     // RFC 9799 section 3.2
 )

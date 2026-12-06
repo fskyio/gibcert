@@ -148,6 +148,7 @@ const (
 	ProblemTypeIncorrectResponse       = ProblemTypeNamespace + "incorrectResponse"
 	ProblemTypeInvalidContact          = ProblemTypeNamespace + "invalidContact"
 	ProblemTypeMalformed               = ProblemTypeNamespace + "malformed"
+	ProblemTypeOnionCAARequired        = ProblemTypeNamespace + "onionCAARequired"
 	ProblemTypeOrderNotReady           = ProblemTypeNamespace + "orderNotReady"
 	ProblemTypeRateLimited             = ProblemTypeNamespace + "rateLimited"
 	ProblemTypeRejectedIdentifier      = ProblemTypeNamespace + "rejectedIdentifier"

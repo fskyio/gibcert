@@ -83,6 +83,7 @@ Directives:
 | --- | --- | --- |
 | `type acme|local` | All | CA type. Default is `acme`. |
 | `directory URL` | ACME | ACME directory URL. Required for custom ACME CAs. |
+| `proxy URL` | ACME | Optional HTTP/HTTPS/SOCKS5/SOCKS5h proxy URL for ACME requests (for example `socks5h://127.0.0.1:9050` for Tor `.onion` CAs or private traffic). |
 | `persist-identifier NAME` | ACME | CA identifier embedded in `dns-persist-01` standing records. Built in for `letsencrypt` and `letsencrypt-staging`. |
 | `profile NAME` | ACME | Default ACME certificate profile to request. Individual certificates can override it. Advertised profiles are shown by `gibcert ca show`. |
 | `common-name NAME` | Local | Subject common name for the local CA certificate. Default is `gibcert <name> local CA`. |
@@ -108,6 +109,7 @@ Directives:
 | --- | --- |
 | `ca NAME` | ACME CA profile. If omitted, the account name is used as the CA name. |
 | `email ADDRESS` | Optional ACME account email contact. |
+| `proxy URL` | Optional proxy URL overriding the CA's `proxy` for this account (`http`, `https`, `socks5`, `socks5h`). |
 | `eab { ... }` | Optional External Account Binding for new account registration. |
 
 Accounts can only use ACME CA profiles. Local CA profiles do not use accounts.
@@ -394,14 +396,14 @@ certificate example.com {
 ```
 
 A group may set any of these certificate settings: `account`, `ca`, `profile`,
-`preferred-chain`, `valid-for`, `key`, `challenge`, `renew`, `deploy`, and
+`preferred-chain`, `valid-for`, `key`, `challenge`, `onion`, `renew`, `deploy`, and
 `reload`. It cannot set `names`, and it cannot reference other groups.
 
 A certificate inherits a group's settings via `groups NAME...`, listing one or
 more groups. Resolution works as follows:
 
 - **Scalars** (`account`/`ca`, `profile`, `preferred-chain`, `valid-for`,
-  `key`, `challenge`, `renew`): if the certificate sets the value it fully
+  `key`, `challenge`, `onion`, `renew`): if the certificate sets the value it fully
   replaces the group's; otherwise the certificate inherits it. It is an error
   for two listed groups to set the same scalar: the certificate must resolve
   the ambiguity by setting it itself.
@@ -412,7 +414,7 @@ more groups. Resolution works as follows:
 ### Path templating
 
 Deploy target paths (`cert`, `chain`, `fullchain`, `key`, `cert-der`,
-`key-der`) may contain placeholders, which is what lets a single group write
+`key-der`) and `onion` paths (`hs-dir`, `secret-key.file`) may contain placeholders, which is what lets a single group write
 per-certificate files:
 
 | Placeholder | Expands to |
@@ -468,12 +470,13 @@ Directives:
 | `groups NAME...` | Inherit settings from one or more `group` blocks. See [`group`](#group). |
 | `requires NAME...` | Other certificates that must be processed first; this certificate is skipped if any of them fails. See [Dependencies](#dependencies). |
 | `wants NAME...` | Other certificates that should be processed first, without gating. See [Dependencies](#dependencies). |
-| `names NAME...` | Subject names. Required. The first name becomes the local CA leaf common name. An entry that parses as an IP address is requested as an IP identifier (RFC 8738); IP identifiers require the `http-01` or `tls-alpn-01` challenge. |
+| `names NAME...` | Subject names. Required. The first name becomes the local CA leaf common name. An entry that parses as an IP address is requested as an IP identifier (RFC 8738); IP identifiers require `http-01` or `tls-alpn-01`. Tor v3 `.onion` names are requested under RFC 9799 and require `http-01`, `tls-alpn-01`, or `onion-csr-01` (wildcards require `onion-csr-01`; v2 `.onion` addresses are rejected for ACME). |
 | `valid-for DURATION` | Local CA certificate validity. Default is 90 days. Only valid with a local CA. |
 | `preferred-chain NAME` | Prefer an ACME certificate chain whose last certificate subject or issuer matches `NAME`, for example `ISRG Root X1`. |
 | `profile NAME` | ACME certificate profile to request for this certificate. Overrides the profile set on the CA. |
 | `key { ... }` | Certificate key settings. |
 | `challenge TYPE { ... }` | ACME challenge settings. Required for ACME unless a global HTTP-01 challenge is configured. |
+| `onion { ... }` | Tor hidden service key sources and optional in-band CAA records for ACME `.onion` certificates (RFC 9799). Required for `onion-csr-01` or in-band `onionCAA`. |
 | `renew { ... }` | Renewal settings. |
 | `deploy NAME { ... }` | Deployment target. Optional; without one, the certificate is still issued and stored under the state directory, but no files are written elsewhere. |
 | `reload COMMAND` | Command run once per `apply`/`renew` run when any deploy on this certificate changed. Identical commands across certificates are coalesced. Repeatable. See [Reload hooks](usage.md#reload-hooks). |
@@ -579,7 +582,7 @@ Directives:
 
 ## Certificate `challenge`
 
-ACME certificates support `http-01`, `dns-01`, `tls-alpn-01`, and `dns-persist-01`.
+ACME certificates support `http-01`, `dns-01`, `tls-alpn-01`, `dns-persist-01`, and `onion-csr-01`.
 
 ```scfg
 challenge http-01 {
@@ -683,6 +686,45 @@ During issuance, wildcard authorization is determined by the ACME authorization'
 If you add `persistUntil` manually, use a base-10 UNIX timestamp. gibcert treats malformed or expired `persistUntil` values as non-matching during preflight checks.
 
 This challenge is based on a draft IETF spec; record format and challenge name may change.
+
+### `onion-csr-01` and `onion` (RFC 9799)
+
+Tor v3 `.onion` certificates can be validated via `http-01`, `tls-alpn-01`, or `onion-csr-01` (RFC 9799). `dns-01` and `dns-persist-01` are forbidden for `.onion` names, and wildcard `.onion` names (`*.<v3>.onion`) require `onion-csr-01`.
+
+`challenge onion-csr-01` takes no child directives; the hidden service identity key and optional in-band CAA records are configured in a sibling `onion { ... }` block on the certificate (or inherited from a `group`):
+
+```scfg
+ca acmeforonions {
+  type acme
+  directory http://acme.api.35ukth27shac6ef2n3brtcjoft3yg64qxjkadvkx7ueytjolzvbyvnqd.onion/directory
+  proxy socks5h://127.0.0.1:9050
+}
+
+certificate my-onion {
+  ca acmeforonions
+  names 5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion *.5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion
+  challenge onion-csr-01
+
+  onion {
+    hs-dir /var/lib/tor/my-onion
+    caa 128 issue "test.acmeforonions.org;validationmethods=onion-csr-01"
+  }
+}
+```
+
+Directives inside `onion { ... }`:
+
+| Directive | Description |
+| --- | --- |
+| `hs-dir PATH` | Repeatable. Absolute path to a Tor `HiddenServiceDir` containing `hs_ed25519_secret_key` (and optionally `hs_ed25519_public_key` and `hostname`, which are cross-checked when present). Supports `{cert}` and `{name}` templates. |
+| `secret-key { ... }` | Repeatable. Load a hidden service key from `file`, `systemd-credential`, `command`, `env`, or `value` (supports Tor's 96-byte binary `hs_ed25519_secret_key` and PKCS#8 Ed25519 PEM). `file` supports `{cert}` and `{name}` templates. Useful with systemd `LoadCredential=` to avoid granting gibcert direct access to `/var/lib/tor/`. |
+| `caa FLAGS TAG VALUE` | Repeatable. Optional in-band CAA record signed and submitted in the ACME finalize `onionCAA` payload (RFC 9799 section 6.4). Requires at least one `hs-dir` or `secret-key`. |
+
+Each loaded key's canonical v3 `.onion` address is derived automatically from its Ed25519 public key and matched against the certificate's `.onion` names; `gibcert check` verifies readable static keys match every configured `.onion` root address.
+
+When a CA advertises `inBandOnionCAARequired` in its directory metadata (or returns `onionCAARequired` at finalize) and an `onion` key is configured, gibcert automatically signs and sends `onionCAA` (with `caa: null` if no `caa` directives are configured). For `http-01` and `tls-alpn-01`, the `onion` block is optional unless in-band CAA is needed.
+
+`gibcert check` surfaces non-fatal RFC 9799 section 8.9 privacy advisories for ACME `.onion` certificates (Certificate Transparency exposure, missing Tor proxy, shared accounts across distinct `.onion` services, account email contacts, and clearnet+`.onion` mixed certificates).
 
 ## `renew`
 

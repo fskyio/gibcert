@@ -111,6 +111,7 @@ func acmeIssuerAccount(cfg *Config, issuer Issuer) (*Account, error) {
 		Name:      ImplicitACMEAccountName(ca.Name),
 		CA:        ca.Name,
 		Directory: ca.Directory,
+		Proxy:     ca.Proxy,
 	}, nil
 }
 

@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"gitfield.org/fsky/gibcert/internal/acme"
@@ -51,6 +53,7 @@ func (c *Client) AccountURL() string { return c.account.Location }
 type AccountOptions struct {
 	Name         string
 	DirectoryURL string
+	ProxyURL     string
 	Email        string
 	EAB          *EABOptions
 	HTTPClient   *http.Client
@@ -79,7 +82,15 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 		return nil, err
 	}
 
-	client := newACMEClient(directoryURL, opts.HTTPClient)
+	httpClient := opts.HTTPClient
+	if httpClient == nil && opts.ProxyURL != "" {
+		httpClient, err = HTTPClientForProxy(opts.ProxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("configure proxy: %w", err)
+		}
+	}
+
+	client := newACMEClient(directoryURL, httpClient)
 	account := acme.Account{PrivateKey: key}
 
 	meta, err := store.LoadAccountMeta(accountName)
@@ -280,6 +291,38 @@ func DeactivateAccount(ctx context.Context, store *storage.Store, accountName, d
 		return fmt.Errorf("deactivate account: CA reported status %q, want %q", deactivated.Status, acme.StatusDeactivated)
 	}
 	return nil
+}
+
+// HTTPClientForProxy returns an HTTP client configured to route ACME requests
+// through proxyURL (http, https, socks5, or socks5h). When proxyURL is empty,
+// it returns a client with the standard default timeout and transport.
+func HTTPClientForProxy(proxyURL string) (*http.Client, error) {
+	if proxyURL == "" {
+		return &http.Client{Timeout: 30 * time.Second}, nil
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse proxy URL %q: %w", proxyURL, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("proxy URL %q must include a host", proxyURL)
+	}
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = http.ProxyURL(u)
+	return &http.Client{
+		Transport: tr,
+		Timeout:   90 * time.Second,
+	}, nil
 }
 
 func newACMEClient(directoryURL string, httpClient *http.Client) *acme.Client {

@@ -37,13 +37,17 @@ const accountDeactivateTimeout = 2 * time.Minute
 
 // deactivateAccountAtCA deactivates a stored account at the CA named by its
 // recorded ACME directory. Local state is left for the caller to remove.
-func deactivateAccountAtCA(ctx context.Context, store *storage.Store, name, directory string) error {
+func deactivateAccountAtCA(ctx context.Context, cfg *config.Config, store *storage.Store, name, directory string) error {
 	if directory == "" {
 		return errors.New("account metadata records no ACME directory; remove the local state without contacting the CA instead")
 	}
+	httpClient, err := acmeHTTPClient(proxyForAccount(cfg, name, directory))
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, accountDeactivateTimeout)
 	defer cancel()
-	return acmeclient.DeactivateAccount(ctx, store, name, directory, nil)
+	return acmeclient.DeactivateAccount(ctx, store, name, directory, httpClient)
 }
 
 func cmdAccountDeactivate(p *paths.Paths, args []string) int {
@@ -123,7 +127,7 @@ func cmdAccountDeactivate(p *paths.Paths, args []string) int {
 		}
 	}
 
-	if err := deactivateAccountAtCA(context.Background(), store, name, item.Directory); err != nil {
+	if err := deactivateAccountAtCA(context.Background(), cfg, store, name, item.Directory); err != nil {
 		logError(fmt.Errorf("account %q: %w (local state kept)", name, err))
 		return 1
 	}

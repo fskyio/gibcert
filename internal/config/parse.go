@@ -205,6 +205,10 @@ func parseCA(d *scfg.Directive) (*CA, error) {
 			if ca.Directory, err = singleParam(c); err != nil {
 				return nil, fmt.Errorf("ca %q: %w", name, err)
 			}
+		case "proxy":
+			if ca.Proxy, err = singleParam(c); err != nil {
+				return nil, fmt.Errorf("ca %q: %w", name, err)
+			}
 		case "common-name":
 			if ca.CommonName, err = singleParam(c); err != nil {
 				return nil, fmt.Errorf("ca %q: %w", name, err)
@@ -251,6 +255,10 @@ func parseAccount(d *scfg.Directive) (*Account, error) {
 			}
 		case "email":
 			if a.Email, err = singleParam(c); err != nil {
+				return nil, fmt.Errorf("account %q: %w", name, err)
+			}
+		case "proxy":
+			if a.Proxy, err = singleParam(c); err != nil {
 				return nil, fmt.Errorf("account %q: %w", name, err)
 			}
 		case "eab":
@@ -471,6 +479,15 @@ func parseCertificate(d *scfg.Directive) (*Certificate, error) {
 			if err := parseCertChallenge(child, &c.Challenge); err != nil {
 				return nil, fmt.Errorf("certificate %q: %w", name, err)
 			}
+		case "onion":
+			if c.Onion != nil {
+				return nil, fmt.Errorf("certificate %q: duplicate onion block", name)
+			}
+			o, err := parseOnion(child)
+			if err != nil {
+				return nil, fmt.Errorf("certificate %q: %w", name, err)
+			}
+			c.Onion = o
 		case "renew":
 			if err := parseRenew(child, &c.Renew); err != nil {
 				return nil, fmt.Errorf("certificate %q: %w", name, err)
@@ -550,6 +567,15 @@ func parseGroup(d *scfg.Directive) (*Group, error) {
 			if err := parseCertChallenge(child, &g.Challenge); err != nil {
 				return nil, fmt.Errorf("group %q: %w", name, err)
 			}
+		case "onion":
+			if g.Onion != nil {
+				return nil, fmt.Errorf("group %q: duplicate onion block", name)
+			}
+			o, err := parseOnion(child)
+			if err != nil {
+				return nil, fmt.Errorf("group %q: %w", name, err)
+			}
+			g.Onion = o
 		case "renew":
 			if err := parseRenew(child, &g.Renew); err != nil {
 				return nil, fmt.Errorf("group %q: %w", name, err)
@@ -762,6 +788,48 @@ func parseCertChallenge(d *scfg.Directive, ch *ChallengeSpec) error {
 		}
 	}
 	return nil
+}
+
+func parseOnion(d *scfg.Directive) (*OnionSpec, error) {
+	if len(d.Params) != 0 {
+		return nil, fmt.Errorf("onion: takes no arguments")
+	}
+	o := &OnionSpec{}
+	for _, c := range d.Children {
+		switch c.Name {
+		case "hs-dir":
+			dir, err := singleParam(c)
+			if err != nil {
+				return nil, fmt.Errorf("onion: %w", err)
+			}
+			o.HSDirs = append(o.HSDirs, dir)
+		case "secret-key":
+			v, err := parseSecretValue(c)
+			if err != nil {
+				return nil, fmt.Errorf("onion: secret-key: %w", err)
+			}
+			o.SecretKeys = append(o.SecretKeys, v)
+		case "caa":
+			if len(c.Params) != 3 {
+				return nil, fmt.Errorf("onion: caa takes three arguments (flags tag value), got %d", len(c.Params))
+			}
+			if len(c.Children) > 0 {
+				return nil, fmt.Errorf("onion: caa does not take a block")
+			}
+			flags, err := strconv.ParseUint(c.Params[0], 10, 8)
+			if err != nil {
+				return nil, fmt.Errorf("onion: caa flags %q: must be an integer in 0..255", c.Params[0])
+			}
+			o.CAA = append(o.CAA, OnionCAARecord{
+				Flags: uint8(flags),
+				Tag:   c.Params[1],
+				Value: c.Params[2],
+			})
+		default:
+			return nil, fmt.Errorf("onion: unknown directive %q", c.Name)
+		}
+	}
+	return o, nil
 }
 
 func parseRenew(d *scfg.Directive, r *RenewSpec) error {

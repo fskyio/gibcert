@@ -20,6 +20,8 @@ import (
 	"io/fs"
 	"strings"
 	"time"
+
+	"gitfield.org/fsky/gibcert/internal/onion"
 )
 
 type Config struct {
@@ -58,6 +60,7 @@ type Group struct {
 	ValidFor       time.Duration
 	Key            KeySpec
 	Challenge      ChallengeSpec
+	Onion          *OnionSpec
 	Renew          RenewSpec
 	Deploys        []*Deploy
 	Reloads        []string
@@ -67,6 +70,7 @@ type CA struct {
 	Name              string
 	Type              string
 	Directory         string
+	Proxy             string
 	CommonName        string
 	Key               KeySpec
 	ValidFor          time.Duration
@@ -80,8 +84,9 @@ type CA struct {
 type Account struct {
 	Name string
 	CA   string
-	// Directory is resolved from CA during validation.
+	// Directory and Proxy are resolved from CA during validation when unset.
 	Directory string
+	Proxy     string
 	Email     string
 	EAB       *EABSpec
 }
@@ -133,6 +138,7 @@ type Certificate struct {
 	Profile   string
 	Key       KeySpec
 	Challenge ChallengeSpec
+	Onion     *OnionSpec
 	Renew     RenewSpec
 	Deploys   []*Deploy
 	// Reloads are commands run once per reconcile run (not per deploy) when any
@@ -195,7 +201,7 @@ func (c *Certificate) TLSAOwners() []string {
 	seen := map[string]bool{}
 	var owners []string
 	for _, name := range names {
-		if IsIPName(name) {
+		if IsIPName(name) || IsOnionName(name) {
 			continue
 		}
 		base := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(name, "*."), "."))
@@ -226,6 +232,27 @@ type ChallengeSpec struct {
 	PropagationTimeout *time.Duration
 	AliasFQDN          string
 	AliasDomain        string
+}
+
+// OnionSpec holds Tor hidden service identity keys and optional in-band CAA
+// records for ACME .onion certificates (RFC 9799).
+type OnionSpec struct {
+	HSDirs     []string
+	SecretKeys []SecretValue
+	CAA        []OnionCAARecord
+}
+
+// OnionCAARecord represents one CAA record for in-band RFC 9799 section 6.4
+// presentation.
+type OnionCAARecord struct {
+	Flags uint8
+	Tag   string
+	Value string
+}
+
+// IsOnionName reports whether name is in the .onion special-use TLD (RFC 7686).
+func IsOnionName(name string) bool {
+	return onion.IsOnionName(name)
 }
 
 type RenewSpec struct {

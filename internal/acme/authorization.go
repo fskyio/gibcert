@@ -87,7 +87,7 @@ func (authz *Authorization) fillChallengeFields(account Account) error {
 	}
 	for i := 0; i < len(authz.Challenges); i++ {
 		authz.Challenges[i].Identifier = authz.Identifier
-		if authz.Challenges[i].KeyAuthorization == "" {
+		if authz.Challenges[i].KeyAuthorization == "" && authz.Challenges[i].Token != "" {
 			authz.Challenges[i].KeyAuthorization = authz.Challenges[i].Token + "." + accountThumbprint
 		}
 	}

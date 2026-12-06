@@ -19,10 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"gitfield.org/fsky/gibcert/internal/onion"
 )
 
 var supportedDNSDrivers = []string{"exec", "manual", "nsupdate", "pdns", "powerdns", "rfc2136"}
@@ -54,6 +57,11 @@ func (c *Config) Validate() error {
 			if ca.Directory == "" {
 				errs = append(errs, fmt.Errorf("ca %q: directory is required", ca.Name))
 			}
+			if ca.Proxy != "" {
+				if err := validateProxyURL(ca.Proxy); err != nil {
+					errs = append(errs, fmt.Errorf("ca %q: proxy: %w", ca.Name, err))
+				}
+			}
 			if ca.CommonName != "" {
 				errs = append(errs, fmt.Errorf("ca %q: common-name is only valid for local ca", ca.Name))
 			}
@@ -66,6 +74,9 @@ func (c *Config) Validate() error {
 		case "local":
 			if ca.Directory != "" {
 				errs = append(errs, fmt.Errorf("ca %q: directory is only valid for acme ca", ca.Name))
+			}
+			if ca.Proxy != "" {
+				errs = append(errs, fmt.Errorf("ca %q: proxy is only valid for acme ca", ca.Name))
 			}
 			if ca.ValidFor < 0 {
 				errs = append(errs, fmt.Errorf("ca %q: valid-for must be >= 0", ca.Name))
@@ -88,6 +99,12 @@ func (c *Config) Validate() error {
 			continue
 		}
 		accounts[a.Name] = a
+		explicitProxy := a.Proxy != ""
+		if explicitProxy {
+			if err := validateProxyURL(a.Proxy); err != nil {
+				errs = append(errs, fmt.Errorf("account %q: proxy: %w", a.Name, err))
+			}
+		}
 		if a.CA != "" {
 			ca, ok := cas[a.CA]
 			if !ok {
@@ -96,6 +113,9 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("account %q: ca %q is %s, want acme", a.Name, a.CA, ca.Type))
 			} else {
 				a.Directory = ca.Directory
+				if !explicitProxy {
+					a.Proxy = ca.Proxy
+				}
 				if a.Directory == "" {
 					errs = append(errs, fmt.Errorf("account %q: directory is required", a.Name))
 				}
@@ -109,6 +129,9 @@ func (c *Config) Validate() error {
 			} else {
 				a.CA = ca.Name
 				a.Directory = ca.Directory
+				if !explicitProxy {
+					a.Proxy = ca.Proxy
+				}
 				if a.Directory == "" {
 					errs = append(errs, fmt.Errorf("account %q: directory is required", a.Name))
 				}
@@ -226,6 +249,9 @@ func (c *Config) Validate() error {
 					if cert.Challenge.Type != "" || cert.Challenge.Provider != "" || cert.Challenge.Webroot != "" || cert.Challenge.PropagationTimeout != nil {
 						errs = append(errs, fmt.Errorf("certificate %q: challenge is only valid for acme certificates", cert.Name))
 					}
+					if cert.Onion != nil {
+						errs = append(errs, fmt.Errorf("certificate %q: onion is only valid for acme certificates", cert.Name))
+					}
 				default:
 					errs = append(errs, fmt.Errorf("certificate %q: ca %q has unsupported type %q", cert.Name, cert.CA, ca.Type))
 				}
@@ -241,6 +267,18 @@ func (c *Config) Validate() error {
 		}
 
 		if certUsesACME {
+			hasOnion := false
+			for _, name := range cert.Names {
+				if onion.IsOnionName(name) {
+					hasOnion = true
+					if _, err := onion.ParseName(name); err != nil {
+						errs = append(errs, fmt.Errorf("certificate %q: names: %w", cert.Name, err))
+					}
+				}
+			}
+			if cert.Onion != nil {
+				errs = append(errs, validateOnion(cert, hasOnion)...)
+			}
 			if err := validateChallenge(cert, providers, c.GlobalChallenge); err != nil {
 				errs = append(errs, fmt.Errorf("certificate %q: %w", cert.Name, err))
 			}
@@ -518,12 +556,14 @@ func validateTLSA(cert *Certificate, providers map[string]*Provider) error {
 		switch {
 		case IsIPName(name):
 			return fmt.Errorf("tlsa: name %q: IP addresses are not valid TLSA owner names", name)
+		case IsOnionName(name):
+			return fmt.Errorf("tlsa: name %q: .onion domains are not valid TLSA owner names", name)
 		case strings.Contains(name, "*"):
 			return fmt.Errorf("tlsa: name %q: wildcard names are not valid TLSA owner names", name)
 		}
 	}
-	if len(t.Names) == 0 && len(cert.Names) != 0 && !slices.ContainsFunc(cert.Names, func(name string) bool { return !IsIPName(name) }) {
-		return fmt.Errorf("tlsa: certificate has only IP address names, which cannot own TLSA records; set tlsa names or remove the tlsa block")
+	if len(t.Names) == 0 && len(cert.Names) != 0 && !slices.ContainsFunc(cert.Names, func(name string) bool { return !IsIPName(name) && !IsOnionName(name) }) {
+		return fmt.Errorf("tlsa: certificate has no DNS names that can own TLSA records; set tlsa names or remove the tlsa block")
 	}
 	if t.Usage == 0 && t.Selector == 0 && t.MatchingType == 0 {
 		t.Usage = 3
@@ -627,25 +667,47 @@ func IsIPName(name string) bool {
 func validateChallenge(cert *Certificate, providers map[string]*Provider, gc *GlobalChallenge) error {
 	ch := cert.Challenge
 	// IP identifiers (RFC 8738) are only validatable with http-01 or
-	// tls-alpn-01, never the DNS-based challenges. gibcert currently solves
-	// IP identifiers with http-01 only.
+	// tls-alpn-01, never the DNS-based challenges.
 	hasIP := false
+	hasOnion := false
+	hasNonOnion := false
+	hasWildcardOnion := false
 	for _, name := range cert.Names {
 		if IsIPName(name) {
 			hasIP = true
-			break
+		}
+		if IsOnionName(name) {
+			hasOnion = true
+			if strings.HasPrefix(strings.ToLower(name), "*.") {
+				hasWildcardOnion = true
+			}
+		} else {
+			hasNonOnion = true
 		}
 	}
+	effective := ch.Type
+	if effective == "" && gc != nil {
+		effective = gc.Type
+	}
 	if hasIP {
-		effective := ch.Type
-		if effective == "" && gc != nil {
-			effective = gc.Type
-		}
 		switch effective {
 		case "http-01", "tls-alpn-01":
-			// supported for IP identifiers (RFC 8738 §4)
+			// supported for IP identifiers (RFC 8738 section 4)
 		default:
 			return fmt.Errorf("challenge %s: IP identifiers require http-01 or tls-alpn-01", effective)
+		}
+	}
+	if hasOnion {
+		switch effective {
+		case "http-01", "tls-alpn-01", "onion-csr-01":
+			// supported for .onion identifiers (RFC 9799 section 3)
+		case "":
+			// handled by missing-challenge error below
+		default:
+			return fmt.Errorf("challenge %s: .onion identifiers cannot use DNS challenges (use http-01, tls-alpn-01, or onion-csr-01)", effective)
+		}
+		if hasWildcardOnion && effective != "" && effective != "onion-csr-01" {
+			return fmt.Errorf("challenge %s: wildcard .onion identifiers require onion-csr-01", effective)
 		}
 	}
 	if ch.Type == "" {
@@ -710,10 +772,88 @@ func validateChallenge(cert *Certificate, providers map[string]*Provider, gc *Gl
 				return fmt.Errorf("challenge dns-persist-01: provider %q is not a dns provider", ch.Provider)
 			}
 		}
+	case "onion-csr-01":
+		if ch.Provider != "" {
+			return fmt.Errorf("challenge onion-csr-01: provider is only valid for dns challenges")
+		}
+		if ch.PropagationTimeout != nil {
+			return fmt.Errorf("challenge onion-csr-01: propagation-timeout is only valid for dns challenges")
+		}
+		if !hasOnion || hasNonOnion {
+			return fmt.Errorf("challenge onion-csr-01: all certificate names must be .onion domains")
+		}
+		if cert.Onion == nil || (len(cert.Onion.HSDirs) == 0 && len(cert.Onion.SecretKeys) == 0) {
+			return fmt.Errorf("challenge onion-csr-01: requires an onion block with at least one hs-dir or secret-key")
+		}
 	default:
 		return fmt.Errorf("challenge: unsupported type %q", ch.Type)
 	}
 	return nil
+}
+
+func validateProxyURL(raw string) error {
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return fmt.Errorf("%q must not contain whitespace", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return fmt.Errorf("%q: unsupported proxy scheme %q (supported: http, https, socks5, socks5h)", raw, u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("%q: proxy URL must include a host", raw)
+	}
+	return nil
+}
+
+func validateOnion(cert *Certificate, hasOnion bool) []error {
+	var errs []error
+	o := cert.Onion
+	if !hasOnion {
+		errs = append(errs, fmt.Errorf("certificate %q: onion: certificate has no .onion names", cert.Name))
+	}
+	if len(o.HSDirs) == 0 && len(o.SecretKeys) == 0 && len(o.CAA) == 0 {
+		errs = append(errs, fmt.Errorf("certificate %q: onion: block must set at least one hs-dir, secret-key, or caa", cert.Name))
+	}
+	for _, dir := range o.HSDirs {
+		if !strings.HasPrefix(dir, "/") {
+			errs = append(errs, fmt.Errorf("certificate %q: onion: hs-dir %q must be an absolute path", cert.Name, dir))
+		}
+	}
+	for i := range o.SecretKeys {
+		if err := validateSecretValue(&o.SecretKeys[i]); err != nil {
+			errs = append(errs, fmt.Errorf("certificate %q: onion: secret-key: %w", cert.Name, err))
+		}
+	}
+	for _, rec := range o.CAA {
+		if !validCAATag(rec.Tag) {
+			errs = append(errs, fmt.Errorf("certificate %q: onion: caa tag %q must be non-empty ASCII alphanumeric", cert.Name, rec.Tag))
+		}
+		if strings.ContainsAny(rec.Value, "\r\n") {
+			errs = append(errs, fmt.Errorf("certificate %q: onion: caa value must not contain CR or LF", cert.Name))
+		}
+	}
+	if len(o.CAA) > 0 && len(o.HSDirs) == 0 && len(o.SecretKeys) == 0 {
+		errs = append(errs, fmt.Errorf("certificate %q: onion: caa requires at least one hs-dir or secret-key to sign in-band CAA", cert.Name))
+	}
+	return errs
+}
+
+func validCAATag(tag string) bool {
+	if tag == "" {
+		return false
+	}
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateDeploy(d *Deploy) error {

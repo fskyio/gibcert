@@ -139,7 +139,7 @@ func cmdPrune(p *paths.Paths, args []string) int {
 	var applyOpts prune.ApplyOptions
 	if deactivate {
 		applyOpts.DeactivateAccount = func(ctx context.Context, name, directory string) error {
-			if err := deactivateAccountAtCA(ctx, store, name, directory); err != nil {
+			if err := deactivateAccountAtCA(ctx, cfg, store, name, directory); err != nil {
 				return err
 			}
 			fmt.Printf("deactivated %s at %s\n", name, directory)

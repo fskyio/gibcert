@@ -117,6 +117,11 @@ func resolveCertGroups(cert *Certificate, groups map[string]*Group) []error {
 			func(g *Group) bool { return g.Challenge.Type != "" },
 			func(g *Group) { cert.Challenge = g.Challenge })...)
 	}
+	if cert.Onion == nil {
+		errs = append(errs, pickGroup(cert.Name, "onion", resolved,
+			func(g *Group) bool { return g.Onion != nil },
+			func(g *Group) { cert.Onion = cloneOnionSpec(g.Onion) })...)
+	}
 	if cert.Renew.BeforeExpiry == 0 {
 		errs = append(errs, pickGroup(cert.Name, "renew", resolved,
 			func(g *Group) bool { return g.Renew.BeforeExpiry != 0 },
@@ -284,7 +289,46 @@ func expandCertTemplates(cert *Certificate) []error {
 			*p = out
 		}
 	}
+	if cert.Onion != nil {
+		for i := range cert.Onion.HSDirs {
+			out, err := expandTemplate(cert.Onion.HSDirs[i], repl)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("certificate %q: onion hs-dir: %w", cert.Name, err))
+				continue
+			}
+			cert.Onion.HSDirs[i] = out
+		}
+		for i := range cert.Onion.SecretKeys {
+			if cert.Onion.SecretKeys[i].File == "" {
+				continue
+			}
+			out, err := expandTemplate(cert.Onion.SecretKeys[i].File, repl)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("certificate %q: onion secret-key file: %w", cert.Name, err))
+				continue
+			}
+			cert.Onion.SecretKeys[i].File = out
+		}
+	}
 	return errs
+}
+
+func cloneOnionSpec(in *OnionSpec) *OnionSpec {
+	if in == nil {
+		return nil
+	}
+	out := &OnionSpec{
+		HSDirs: append([]string(nil), in.HSDirs...),
+		CAA:    append([]OnionCAARecord(nil), in.CAA...),
+	}
+	if len(in.SecretKeys) > 0 {
+		out.SecretKeys = make([]SecretValue, len(in.SecretKeys))
+		for i, sk := range in.SecretKeys {
+			sk.Command = append([]string(nil), sk.Command...)
+			out.SecretKeys[i] = sk
+		}
+	}
+	return out
 }
 
 func expandTemplate(s string, repl map[string]string) (string, error) {

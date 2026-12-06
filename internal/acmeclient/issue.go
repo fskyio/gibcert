@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -33,7 +34,9 @@ import (
 	"gitfield.org/fsky/gibcert/internal/acme"
 	"gitfield.org/fsky/gibcert/internal/challenge"
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/onion"
 	"gitfield.org/fsky/gibcert/internal/renew"
+	"gitfield.org/fsky/gibcert/internal/secrets"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
@@ -98,6 +101,30 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		}
 	}
 
+	chType := cert.Challenge.Type
+	if chType == "" && gc != nil {
+		chType = gc.Type
+	}
+
+	onionRoots, err := distinctOnionRoots(cert.Names)
+	if err != nil {
+		return err
+	}
+	var onionKeys map[string]*onion.Key
+	if cert.Onion != nil && (len(cert.Onion.HSDirs) > 0 || len(cert.Onion.SecretKeys) > 0) {
+		onionKeys, err = loadOnionKeys(ctx, cert.Onion)
+		if err != nil {
+			return fmt.Errorf("load onion keys: %w", err)
+		}
+	}
+	if chType == acme.ChallengeTypeOnionCSR01 {
+		for _, root := range onionRoots {
+			if onionKeys[root] == nil {
+				return fmt.Errorf("onion-csr-01: no configured hidden service key matches %s", root)
+			}
+		}
+	}
+
 	fmt.Fprintf(out, "issuing %s (names: %s)\n", cert.Name, strings.Join(cert.Names, " "))
 
 	ids := make([]acme.Identifier, 0, len(cert.Names))
@@ -137,11 +164,6 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			cleanup()
 		}
 	}()
-
-	chType := cert.Challenge.Type
-	if chType == "" && gc != nil {
-		chType = gc.Type
-	}
 
 	var httpStandalone *challenge.HTTP01Standalone
 	var tlsAlpn *challenge.TLSALPN01Standalone
@@ -285,6 +307,29 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			}
 			fmt.Fprintf(out, "  %s: standing record present at %s\n", authz.Identifier.Value, res.RecordName)
 
+		case acme.ChallengeTypeOnionCSR01:
+			root, err := onion.Root(authz.Identifier.Value)
+			if err != nil {
+				return fmt.Errorf("onion-csr-01: %w", err)
+			}
+			key := onionKeys[root]
+			if key == nil {
+				return fmt.Errorf("onion-csr-01: no configured hidden service key matches %s", root)
+			}
+			if eq, ok := certKey.Public().(interface{ Equal(crypto.PublicKey) bool }); ok && eq.Equal(key.Public()) {
+				return fmt.Errorf("onion-csr-01: certificate key must not be the same as the .onion hidden service key (RFC 9799 section 3.2)")
+			}
+			chalCSR, err := onion.BuildChallengeCSR(key, chal.Nonce)
+			if err != nil {
+				return fmt.Errorf("onion-csr-01 for %s: %w", authz.Identifier.Value, err)
+			}
+			chal.Payload = struct {
+				CSR string `json:"csr"`
+			}{
+				CSR: base64.RawURLEncoding.EncodeToString(chalCSR),
+			}
+			fmt.Fprintf(out, "  %s: signed onion-csr-01 challenge CSR\n", authz.Identifier.Value)
+
 		default:
 			return fmt.Errorf("unsupported challenge type %q", chType)
 		}
@@ -307,6 +352,9 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			return fmt.Errorf("initiate challenge: %w", err)
 		}
 		if _, err := c.acme.PollAuthorization(ctx, c.account, p.authz); err != nil {
+			if len(p.chal.AuthKey) > 0 {
+				return fmt.Errorf("wait authorization for %s: %w (CA advertised an authKey for Tor hidden service client authentication; private services using authorized_clients must authorize the CA key)", p.identifier, err)
+			}
 			return fmt.Errorf("wait authorization for %s: %w", p.identifier, err)
 		}
 		fmt.Fprintf(out, "  %s: authorization valid\n", p.identifier)
@@ -316,7 +364,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	if err != nil {
 		return fmt.Errorf("create CSR: %w", err)
 	}
-	order, err = c.acme.FinalizeOrder(ctx, c.account, order, csrDER)
+	order, err = finalizeOrder(ctx, c, order, csrDER, onionRoots, onionKeys, cert.Onion, out)
 	if err != nil {
 		return fmt.Errorf("finalize order: %w", err)
 	}
@@ -679,8 +727,11 @@ func ariReplaces(store *storage.Store, name, accountName, directory string, out 
 }
 
 func makeCSR(key crypto.Signer, names []string) ([]byte, error) {
-	tmpl := &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: names[0]},
+	tmpl := &x509.CertificateRequest{}
+	// RFC 5280 ub-common-name limits CN to 64 octets; subdomains of 62-char
+	// Tor v3 .onion addresses exceed that limit and rely on SAN DNSNames.
+	if len(names) > 0 && len(names[0]) <= 64 {
+		tmpl.Subject = pkix.Name{CommonName: names[0]}
 	}
 	for _, name := range names {
 		if ip := net.ParseIP(name); ip != nil {
@@ -690,4 +741,126 @@ func makeCSR(key crypto.Signer, names []string) ([]byte, error) {
 		}
 	}
 	return x509.CreateCertificateRequest(rand.Reader, tmpl, key)
+}
+
+func distinctOnionRoots(names []string) ([]string, error) {
+	var roots []string
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !onion.IsOnionName(name) {
+			continue
+		}
+		root, err := onion.Root(name)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	return roots, nil
+}
+
+func loadOnionKeys(ctx context.Context, spec *config.OnionSpec) (map[string]*onion.Key, error) {
+	keys := map[string]*onion.Key{}
+	for _, dir := range spec.HSDirs {
+		k, err := onion.LoadFromHSDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		keys[k.Address()] = k
+	}
+	for _, sk := range spec.SecretKeys {
+		k, err := onion.LoadFromSecretSource(ctx, secrets.Source{
+			File:              sk.File,
+			Value:             sk.Value,
+			Env:               sk.Env,
+			Command:           sk.Command,
+			SystemdCredential: sk.SystemdCredential,
+		})
+		if err != nil {
+			return nil, err
+		}
+		keys[k.Address()] = k
+	}
+	return keys, nil
+}
+
+func finalizeOrder(
+	ctx context.Context,
+	c *Client,
+	order acme.Order,
+	csrDER []byte,
+	onionRoots []string,
+	onionKeys map[string]*onion.Key,
+	onionSpec *config.OnionSpec,
+	out io.Writer,
+) (acme.Order, error) {
+	if len(onionRoots) == 0 {
+		return c.acme.FinalizeOrder(ctx, c.account, order, csrDER)
+	}
+
+	dir, _ := c.acme.GetDirectory(ctx)
+	explicitCAA := onionSpec != nil && len(onionSpec.CAA) > 0
+	requireInBand := dir.Meta.RequiresInBandOnionCAA()
+
+	if requireInBand || explicitCAA {
+		onionCAA, err := buildInBandOnionCAA(onionRoots, onionKeys, onionSpec, time.Now())
+		if err != nil {
+			return order, err
+		}
+		fmt.Fprintf(out, "  sending signed in-band onionCAA for %d .onion service(s)\n", len(onionCAA))
+		return c.acme.FinalizeOrderWithOnionCAA(ctx, c.account, order, csrDER, onionCAA)
+	}
+
+	finalized, err := c.acme.FinalizeOrder(ctx, c.account, order, csrDER)
+	if err == nil {
+		return finalized, nil
+	}
+	var prob acme.Problem
+	if errors.As(err, &prob) && prob.Type == acme.ProblemTypeOnionCAARequired {
+		if len(onionKeys) > 0 {
+			onionCAA, buildErr := buildInBandOnionCAA(onionRoots, onionKeys, onionSpec, time.Now())
+			if buildErr == nil {
+				fmt.Fprintf(out, "  CA requested in-band onionCAA; retrying finalize for %d .onion service(s)\n", len(onionCAA))
+				return c.acme.FinalizeOrderWithOnionCAA(ctx, c.account, order, csrDER, onionCAA)
+			}
+		}
+		return finalized, fmt.Errorf("%w (CA requires in-band onionCAA; configure an onion block with hs-dir or secret-key so gibcert can sign it)", err)
+	}
+	return finalized, err
+}
+
+func buildInBandOnionCAA(
+	roots []string,
+	keys map[string]*onion.Key,
+	spec *config.OnionSpec,
+	now time.Time,
+) (map[string]acme.OnionCAA, error) {
+	var records []onion.CAARecord
+	if spec != nil && len(spec.CAA) > 0 {
+		records = make([]onion.CAARecord, len(spec.CAA))
+		for i, r := range spec.CAA {
+			records[i] = onion.CAARecord{Flags: r.Flags, Tag: r.Tag, Value: r.Value}
+		}
+	}
+	expiry := now.UTC().Add(onion.DefaultInBandCAALifetime)
+	out := make(map[string]acme.OnionCAA, len(roots))
+	for _, root := range roots {
+		key := keys[root]
+		if key == nil {
+			return nil, fmt.Errorf("in-band onionCAA required for %s, but no configured hidden service key matches it (add an onion block with hs-dir or secret-key)", root)
+		}
+		signed, err := onion.SignInBandCAA(key, records, expiry)
+		if err != nil {
+			return nil, fmt.Errorf("sign in-band onionCAA for %s: %w", root, err)
+		}
+		out[root] = acme.OnionCAA{
+			CAA:       signed.CAA,
+			Expiry:    signed.Expiry,
+			Signature: signed.Signature,
+		}
+	}
+	return out, nil
 }

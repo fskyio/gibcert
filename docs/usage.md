@@ -146,6 +146,37 @@ below. A complete copy of this example is `contrib/examples/dns-cloudflare.scfg`
 deSEC and Gcore follow the same shape with different binary and secret names;
 Gcore cannot publish TLSA.
 
+## Tor `.onion` Certificates (RFC 9799)
+
+ACME certificates for Tor v3 `.onion` services support `http-01`, `tls-alpn-01`,
+and `onion-csr-01` (which also supports wildcards like `*.<v3>.onion`). Route
+ACME traffic over Tor by setting `proxy socks5h://127.0.0.1:9050` on the `ca`
+or `account` block, and point `onion { ... }` at the hidden service directory
+or a `systemd-credential` / key file:
+
+```scfg
+ca acmeforonions {
+  type acme
+  directory http://acme.api.35ukth27shac6ef2n3brtcjoft3yg64qxjkadvkx7ueytjolzvbyvnqd.onion/directory
+  proxy socks5h://127.0.0.1:9050
+}
+
+certificate my-onion {
+  ca acmeforonions
+  names 5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion *.5anebu2glyc235wbbop3m2ukzlaptpkq333vdtdvcjpigyb7x2i2m2qd.onion
+  challenge onion-csr-01
+
+  onion {
+    hs-dir /var/lib/tor/my-onion
+  }
+}
+```
+
+See `contrib/examples/onion-csr-01.scfg` for a complete example including
+`systemd-credential` and in-band `onionCAA` options. Note that publicly trusted
+ACME CAs publish issued certificates to Certificate Transparency logs, exposing
+the `.onion` address publicly; use a local CA for private services.
+
 ## Check And Preview
 
 Validate syntax, references, deploy paths, root-only ownership settings, and HTTP-01 webroot writability:

@@ -194,6 +194,19 @@ type DirectoryMeta struct {
 	// - https://datatracker.ietf.org/doc/draft-aaron-acme-profiles/
 	// The key is the profile name, and the value is a description.
 	Profiles map[string]string `json:"profiles,omitempty"`
+
+	// RFC 9799 section 6.4.1 / section 7.3: indicates the CA requires in-band
+	// signed onionCAA records in the order finalize request. RFC 9799 section
+	// 6.4.1 names this field "inBandOnionCAARequired", while section 7.3 lists
+	// "onionCAARequired"; both are accepted.
+	InBandOnionCAARequired bool `json:"inBandOnionCAARequired,omitempty"`
+	OnionCAARequired       bool `json:"onionCAARequired,omitempty"`
+}
+
+// RequiresInBandOnionCAA reports whether the ACME server requires clients to
+// provide signed in-band CAA records in order finalization requests (RFC 9799).
+func (m *DirectoryMeta) RequiresInBandOnionCAA() bool {
+	return m != nil && (m.InBandOnionCAARequired || m.OnionCAARequired)
 }
 
 // stack is a simple thread-safe stack.
