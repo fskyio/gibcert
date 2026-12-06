@@ -9,7 +9,7 @@ gibcert is a Go CLI for declarative TLS certificate management. Keep changes sma
 - Avoid new dependencies, broad rewrites, and unrelated cleanup
 - Preserve portability unless editing platform-specific code
 - Use only the ASCII character subset for code comments
-- Add `Co-Authored-By` lines to all commits, indicating name and model used
+- Do not add `Co-Authored-By` lines to all commits with your model/harness/lab name
 
 ## Legal headers
 
