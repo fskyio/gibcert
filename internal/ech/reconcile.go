@@ -54,7 +54,11 @@ type ReconcileOptions struct {
 	Out           io.Writer
 	ForceRotate   bool
 	PurgeRetiring bool
-	DeployOpts    []deploy.Option
+	// NoDeploy skips local and remote deployment. When deploy targets are
+	// configured, DNS publication for a staged key is held back until deploy
+	// state records that every target holds the staged material.
+	NoDeploy   bool
+	DeployOpts []deploy.Option
 	// AfterDeploy, when set, runs after all deploy targets succeed and before
 	// a staged key is published to DNS. Returning an error holds back DNS
 	// publication so servers load the new key before clients discover it.
@@ -238,6 +242,8 @@ func Reconcile(ctx context.Context, cfg *config.Config, store *storage.Store, e 
 	}
 
 	// Step 1: Deploy to ALL local and remote targets before touching DNS.
+	// With NoDeploy, check deploy state instead so two-phase issuer/deployer
+	// runs still uphold deploy-before-DNS safety.
 	if len(e.Deploys) > 0 {
 		mat, err := BuildDeployMaterial(e, store, meta, BuildMaterialOptions{
 			DropRetiring: purgeRetiring,
@@ -247,30 +253,51 @@ func Reconcile(ctx context.Context, cfg *config.Config, store *storage.Store, e 
 		if err != nil {
 			return res, fmt.Errorf("ech %q: build deploy material: %w", e.Name, err)
 		}
-		results, deployErr := deploy.DeployECH(e, store, mat, out, opts.DeployOpts...)
-		res.DeployResults = results
-		for _, r := range results {
-			if len(r.Changed) > 0 {
-				res.DeployChanged = true
-				break
+		if opts.NoDeploy {
+			if purgeRetiring && meta.Retiring != nil {
+				deleteAfterDeploy = append(deleteAfterDeploy, meta.Retiring.ID)
+				meta.Retiring = nil
+				res.PurgedKey = true
+				if err := store.SaveECHMeta(e.Name, *meta); err != nil {
+					return res, fmt.Errorf("save ech metadata after retiring purge: %w", err)
+				}
 			}
-		}
-		// Reload metadata to keep deploy records and failures saved by DeployECH.
-		if reloaded, rerr := store.LoadECHMeta(e.Name); rerr == nil {
-			meta = reloaded
-		}
-		if deployErr != nil {
+			for _, oldID := range deleteAfterDeploy {
+				if !isKeyStillReferenced(meta, oldID) {
+					_ = store.DeleteECHKeyFiles(e.Name, oldID)
+				}
+			}
+			deleteAfterDeploy = nil
 			if meta.Staged != nil {
-				res.DNSHeldBack = true
-				fmt.Fprintf(out, "ech %s: dns skipped: staged ECH key not yet deployed to all targets\n", e.Name)
+				deployState, stErr := store.LoadECHDeployState(e.Name)
+				if stErr != nil || !deploy.ECHMaterialDeployed(e, deployState, mat) {
+					res.DNSHeldBack = true
+					fmt.Fprintf(out, "ech %s: dns skipped: staged ECH key not yet deployed to all targets\n", e.Name)
+					return res, nil
+				}
 			}
-			return res, deployErr
-		}
-		if opts.AfterDeploy != nil && meta.Staged != nil && len(e.DNS) > 0 {
-			if err := opts.AfterDeploy(ctx, res); err != nil {
-				res.DNSHeldBack = true
-				fmt.Fprintf(out, "ech %s: dns skipped: post-deploy reload failed\n", e.Name)
-				return res, err
+		} else {
+			results, deployErr := deploy.DeployECH(e, store, mat, out, opts.DeployOpts...)
+			res.DeployResults = results
+			for _, r := range results {
+				if len(r.Changed) > 0 {
+					res.DeployChanged = true
+					break
+				}
+			}
+			if deployErr != nil {
+				if meta.Staged != nil {
+					res.DNSHeldBack = true
+					fmt.Fprintf(out, "ech %s: dns skipped: staged ECH key not yet deployed to all targets\n", e.Name)
+				}
+				return res, deployErr
+			}
+			if opts.AfterDeploy != nil && meta.Staged != nil && len(e.DNS) > 0 {
+				if err := opts.AfterDeploy(ctx, res); err != nil {
+					res.DNSHeldBack = true
+					fmt.Fprintf(out, "ech %s: dns skipped: post-deploy reload failed\n", e.Name)
+					return res, err
+				}
 			}
 		}
 	}

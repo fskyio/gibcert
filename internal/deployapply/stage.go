@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package deploy
+package deployapply
 
 import (
 	"bytes"
@@ -30,6 +30,7 @@ import (
 type stagedFile struct {
 	kind, dst    string
 	data         []byte
+	sha256       string
 	defaultMode  fs.FileMode
 	temp, backup string
 	// backupFile keeps an owner-only copy of a replaced regular file open
@@ -63,14 +64,20 @@ func (s *stagedDeploy) prepare(req Request, out io.Writer) error {
 		return err
 	}
 	s.result.Target = req.Target
-	s.files = make([]stagedFile, len(fileKinds))
-	for i, k := range fileKinds {
-		f := req.file(k.name)
-		s.files[i] = stagedFile{kind: k.name, dst: f.Path, data: f.Data, defaultMode: k.defaultMode}
+	s.files = make([]stagedFile, len(FileKinds))
+	for i, k := range FileKinds {
+		f := req.FileByKind(k.Name)
+		s.files[i] = stagedFile{
+			kind:        k.Name,
+			dst:         f.Path,
+			data:        f.Data,
+			sha256:      f.SHA256,
+			defaultMode: k.DefaultMode,
+		}
 	}
 	for i := range s.files {
 		file := &s.files[i]
-		if file.dst == "" || len(file.data) == 0 {
+		if file.dst == "" || (len(file.data) == 0 && file.sha256 == "") {
 			continue
 		}
 		changed, err := file.prepare(req.Mode, uid, gid, s.refuseSymlinks, s.dryRun, out)
@@ -111,7 +118,7 @@ func (f *stagedFile) prepare(explicitMode *fs.FileMode, uid, gid int, refuseSyml
 	// Only root can give a new key to another user, so with an explicit mode
 	// an unprivileged process has nothing at stake in the existing owner.
 	inherit, untrusted := existing, false
-	if existing != nil && privateKind(f.kind) &&
+	if existing != nil && PrivateKind(f.kind) &&
 		(explicitMode == nil || (os.Geteuid() == 0 && (uid == -1 || gid == -1))) {
 		trusted, err := InheritTrusted(f.dst, existing)
 		if err != nil {
@@ -121,7 +128,7 @@ func (f *stagedFile) prepare(explicitMode *fs.FileMode, uid, gid int, refuseSyml
 			inherit, untrusted = nil, true
 		}
 	}
-	mode, err := desiredMode(f.defaultMode, inherit, explicitMode)
+	mode, err := DesiredMode(f.defaultMode, inherit, explicitMode)
 	if err != nil {
 		return false, err
 	}
@@ -133,7 +140,14 @@ func (f *stagedFile) prepare(explicitMode *fs.FileMode, uid, gid int, refuseSyml
 			gid = oldGID
 		}
 	}
-	changed := existing == nil || !bytes.Equal(previous, f.data)
+	changed := existing == nil
+	if !changed {
+		if len(f.data) > 0 {
+			changed = !bytes.Equal(previous, f.data)
+		} else {
+			changed = SHA256Hex(previous) != f.sha256
+		}
+	}
 	attrsChanged := existing != nil && (ModeDiffers(existing.Mode().Perm(), mode) ||
 		(uid != -1 && uid != oldUID) || (gid != -1 && gid != oldGID))
 	if !changed && !attrsChanged {
@@ -144,7 +158,7 @@ func (f *stagedFile) prepare(explicitMode *fs.FileMode, uid, gid int, refuseSyml
 		fmt.Fprintf(out, "warning: %s: replacing symbolic link with a regular file\n", f.dst)
 	case untrusted:
 		fmt.Fprintf(out, "warning: %s: not inheriting owner, group, or mode from the existing private key, which another user could have placed there (directory writable by group or other, or file owned by uid %d); set deploy owner, group, and mode explicitly\n", f.dst, oldUID)
-	case inherit != nil && explicitMode == nil && privateKind(f.kind) && ModeDiffers(inherit.Mode().Perm(), mode):
+	case inherit != nil && explicitMode == nil && PrivateKind(f.kind) && ModeDiffers(inherit.Mode().Perm(), mode):
 		fmt.Fprintf(out, "warning: %s: narrowing private-key mode %#o to %#o (set deploy.mode to choose it explicitly)\n", f.dst, inherit.Mode().Perm(), mode)
 	}
 	if existing == nil && explicitMode == nil {
@@ -163,7 +177,7 @@ func (f *stagedFile) prepare(explicitMode *fs.FileMode, uid, gid int, refuseSyml
 		f.link = err == nil
 	case existing != nil:
 		f.restoreMode = existing.Mode().Perm()
-		if privateKind(f.kind) {
+		if PrivateKind(f.kind) {
 			// Restored keys obey the private-key policy too.
 			f.restoreMode &^= 0o117
 		}

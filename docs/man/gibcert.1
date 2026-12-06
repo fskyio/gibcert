@@ -5,6 +5,7 @@ gibcert \- manage ACME and local CA certificates
 .B gibcert
 [\fB\-\-config\fR \fIPATH\fR]
 [\fB\-\-state\-dir\fR \fIPATH\fR]
+[\fB\-\-deploy\-state\-dir\fR \fIPATH\fR]
 [\fB\-\-log\-format\fR \fIFORMAT\fR]
 [\fB\-\-syslog\fR]
 \fICOMMAND\fR
@@ -24,6 +25,10 @@ Path to the config file. Defaults to the platform config path.
 .B \-\-state\-dir \fIPATH\fR
 Path to the state directory. Defaults to the platform state path.
 .TP
+.B \-\-deploy\-state\-dir \fIPATH\fR
+Path to the deploy tracking state directory and deploy lock. Defaults to
+<state\-dir>/deploys.
+.TP
 .B \-\-log\-format \fIFORMAT\fR
 Log format. Supported values are text and json. The default is text.
 .TP
@@ -38,20 +43,23 @@ Show global usage or command-specific usage.
 Print build version information.
 .TP
 .B check
-Parse and validate the config, then run preflight checks.
+Parse and validate the config, then run preflight checks including ownership,
+webroot writability, standalone listen address syntax, and Tor v3 .onion
+key\-to\-address matching, plus non\-fatal ECH and RFC 9799 .onion advisories.
 .TP
-.B plan
-Show what apply would change. Works offline and does not connect to remote
+.B plan [\fB\-\-no\-deploy\fR]
+Show what apply would change. With \fB\-\-no\-deploy\fR, omit deploy and hook
+actions. Works offline and does not connect to remote
 hosts: remote targets are planned from deploy records, as a retry after a
 failed attempt, an update with hook lines when content is owed, or an update
 (chmod, chown, chgrp) without hook lines for attribute\-only changes. Files
 changed on a remote host outside gibcert are not detected; use deploy.
 .TP
-.B apply [\fB\-\-yes\fR]
+.B apply [\fB\-\-yes\fR] [\fB\-\-no\-deploy\fR]
 Reconcile state and deployed files with the config. Prints a plan, confirms
 externally visible ACME and TLSA actions unless \fB\-\-yes\fR is set, issues or
 renews due certificates, reconciles TLSA records (see renew), then deploys
-configured material. On a nonempty plan, a
+configured material (unless \fB\-\-no\-deploy\fR is set). On a nonempty plan, a
 failed renewal does not prevent unrelated certificates from being processed.
 Only deploy targets with changed file content are reported; unchanged targets
 are reconciled without a status line. A failed deploy of a required
@@ -62,8 +70,9 @@ applied; a remote host is contacted only when something is owed (see renew).
 Issue one configured certificate. \fB\-\-new\-key\fR forces certificate key
 rotation even when the config uses key reuse.
 .TP
-.B renew [\fB\-\-max\-jitter\fR \fIDURATION\fR] [\fB\-\-no\-jitter\fR] [\fB\-\-verbose\fR]
-Renew due certificates and reconcile all configured deploy targets. The default
+.B renew [\fB\-\-max\-jitter\fR \fIDURATION\fR] [\fB\-\-no\-jitter\fR] [\fB\-\-no\-deploy\fR] [\fB\-\-verbose\fR]
+Renew due certificates and reconcile all configured deploy targets (unless
+\fB\-\-no\-deploy\fR is set). The default
 ACME renewal jitter is 5m. When before-expiry is unset, the renewal window is one
 third of the current certificate lifetime, capped at 30 days.
 \fB\-\-no\-jitter\fR disables jitter.
@@ -118,9 +127,9 @@ List built-in and configured CA profiles.
 .TP
 .B ca show \fICA\fR
 Show one CA profile and, for local CAs, its local status and canonical paths.
-For ACME CAs, also fetch and print the directory metadata (terms of service,
-website, ARI endpoint, whether external account binding is required, and
-recognised CAA identities).
+For ACME CAs, also show any configured proxy (redacted) and fetch and print the
+directory metadata (terms of service, website, ARI endpoint, whether external
+account binding or in\-band onionCAA is required, and recognised CAA identities).
 .TP
 .B ca export [\fB\-\-der\fR] \fICA\fR
 Write a local CA certificate to stdout, as PEM by default or as binary DER
@@ -160,11 +169,12 @@ Show one configured ECH block, its active/staged/retiring/standby keys,
 base64 ECHConfigList, canonical paths, DNS targets, deploy targets, and reload
 commands.
 .TP
-.B ech reconcile (\fB\-\-all\fR | \fINAME\fR...)
+.B ech reconcile [\fB\-\-no\-deploy\fR] (\fB\-\-all\fR | \fINAME\fR...)
 Reconcile key rotation, retiring\-key purge, local and remote deployments, and
 DNS HTTPS/SVCB publication for the selected ECH blocks using deploy\-before\-DNS
 ordering. A deploy or reload failure while a staged key is pending holds back
-DNS publication.
+DNS publication. With \fB\-\-no\-deploy\fR, skips deployments and holds back
+staged DNS publication until deploy state records all targets updated.
 .TP
 .B ech rotate [\fB\-\-force\fR] [\fB\-\-purge\-retiring\fR] \fINAME\fR
 Force an immediate ECH key rotation for \fINAME\fR. \fB\-\-force\fR discards an
@@ -172,42 +182,37 @@ incomplete staged rollout and generates a fresh key. \fB\-\-purge\-retiring\fR
 immediately removes old active and retiring keys from deployed files and deletes
 their canonical private keys without waiting for rotate.grace\-period.
 .TP
-.B ech deploy [\fB\-\-host\fR \fINAME\fR] \fIECH\fR
+.B ech deploy [\fB\-\-all\fR] [\fB\-\-host\fR \fINAME\fR] [\fB\-\-recheck\fR] [\fB\-\-verbose\fR] [\fIECH\fR]
 Deploy stored canonical ECH material to configured local and remote targets,
-contacting every selected remote host regardless of deploy records.
+writing only to \fB\-\-deploy\-state\-dir\fR. Single\-block mode contacts every
+selected remote host regardless of deploy records; \fB\-\-all\fR skips current
+remote hosts unless \fB\-\-recheck\fR is given and coalesces reloads.
 .TP
 .B ech export [\fB\-\-format\fR \fIb64\fR|\fIpem\fR|\fIraw\fR|\fIrdata\fR] \fINAME\fR
 Write the active (or staged) ECHConfigList for \fINAME\fR to stdout.
 .TP
-.B deploy [\fB\-\-host\fR \fINAME\fR] \fICERTIFICATE\fR
-Deploy stored canonical material for one configured certificate to its local
-and remote deploy targets. \fB\-\-host\fR restricts the deploy to targets
-installed on that host; it is an error if the host is unknown or the
-certificate has no target on it. Remote results are printed as target@host.
-A failure on one host does not stop the others; all failures are reported and
-the exit status is non\-zero. Always contacts every selected remote host,
-regardless of deploy records, so it repairs files changed on the host.
+.B deploy [\fB\-\-all\fR] [\fB\-\-host\fR \fINAME\fR] [\fB\-\-recheck\fR] [\fB\-\-verbose\fR] [\fICERTIFICATE\fR]
+Deploy stored canonical material to local and remote targets without issuing or
+renewing anything. Writes only to \fB\-\-deploy\-state\-dir\fR and works with a
+read\-only \fB\-\-state\-dir\fR. With \fICERTIFICATE\fR, always contacts every
+selected remote host to repair drift. With \fB\-\-all\fR, deploys all
+configured certificates and ECH blocks, skips current remote hosts unless
+\fB\-\-recheck\fR is set, and coalesces reloads (unless \fB\-\-host\fR is set).
+\fB\-\-host\fR restricts the deploy to targets installed on that host.
 .TP
 .B host test [\fINAME\fR...]
 Check remote deploy hosts (all configured hosts when no name is given; an
-unknown name is a usage error). Connects to each host over ssh, reports the
-login user, address, remote gibcert version and uid, then does a dry-run
-installation of every deploy target on that host using the stored material
-(placeholder material for a certificate that is not issued yet, which checks
-permissions only). The dry run creates no directories, writes no material, and
-runs no hooks; it reads existing destination files and probes permissions by
-creating and removing an empty .gibcert\-probe\-* file in the destination
-directory or its nearest existing parent. The stored material, including the
-private key, is still sent to the host over ssh. Permission failures print an
-example setup for an unprivileged deploy user. Exits 0 only if
-everything is ok, otherwise 1. See
+unknown name is a usage error). Connects to each host over ssh to
+.BR gibcert-receive (1),
+reports the login user, address, remote version and uid, then does a dry-run
+installation of every deploy target on that host using SHA\-256 digests only
+(never sending raw private key material). The dry run enforces receiver policy
+flags, creates no directories, writes no material, and runs no hooks; it reads
+existing destination files and probes permissions by creating and removing an
+empty .gibcert\-probe\-* file in the destination directory or its nearest
+existing parent. Permission failures print an example setup for an unprivileged
+deploy user. Exits 0 only if everything is ok, otherwise 1. See
 .IR docs/remote\-deploy.md .
-.TP
-.B receive
-Internal. Started over ssh on a remote host by remote deploy; not shown in
-help output. Takes no arguments, reads no configuration, reads one JSON
-request on standard input and writes one JSON response on standard output.
-Not intended to be run by hand.
 .TP
 .B revoke [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-reissue\fR] [\fB\-\-yes\fR] \fICERTIFICATE\fR
 Revoke a stored ACME certificate at the CA. \fB\-\-reissue\fR issues and
@@ -253,9 +258,10 @@ deploy status. The deploy status is failed when the last attempt on a remote
 host failed.
 .TP
 .B show \fICERTIFICATE\fR
-Show one configured certificate, its status, issuer/account context, renewal
-timing, stored metadata, canonical paths, TLSA state, and deploy targets with
-per\-file status. A failed remote target shows FAILED since TIME: ERROR.
+Show one configured certificate, its status, issuer/account context (including
+any redacted proxy URL and Tor .onion configuration), renewal timing, stored
+metadata, canonical paths, TLSA state, and deploy targets with per\-file status.
+A failed remote target shows FAILED since TIME: ERROR.
 .TP
 .B import acme.sh [\fB\-\-dry\-run\fR] [\fB\-\-only\fR \fINAME\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-force\fR] \fIPATH\fR
 Import certificate material from an acme.sh state directory. The
@@ -313,6 +319,9 @@ Override the config path.
 .B GIBCERT_STATE_DIR
 Override the state directory.
 .TP
+.B GIBCERT_DEPLOY_STATE_DIR
+Override the deploy tracking state directory.
+.TP
 .B GIBCERT_RUNTIME_DIR
 Override the runtime directory.
 .TP
@@ -329,4 +338,5 @@ Runtime error, config error, validation error, or cancelled confirmation.
 .B 2
 Usage error or unsupported flag value.
 .SH SEE ALSO
+.BR gibcert-receive (1),
 .BR gibcert.scfg (5)

@@ -21,7 +21,7 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 - DNS-01 providers: manual, RFC 2136/nsupdate, PowerDNS out of the box
 - External DNS: install a [gibdns](https://gitfield.org/gibdns/gibdns) provider (Cloudflare, deSEC, Gcore, or your own) and point `command` at it
 - DNS alias mode: keep API tokens scoped to a separate delegated zone
-- Standalone HTTP-01 and TLS-ALPN-01 listeners when no external web server is available
+- Standalone HTTP-01 and TLS-ALPN-01 listeners isolated in an ephemeral child process when no external web server is available
 - dns-persist-01 with accounturi, issuer-domain-names, wildcard policy, and persistUntil
 
 **DANE / TLSA**
@@ -35,7 +35,8 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 **Operations**
 - Atomic deployment of cert, chain, fullchain, key, and ECH files with strict mode enforcement
 - Deploy hooks for reloading services after changed material is installed
-- Native remote deployment over SSH: install certificates and ECH keys on other hosts with the same staging, rollback, and hooks (`docs/remote-deploy.md`)
+- Native remote deployment over SSH via the standalone zero-dependency `gibcert-receive` binary with receiver-side `--allow-dir`, `--no-hooks`, and `--allow-hook` policy flags (`docs/remote-deploy.md`)
+- Privilege-separated two-phase workflow: run issuance (`--no-deploy`) and deployment (`deploy --all`) under separate accounts with `--deploy-state-dir` and read-only issuer state (`docs/systemd.md`)
 - Certificate dependencies: sequence issuance across certs that rely on each other
 - Renewal and deploy groups: share settings and template deploy paths across certs
 - Plan mode: inspect every pending account, certificate, ECH, deploy, and hook action before committing
@@ -44,7 +45,7 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 - Local CA support for private certificates
 
 **Portability**
-- Single static binary, one single dependency (statically linked)
+- Static binaries: `gibcert` has one single dependency (statically linked), and `gibcert-receive` has zero external dependencies
 - Runs on Linux, macOS, BSDs, Windows, Plan 9/9front, Illumos, and Solaris
 
 ## Build
@@ -132,6 +133,7 @@ For systemd timer users, the systemd unit examples are available in `contrib/sys
 - [CLI Reference](docs/cli-reference.md)
 - [Configuration Reference](docs/configuration.md)
 - [Comparison And Fit](docs/comparison.md)
+- [Remote Deploy](docs/remote-deploy.md)
 - [External DNS Providers](docs/exec-dns-providers.md)
 - [Systemd Setup](docs/systemd.md)
 - [Manpages](docs/man/)

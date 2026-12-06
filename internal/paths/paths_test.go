@@ -87,6 +87,7 @@ func TestResolveOverrides(t *testing.T) {
 func TestResolveEnvironmentOverrides(t *testing.T) {
 	t.Setenv("GIBCERT_CONFIG", "config.scfg")
 	t.Setenv("GIBCERT_STATE_DIR", "state")
+	t.Setenv("GIBCERT_DEPLOY_STATE_DIR", "deploy-state")
 	t.Setenv("GIBCERT_RUNTIME_DIR", "run")
 	t.Setenv("GIBCERT_CACHE_DIR", "cache")
 
@@ -96,9 +97,18 @@ func TestResolveEnvironmentOverrides(t *testing.T) {
 	}
 	if p.Config != "config.scfg" ||
 		p.State != "state" ||
+		p.DeployState != "deploy-state" ||
 		p.Runtime != "run" ||
 		p.Cache != "cache" {
 		t.Fatalf("environment overrides not applied: %+v", p)
+	}
+
+	p2, err := Resolve(Overrides{DeployState: "cli-deploy-state"})
+	if err != nil {
+		t.Fatalf("Resolve CLI override: %v", err)
+	}
+	if p2.DeployState != "cli-deploy-state" {
+		t.Fatalf("CLI deploy-state override got %q", p2.DeployState)
 	}
 }
 

@@ -30,34 +30,33 @@ import (
 )
 
 // TestReceiveHelper is not a test: the fake ssh re-executes the test binary to
-// act as "gibcert receive" on the "remote" host.
+// act as "gibcert-receive" on the "remote" host.
 func TestReceiveHelper(t *testing.T) {
 	if os.Getenv("GIBCERT_TEST_RECEIVE_HELPER") != "1" {
 		t.Skip("helper process")
 	}
-	os.Exit(receive.Serve(os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(receive.Serve(os.Stdin, os.Stdout, os.Stderr, receive.Policy{}))
 }
 
-// useFakeSSH puts an ssh stand-in first on PATH. It behaves like a remote
-// receiver, except that connecting to an address containing "down.example",
-// or to any host while GIBCERT_TEST_SSH_DOWN is set, fails the way an
-// unreachable host does. Every invocation is logged to GIBCERT_TEST_SSH_LOG
-// when set.
-func useFakeSSH(t *testing.T) {
+// useFakeSSH puts an ssh stand-in first on PATH. It returns the paths of a
+// log file (appended on every ssh call) and a down-marker file (when present,
+// every host fails as unreachable). Any address containing "down.example"
+// always fails as unreachable.
+func useFakeSSH(t *testing.T) (sshLog, sshDown string) {
 	t.Helper()
 	dir := t.TempDir()
+	sshLog = filepath.Join(dir, "ssh.log")
+	sshDown = filepath.Join(dir, "ssh.down")
 	script := "#!/bin/sh\n" +
-		"[ -n \"$GIBCERT_TEST_SSH_LOG\" ] && echo \"$*\" >> \"$GIBCERT_TEST_SSH_LOG\"\n" +
-		"[ -n \"$GIBCERT_TEST_SSH_DOWN\" ] && { echo 'ssh: connect to host: Connection timed out' >&2; exit 255; }\n" +
+		"echo \"$*\" >> \"" + sshLog + "\"\n" +
+		"[ -f \"" + sshDown + "\" ] && { echo 'ssh: connect to host: Connection timed out' >&2; exit 255; }\n" +
 		"case \"$*\" in *down.example*) echo 'ssh: connect to host down.example: Connection refused' >&2; exit 255;; esac\n" +
-		"exec \"" + os.Args[0] + "\" -test.run=TestReceiveHelper\n"
+		"GIBCERT_TEST_RECEIVE_HELPER=1 exec \"" + os.Args[0] + "\" -test.run=TestReceiveHelper\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIBCERT_TEST_RECEIVE_HELPER", "1")
-	t.Setenv("GIBCERT_TEST_SSH_DOWN", "")
-	t.Setenv("GIBCERT_TEST_SSH_LOG", "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return sshLog, sshDown
 }
 
 // remoteFixture writes a config with hosts web1 (reachable) and web2
@@ -65,7 +64,13 @@ func useFakeSSH(t *testing.T) {
 // hosts into destDir, and issues the certificate.
 func remoteFixture(t *testing.T, hosts, destDir string) (*paths.Paths, *storage.Store) {
 	t.Helper()
-	useFakeSSH(t)
+	p, store, _, _ := remoteFixtureWithSSH(t, hosts, destDir)
+	return p, store
+}
+
+func remoteFixtureWithSSH(t *testing.T, hosts, destDir string) (*paths.Paths, *storage.Store, string, string) {
+	t.Helper()
+	sshLog, sshDown := useFakeSSH(t)
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`
 ca dev {
@@ -98,7 +103,7 @@ certificate example.com {
 	if out, errOut, code := captureCommand(t, func() int { return cmdIssue(p, []string{"example.com"}) }); code != 0 {
 		t.Fatalf("issue: code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
-	return p, storage.New(p.State)
+	return p, storage.New(p.State), sshLog, sshDown
 }
 
 func TestDeployHostInstallsOverSSH(t *testing.T) {
@@ -120,11 +125,11 @@ func TestDeployHostInstallsOverSSH(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dest, "privkey.pem")); err != nil || fi.Mode().Perm() != 0o640 {
 		t.Fatalf("privkey stat = %v, %v", fi, err)
 	}
-	meta, err := store.LoadCertMeta("example.com")
-	if err != nil || len(meta.Deploys) == 0 {
-		t.Fatalf("meta = %+v, %v", meta, err)
+	state, err := store.LoadCertDeployState("example.com")
+	if err != nil || len(state.Deploys) == 0 {
+		t.Fatalf("deploy state = %+v, %v", state, err)
 	}
-	for _, rec := range meta.Deploys {
+	for _, rec := range state.Deploys {
 		if rec.Host != "web1" {
 			t.Fatalf("deploy record without host: %+v", rec)
 		}
@@ -191,9 +196,9 @@ func TestDeployFailureOnOneHostDoesNotStopOthers(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "fullchain.pem")); err != nil {
 		t.Fatalf("good host was not installed: %v", err)
 	}
-	meta, err := store.LoadCertMeta("example.com")
-	if err != nil || len(meta.DeployFailures) != 1 || meta.DeployFailures[0].Host != "web2" {
-		t.Fatalf("failures = %+v, %v", meta.DeployFailures, err)
+	state, err := store.LoadCertDeployState("example.com")
+	if err != nil || len(state.Failures) != 1 || state.Failures[0].Host != "web2" {
+		t.Fatalf("failures = %+v, %v", state.Failures, err)
 	}
 
 	out, _, code = captureCommand(t, func() int { return cmdShow(p, []string{"example.com"}) })
@@ -207,7 +212,7 @@ func TestDeployFailureOnOneHostDoesNotStopOthers(t *testing.T) {
 
 func TestRemoteHostsAreContactedOnlyWhenSomethingIsOwed(t *testing.T) {
 	dest := t.TempDir()
-	p, store := remoteFixture(t, "web1", dest)
+	p, store, sshLog, sshDown := remoteFixtureWithSSH(t, "web1", dest)
 	cert := cfgCert(t, p, "example.com")
 	if out, errOut, code := captureCommand(t, func() int { return cmdRenew(p, []string{"--no-jitter"}) }); code != 0 {
 		t.Fatalf("renew: code=%d stdout=%q stderr=%q", code, out, errOut)
@@ -215,9 +220,12 @@ func TestRemoteHostsAreContactedOnlyWhenSomethingIsOwed(t *testing.T) {
 	if got := deploySummary(cert, store); got != "ok" {
 		t.Fatalf("deploySummary = %q, want ok", got)
 	}
-	sshLog := filepath.Join(t.TempDir(), "ssh.log")
-	t.Setenv("GIBCERT_TEST_SSH_LOG", sshLog)
-	t.Setenv("GIBCERT_TEST_SSH_DOWN", "1")
+	if err := os.Remove(sshLog); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sshDown, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// The host holds current material: renew and plan leave it alone.
 	if out, errOut, code := captureCommand(t, func() int { return cmdRenew(p, []string{"--no-jitter"}) }); code != 0 {
@@ -239,7 +247,9 @@ func TestRemoteHostsAreContactedOnlyWhenSomethingIsOwed(t *testing.T) {
 	}
 
 	// A mode change is planned from the records and applied.
-	t.Setenv("GIBCERT_TEST_SSH_DOWN", "")
+	if err := os.Remove(sshDown); err != nil {
+		t.Fatal(err)
+	}
 	cfgText, err := os.ReadFile(p.Config)
 	if err != nil {
 		t.Fatal(err)

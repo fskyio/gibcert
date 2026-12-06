@@ -31,8 +31,8 @@ gibcert is especially aimed at:
   and post-deploy hooks.
 - DNS-01 deployments where DNS credentials should be isolated through alias
   zones or external provider programs.
-- DANE/TLSA users who want certificate issuance and TLSA rotation handled in one
-  workflow.
+- DANE/TLSA and TLS ECH users who want certificate issuance, ECH keypair rotation,
+  and DNS record publication handled in one workflow.
 - Sites that want ACME and local CA certificates managed through the same tool.
 
 ## Web server integrated ACME
@@ -82,9 +82,10 @@ matches their assumptions. They are easy to audit in context and usually fit the
 platform's service management and filesystem conventions.
 
 gibcert is aimed at the cases where portability matters more. It is distributed
-as a single static binary and uses platform-specific default paths while keeping
-the same configuration model and commands across Linux, macOS, BSDs, Windows,
-Plan 9/9front, illumos, and Solaris.
+as static binaries (`gibcert` on controllers and the smaller zero-dependency
+`gibcert-receive` on remote targets) and uses platform-specific default paths
+while keeping the same configuration model and commands across Linux, macOS,
+BSDs, Windows, Plan 9/9front, illumos, and Solaris.
 
 The tradeoff is that gibcert carries its own cross-platform behavior instead of
 being a small native component of one operating system.
@@ -106,8 +107,8 @@ the provider binary and point the `exec` driver's `command` at it. See
 
 That model is useful when you want provider integrations to be small,
 separable, and testable outside of gibcert. It also lets the same provider
-program handle both ACME challenge TXT records and persistent records such as
-TLSA.
+program handle ACME challenge TXT records alongside persistent records such as
+TLSA and ECH `HTTPS`/`SVCB`.
 
 The tradeoff is that a DNS service without an official or community gibdns
 provider needs a small adapter program. If another ACME client already has a

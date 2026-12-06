@@ -47,6 +47,14 @@ type TLSALPN01Standalone struct {
 	maxHandshakes    int
 }
 
+// Addr returns the bound listener address after Start succeeds.
+func (t *TLSALPN01Standalone) Addr() string {
+	if t.ln == nil {
+		return ""
+	}
+	return t.ln.Addr().String()
+}
+
 func (t *TLSALPN01Standalone) Start() error {
 	addr := t.Listen
 	if addr == "" {

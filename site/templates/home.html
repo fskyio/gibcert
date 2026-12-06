@@ -121,35 +121,35 @@ $ gibcert apply</code></pre>
     <div>
       <h3>ACME</h3>
       <ul>
-        <li>HTTP-01, DNS-01, TLS-ALPN-01, and <code>dns-persist-01</code> challenges</li>
+        <li>HTTP-01, DNS-01, TLS-ALPN-01, <code>dns-persist-01</code>, and <code>onion-csr-01</code> (RFC 9799) challenges</li>
         <li>Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, Buypass, SSL.com</li>
-        <li>ACME Renewal Information (ARI), ACME profiles, IP identifiers, and CA failover</li>
-        <li>Built-in RFC 2136/nsupdate, PowerDNS, manual, and standalone HTTP/TLS listeners</li>
+        <li>ACME Renewal Information (ARI), ACME profiles, IP &amp; Tor v3 <code>.onion</code> identifiers, proxy routing, and CA failover</li>
+        <li>Built-in RFC 2136/nsupdate, PowerDNS, manual, and process-isolated standalone HTTP/TLS listeners</li>
         <li>External DNS providers via <a href="{{.GibdnsURL}}">gibdns</a> (Cloudflare, deSEC, Gcore, or custom) and DNS alias zones</li>
       </ul>
     </div>
     <div>
       <h3>Deployment &amp; Operations</h3>
       <ul>
-        <li>Atomic deployment of cert, chain, fullchain, and key files with strict private-key mode checks</li>
-        <li>Native <a href="docs/remote-deploy/">remote deployment over SSH</a> with strict host-key checks, rollback, and remote hooks</li>
+        <li>Atomic deployment of cert, chain, fullchain, key, and ECH files with strict private-key mode checks</li>
+        <li>Native <a href="docs/remote-deploy/">remote deployment over SSH</a> via standalone zero-dependency <code>gibcert-receive</code> with policy flags and digest-only checks</li>
+        <li>Privilege-separated two-phase workflow (<code>--no-deploy</code> + <code>deploy --all</code>) with separate deploy state and read-only canonical state</li>
         <li>Renewal and deploy groups with <code>{cert}</code>/<code>{name}</code> path templates and coalesced service reloads</li>
-        <li>Certificate dependencies (<code>requires</code> / <code>wants</code>), offline <code>plan</code>, <code>prune</code>, and CA account deactivation</li>
-        <li>Built-in local CA for private/internal TLS certificates</li>
+        <li>Certificate dependencies (<code>requires</code> / <code>wants</code>), offline <code>plan</code>, <code>prune</code>, CA account deactivation, and local CAs</li>
       </ul>
     </div>
     <div>
-      <h3>DANE / TLSA</h3>
+      <h3>DANE / TLSA &amp; ECH</h3>
       <ul>
-        <li>Automatic TLSA record publication and key rotation</li>
-        <li>Pre-stages the next key and waits out TTL before promoting on renewal</li>
+        <li>Automatic TLSA record publication and key rotation with TTL pre-staging</li>
         <li>Explicit <code>tlsa names</code> and multi-certificate <code>tlsa reconcile</code></li>
+        <li>Declarative TLS ECH (RFC 9849 / RFC 9934) keypair rotation, deploy-before-DNS rollout, and DNS <code>HTTPS</code>/<code>SVCB</code> updates</li>
       </ul>
     </div>
     <div>
       <h3>Portability</h3>
       <ul>
-        <li>Single static binary, one dependency (<code>go-scfg</code>)</li>
+        <li>Static binaries: <code>gibcert</code> (one dependency: <code>go-scfg</code>) and zero-dependency <code>gibcert-receive</code></li>
         <li>Linux, macOS, FreeBSD, OpenBSD, NetBSD, DragonFly BSD, illumos, Solaris, Windows, and Plan 9</li>
       </ul>
     </div>

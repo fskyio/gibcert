@@ -554,7 +554,7 @@ waits at most 5 seconds, then warns and discards further output. This matters
 on remote hosts, where hook output is a pipe.
 .PP
 With host set, the target is installed on the named remote hosts instead of this
-machine, by running gibcert receive over ssh. before and after hooks of such a
+machine, by running gibcert\-receive over ssh. before and after hooks of such a
 target run as the ssh login user; their output is printed on standard error
 with a HOST: prefix. reload hooks always run locally. owner and group names
 are resolved remotely; an unprivileged login cannot set owner root.
@@ -593,11 +593,12 @@ known_hosts file used to verify the host key. Must be an absolute path.
 SSH connect timeout. Default 30s. The installation itself is not time-limited.
 .TP
 .B remote\-command \fICOMMAND\fR
-Command that runs gibcert on the remote host. Default gibcert on the remote
-PATH. May contain only A\-Za\-z0\-9_./+\-.
+Command that runs gibcert\-receive on the remote host. Default gibcert\-receive
+on the remote PATH. May contain only A\-Za\-z0\-9_./+\-.
 .PP
 See
-.I docs/remote\-deploy.md
+.I docs/remote\-deploy.md ,
+.BR gibcert-receive (1),
 and
 .BR gibcert (1)
 .BR "host test" .

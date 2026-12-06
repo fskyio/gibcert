@@ -14,7 +14,7 @@
 // limitations under the License.
 
 // Package remote sends deploy requests to other machines by running
-// "gibcert receive" there through the system ssh client. Using ssh rather than
+// "gibcert-receive" there through the system ssh client. Using ssh rather than
 // an embedded client keeps the user's ssh_config, agent, jump hosts, and
 // hardware keys working, and adds no dependencies.
 package remote
@@ -36,6 +36,7 @@ import (
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/deploy"
 	"gitfield.org/fsky/gibcert/internal/receive"
+	"gitfield.org/fsky/gibcert/internal/subenv"
 )
 
 // maxCaptureBytes bounds how much ssh output is kept per call.
@@ -74,10 +75,12 @@ func (c *Client) Apply(host *config.Host, req deploy.Request, out io.Writer) (de
 }
 
 // Check stages req on host and discards it: nothing is installed and no hook
-// runs, but every permission the apply needs is exercised. The result lists
-// the kinds an apply would change. Warnings are written to out.
+// runs, but every receiver policy rule and permission the apply needs is
+// exercised. Raw file material is replaced with SHA-256 digests so secret keys
+// are never sent over the wire during a dry-run check. The result lists the
+// kinds an apply would change. Warnings are written to out.
 func (c *Client) Check(host *config.Host, req deploy.Request, out io.Writer) (deploy.Result, error) {
-	return c.apply(host, req, receive.OpCheck, out)
+	return c.apply(host, req.DigestOnly(), receive.OpCheck, out)
 }
 
 func (c *Client) apply(host *config.Host, req deploy.Request, op string, out io.Writer) (deploy.Result, error) {
@@ -182,6 +185,7 @@ func (c *Client) call(host *config.Host, env receive.Envelope) (*receive.Respons
 		return nil, "", fmt.Errorf("host %q: %w", host.Name, err)
 	}
 	cmd := exec.Command(program, args...)
+	cmd.Env = subenv.SSH()
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout, stderr capture
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -230,7 +234,7 @@ func sshArgs(h *config.Host) ([]string, error) {
 	if command == "" {
 		command = config.DefaultHostRemoteCommand
 	}
-	return append(args, "--", h.Address, command+" receive"), nil
+	return append(args, "--", h.Address, command), nil
 }
 
 // sshOptionValue quotes v for use in an ssh -o option, which is parsed like a
@@ -270,9 +274,9 @@ func unreachable(host *config.Host, runErr error, stderr string) error {
 		if command == "" {
 			command = config.DefaultHostRemoteCommand
 		}
-		msg = fmt.Sprintf("host %q (%s): %q was not found on the host; install gibcert there or set remote-command", host.Name, host.Address, command)
+		msg = fmt.Sprintf("host %q (%s): %q was not found on the host; install gibcert-receive there or set remote-command", host.Name, host.Address, command)
 	case errors.As(runErr, &exit) && exit.ExitCode() != 255:
-		msg = fmt.Sprintf("host %q (%s): remote command exited %d without a receiver response; the gibcert there may be too old to support \"receive\"", host.Name, host.Address, exit.ExitCode())
+		msg = fmt.Sprintf("host %q (%s): remote command exited %d without a receiver response; verify gibcert-receive is installed and matches this version", host.Name, host.Address, exit.ExitCode())
 	case runErr != nil && !errors.As(runErr, &exit):
 		msg = fmt.Sprintf("host %q (%s): run ssh: %v", host.Name, host.Address, runErr)
 	}

@@ -59,9 +59,9 @@ func (s *Store) ListECHNames() ([]string, error) {
 func (s *Store) DeleteECH(name string) error {
 	err := os.RemoveAll(s.ECHDir(name))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		err = nil
 	}
-	return err
+	return errors.Join(err, s.DeleteECHDeployState(name))
 }
 
 // ECHKeyRecord tracks one ECH keypair stored under ech/<name>/keys/.

@@ -34,12 +34,12 @@ import (
 )
 
 // TestReceiveHelper is not a test: the fake ssh re-executes the test binary to
-// act as "gibcert receive" on the "remote" host.
+// act as "gibcert-receive" on the "remote" host.
 func TestReceiveHelper(t *testing.T) {
 	if os.Getenv("GIBCERT_TEST_RECEIVE_HELPER") != "1" {
 		t.Skip("helper process")
 	}
-	os.Exit(receive.Serve(os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(receive.Serve(os.Stdin, os.Stdout, os.Stderr, receive.Policy{}))
 }
 
 // fakeSSH writes an ssh stand-in that records its arguments and then behaves
@@ -53,20 +53,19 @@ func fakeSSH(t *testing.T, body string) (program, argsFile string) {
 	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIBCERT_TEST_RECEIVE_HELPER", "1")
 	return program, argsFile
 }
 
 func receiverSSH(t *testing.T) (string, string) {
 	t.Helper()
-	return fakeSSH(t, `exec "`+os.Args[0]+`" -test.run=TestReceiveHelper`)
+	return fakeSSH(t, `GIBCERT_TEST_RECEIVE_HELPER=1 exec "`+os.Args[0]+`" -test.run=TestReceiveHelper`)
 }
 
 func testHost() *config.Host {
 	return &config.Host{
 		Name: "web1", Address: "web1.example.net", User: "gibdeploy", Port: 2222,
 		IdentityFile: "/etc/gibcert/id", KnownHosts: "/etc/gibcert/known hosts",
-		Timeout: 20 * time.Second, RemoteCommand: "/usr/local/bin/gibcert",
+		Timeout: 20 * time.Second, RemoteCommand: "/usr/local/bin/gibcert-receive",
 	}
 }
 
@@ -96,7 +95,7 @@ func TestSSHArgsAreStrictAndUnattended(t *testing.T) {
 	}
 	// The address must come after "--" so a host name can never be an option.
 	tail := args[len(args)-3:]
-	if !slices.Equal(tail, []string{"--", "web1.example.net", "/usr/local/bin/gibcert receive"}) {
+	if !slices.Equal(tail, []string{"--", "web1.example.net", "/usr/local/bin/gibcert-receive"}) {
 		t.Errorf("tail = %q", tail)
 	}
 	for i, a := range args {
@@ -155,7 +154,7 @@ func TestApplyInstallsOnTheRemoteSide(t *testing.T) {
 	if !strings.Contains(out.String(), "web1: warning: ") || strings.Contains(hooks.String(), "warning") {
 		t.Fatalf("warnings not forwarded to out with host prefix: hooks %q, out %q", hooks.String(), out.String())
 	}
-	if args, _ := os.ReadFile(argsFile); !strings.Contains(string(args), "/usr/local/bin/gibcert receive") {
+	if args, _ := os.ReadFile(argsFile); !strings.Contains(string(args), "/usr/local/bin/gibcert-receive") {
 		t.Fatalf("ssh args = %q", args)
 	}
 
@@ -232,8 +231,8 @@ func TestApplyExplainsUnreachableHosts(t *testing.T) {
 		want   string
 	}{
 		"ssh failure": {"echo 'Permission denied (publickey).' >&2; exit 255", "Permission denied (publickey)"},
-		"no gibcert":  {"echo 'sh: gibcert: not found' >&2; exit 127", "was not found on the host"},
-		"old gibcert": {"echo 'unknown command receive' >&2; exit 2", "too old"},
+		"no receiver": {"echo 'sh: gibcert-receive: not found' >&2; exit 127", "was not found on the host"},
+		"bad exit":    {"echo 'unexpected output' >&2; exit 2", "without a receiver response"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ssh, _ := fakeSSH(t, tc.script)
@@ -258,5 +257,39 @@ func TestMissingSSHClient(t *testing.T) {
 	_, err := (&Client{}).Hello(testHost())
 	if err == nil || !strings.Contains(err.Error(), "OpenSSH client") {
 		t.Fatalf("err = %v, want missing ssh client explanation", err)
+	}
+}
+
+func TestCheckSendsDigestsWithoutRawKeyMaterialAndScrubsSSHEnv(t *testing.T) {
+	dir := t.TempDir()
+	stdinCopy := filepath.Join(dir, "stdin.json")
+	envLog := filepath.Join(dir, "env.log")
+	ssh, _ := fakeSSH(t,
+		`printf '%s|%s' "$CREDENTIALS_DIRECTORY" "$GIBCERT_TEST_SECRET_LEAK" > "`+envLog+`"`+"\n"+
+			`tee "`+stdinCopy+`" | GIBCERT_TEST_RECEIVE_HELPER=1 exec "`+os.Args[0]+`" -test.run=TestReceiveHelper`)
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/gibcert.service")
+	t.Setenv("GIBCERT_TEST_SECRET_LEAK", "top-secret")
+
+	req := testRequest(t.TempDir())
+	req.Files[1].Data = []byte("SUPER-SECRET-PRIVATE-KEY-MATERIAL")
+	res, err := (&Client{SSH: ssh}).Check(testHost(), req, nil)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if strings.Join(res.Changed, ",") != "fullchain,key" {
+		t.Fatalf("Check changed = %v, want fullchain,key", res.Changed)
+	}
+	sent, err := os.ReadFile(stdinCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sent, []byte("SUPER-SECRET-PRIVATE-KEY-MATERIAL")) || strings.Contains(string(sent), `"data"`) {
+		t.Fatalf("OpCheck transmitted raw file data over SSH: %s", sent)
+	}
+	if !strings.Contains(string(sent), `"sha256"`) {
+		t.Fatalf("OpCheck missing sha256 digests: %s", sent)
+	}
+	if got, _ := os.ReadFile(envLog); string(got) != "|" {
+		t.Fatalf("ssh inherited scrubbed env vars: %q", got)
 	}
 }

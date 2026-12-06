@@ -8,6 +8,7 @@ _gibcert() {
     _arguments \
         '(-c --config)'{-c,--config}'[path to config file]:config file:_files' \
         '--state-dir[path to state directory]:state dir:_files -/' \
+        '--deploy-state-dir[path to deploy tracking state directory]:deploy state dir:_files -/' \
         '--log-format[log format]:format:(text json)' \
         '--syslog[also send logs to syslog]' \
         '1: :_gibcert_commands' \
@@ -16,18 +17,24 @@ _gibcert() {
     case $state in
     args)
         case $words[1] in
+        plan)
+            _arguments '--no-deploy[omit deploy and hook actions]'
+            ;;
         issue)
             _arguments \
                 '--new-key[force certificate key rotation]' \
                 '1: :_gibcert_certs'
             ;;
         apply)
-            _arguments '--yes[approve externally visible actions]'
+            _arguments \
+                '--yes[approve externally visible actions]' \
+                '--no-deploy[reconcile canonical state without deploying or reloading]'
             ;;
 		renew)
 			_arguments \
 				'--max-jitter[sleep up to duration before each renewal]:duration' \
 				'--no-jitter[disable renewal jitter]' \
+				'--no-deploy[renew canonical state without deploying or reloading]' \
 				'--verbose[print renewal and deployment activity]'
 			;;
 		account)
@@ -52,7 +59,10 @@ _gibcert() {
 			;;
 		deploy)
 			_arguments \
+				'--all[deploy all configured certificates and ECH blocks]' \
 				'--host[only deploy to this host]:host:_gibcert_hosts' \
+				'--recheck[with --all, contact every remote host even when records are current]' \
+				'--verbose[print up-to-date targets and reload commands]' \
 				'1: :_gibcert_certs'
 			;;
 		host)
@@ -154,6 +164,7 @@ _gibcert() {
                 reconcile)
                     _arguments \
                         '--all[reconcile every configured ech block]' \
+                        '--no-deploy[stage keys and reconcile DNS without deploying or reloading]' \
                         '*: :_gibcert_echs'
                     ;;
                 rotate)
@@ -164,7 +175,10 @@ _gibcert() {
                     ;;
                 deploy)
                     _arguments \
+                        '--all[deploy all configured ech blocks]' \
                         '--host[only deploy to this host]:host:_gibcert_hosts' \
+                        '--recheck[with --all, contact every remote host even when records are current]' \
+                        '--verbose[print up-to-date targets and reload commands]' \
                         '1: :_gibcert_echs'
                     ;;
                 export)

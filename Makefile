@@ -2,6 +2,8 @@
 
 APP := gibcert
 CMD := ./cmd/$(APP)
+RECEIVE_APP := gibcert-receive
+RECEIVE_CMD := ./cmd/$(RECEIVE_APP)
 PREFIX ?= /usr/local
 DESTDIR ?=
 BASH_COMPLETION_DIR ?= $(PREFIX)/share/bash-completion/completions
@@ -45,11 +47,11 @@ SITE_ADDR ?= 127.0.0.1:8080
 help:
 	@printf '%s\n' \
 		'Targets:' \
-		'  make build          Build ./gibcert' \
+		'  make build          Build ./gibcert and ./gibcert-receive' \
 		'  make version        Print CLI version metadata' \
 		'  make run            Run the CLI (override ARGS=...)' \
-		'  make install        Install binary, shell completions, and manpages' \
-		'  make uninstall      Remove installed binary, shell completions, and manpages' \
+		'  make install        Install binaries, shell completions, and manpages' \
+		'  make uninstall      Remove installed binaries, shell completions, and manpages' \
 		'  make completions    Regenerate contrib/completions/ from the binary' \
 		'  make test           Run unit tests' \
 		'  make test-race      Run tests with the race detector' \
@@ -76,9 +78,11 @@ all: lint test build
 
 build:
 	$(GO) build $(GOFLAGS) $(BUILD_FLAGS) -o $(APP) $(CMD)
+	$(GO) build $(GOFLAGS) $(BUILD_FLAGS) -o $(RECEIVE_APP) $(RECEIVE_CMD)
 
 version: build
 	./$(APP) version
+	./$(RECEIVE_APP) --version
 
 run:
 	$(GO) run $(GOFLAGS) $(CMD) $(ARGS)
@@ -86,6 +90,7 @@ run:
 install: build completions
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 0755 $(APP) $(DESTDIR)$(PREFIX)/bin/$(APP)
+	install -m 0755 $(RECEIVE_APP) $(DESTDIR)$(PREFIX)/bin/$(RECEIVE_APP)
 	install -d $(DESTDIR)$(BASH_COMPLETION_DIR)
 	install -m 0644 contrib/completions/$(APP).bash $(DESTDIR)$(BASH_COMPLETION_DIR)/$(APP)
 	install -d $(DESTDIR)$(ZSH_COMPLETION_DIR)
@@ -94,14 +99,17 @@ install: build completions
 	install -m 0644 contrib/completions/$(APP).fish $(DESTDIR)$(FISH_COMPLETION_DIR)/$(APP).fish
 	install -d $(DESTDIR)$(MAN1_DIR) $(DESTDIR)$(MAN5_DIR)
 	install -m 0644 docs/man/$(APP).1 $(DESTDIR)$(MAN1_DIR)/$(APP).1
+	install -m 0644 docs/man/$(RECEIVE_APP).1 $(DESTDIR)$(MAN1_DIR)/$(RECEIVE_APP).1
 	install -m 0644 docs/man/$(APP).scfg.5 $(DESTDIR)$(MAN5_DIR)/$(APP).scfg.5
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(APP)
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(RECEIVE_APP)
 	rm -f $(DESTDIR)$(BASH_COMPLETION_DIR)/$(APP)
 	rm -f $(DESTDIR)$(ZSH_COMPLETION_DIR)/_$(APP)
 	rm -f $(DESTDIR)$(FISH_COMPLETION_DIR)/$(APP).fish
 	rm -f $(DESTDIR)$(MAN1_DIR)/$(APP).1
+	rm -f $(DESTDIR)$(MAN1_DIR)/$(RECEIVE_APP).1
 	rm -f $(DESTDIR)$(MAN5_DIR)/$(APP).scfg.5
 
 completions: build
@@ -191,7 +199,7 @@ release:
 	$(GORELEASER) release --clean
 
 clean:
-	rm -rf $(APP) dist build coverage.out
+	rm -rf $(APP) $(RECEIVE_APP) dist build coverage.out
 
 check: all
 

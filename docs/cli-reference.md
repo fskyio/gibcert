@@ -3,7 +3,7 @@
 ## Synopsis
 
 ```text
-gibcert [--config PATH] [--state-dir PATH] [--log-format FORMAT] [--syslog] <command> [args]
+gibcert [--config PATH] [--state-dir PATH] [--deploy-state-dir PATH] [--log-format FORMAT] [--syslog] <command> [args]
 ```
 
 Global flags must appear before the command name.
@@ -14,6 +14,7 @@ Global flags must appear before the command name.
 | --- | --- |
 | `--config PATH`, `-c PATH` | Path to the config file. Defaults to the platform config path. |
 | `--state-dir PATH` | Path to the state directory. Defaults to the platform state path. |
+| `--deploy-state-dir PATH` | Path to the deploy tracking state directory and deploy lock. Defaults to `<state-dir>/deploys`. Can also be set via `GIBCERT_DEPLOY_STATE_DIR`. |
 | `--log-format FORMAT` | Log format. Supported values are `text` and `json`. Default is `text`. |
 | `--syslog` | Also send logs to syslog. |
 
@@ -29,36 +30,41 @@ Print build version information.
 
 ### `gibcert check`
 
-Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, and standalone listen address syntax. Non-fatal warnings are logged when an `ech` block's `public-name` is not covered by any configured certificate.
+Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, standalone listen address syntax, and Tor v3 `.onion` key-to-address verification (when `onion` is configured). Non-fatal warnings are logged when an `ech` block's `public-name` is not covered by any configured certificate, and for RFC 9799 section 8.9 `.onion` privacy and Certificate Transparency advisories (missing `proxy`, mixed `.onion`/clearnet SANs, email contact, or shared ACME accounts across distinct `.onion` services).
 
 Success output includes the number of configured accounts, providers, certificates, and (when configured) ECH blocks.
 
-### `gibcert plan`
+### `gibcert plan [--no-deploy]`
 
 Show what `apply` would change. The plan can include:
 
 - ACME account registration or update.
 - Local CA creation or renewal.
 - Certificate issuance, renewal, signing, or resigning.
-- Deploy file creation, update, mode change, owner change, or group change (for both certificates and ECH blocks).
-- Deploy hooks that would run.
+- Deploy file creation, update, mode change, owner change, or group change (for both certificates and ECH blocks), unless `--no-deploy` is set.
+- Deploy hooks that would run, unless `--no-deploy` is set.
 - TLSA record reconciliation when published owners differ from the configured `tlsa` names and ports, no records were published yet, or no published record covers the stored key.
 - ECH key bootstrap, rotation, staged rollout resumption, retiring-key purge, and `HTTPS`/`SVCB` DNS updates.
 - Orphan certificate or ECH state that exists locally but is no longer configured.
 
+| Flag | Description |
+| --- | --- |
+| `--no-deploy` | Omit deploy and hook actions (matching `apply --no-deploy`). |
+
 `plan` works offline and does not connect to remote hosts. Remote targets are planned from gibcert's deploy records: nothing is shown for a host that holds the current material, `deploy CERT/TARGET@HOST: retry (... last attempt failed: ERROR)` for a target whose last attempt failed, `update (KIND update, ...)` plus hook lines when content is owed, and `update (KIND chmod MODE / chown USER / chgrp GROUP)` without hook lines for attribute-only changes. Files changed on a remote host outside gibcert are not detected; use `gibcert deploy` (or `gibcert ech deploy`) to repair them.
 
-### `gibcert apply [--yes]`
+### `gibcert apply [--yes] [--no-deploy]`
 
 Reconcile local state and deployed files with the config.
 
-`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, TLSA, or ECH DNS actions are required, issues or renews due certificates, reconciles TLSA records (see `renew`), deploys all configured certificate material, and then reconciles configured `ech` blocks (deploying ECH material and reloading services before publishing ECH DNS records).
+`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, TLSA, or ECH DNS actions are required, issues or renews due certificates, reconciles TLSA records (see `renew`), deploys all configured certificate material (unless `--no-deploy` is set), and then reconciles configured `ech` blocks (deploying ECH material and reloading services before publishing ECH DNS records).
 
 When a plan is nonempty, `apply` still reconciles every configured certificate; a failed renewal does not prevent unrelated certificates from being processed. It reports deploy targets only when their file content changed; unchanged targets are not listed. A failed deploy of a required certificate skips its dependents. `apply` applies remote mode, owner, and group changes and contacts a remote host only when its deploy records show something owed (see `renew`).
 
 | Flag | Description |
 | --- | --- |
 | `--yes` | Approve externally visible actions non-interactively. Required when confirmation is needed and stdin is not a TTY. |
+| `--no-deploy` | Reconcile canonical state, TLSA, and eligible ECH DNS without writing deploy targets, contacting remote hosts, or running reload hooks. Staged ECH DNS publication is held back until deploy state records that all deploy targets hold the staged key. |
 
 ### `gibcert issue [--new-key] <certificate>`
 
@@ -70,13 +76,13 @@ For ACME certificates, this creates an ACME order and completes the configured c
 | --- | --- |
 | `--new-key` | Force certificate key rotation even if the certificate has `key.reuse`. |
 
-### `gibcert renew [--max-jitter DURATION] [--no-jitter] [--verbose]`
+### `gibcert renew [--max-jitter DURATION] [--no-jitter] [--no-deploy] [--verbose]`
 
 Renew due certificates and reconcile all configured deploy targets.
 
 A certificate is due when it is missing, unreadable, expired, inside its renewal window, has different configured names, or has a known issuer identity no longer accepted by the configuration. A configured local CA that is not ready also makes it due. `plan`, `apply`, `renew`, `list`, and `show` share this decision. Names are compared as sets with those recorded as requested for the stored leaf, ignoring order, DNS case, and equivalent IP spellings but treating wildcards exactly; the leaf must list every configured name, and extra SANs added by the CA are ignored. Without a matching issuance record, the actual SAN set must equal the configured names. Issuer comparison includes account, CA, issuer type, and ACME directory; a still-configured failover issuer is accepted. Imported certificates and incomplete legacy metadata do not establish issuer ownership. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days.
 
-Deployment reconciliation also runs for otherwise-current certificates: missing or drifted files and pending per-target success hooks are retried from valid canonical material without reissuance or ACME jitter. The existing metadata, mode, and ownership rules apply. Content changes trigger the usual coalesced reloads; an unchanged target does not reload.
+Deployment reconciliation also runs for otherwise-current certificates (unless `--no-deploy` is set): missing or drifted files and pending per-target success hooks are retried from valid canonical material without reissuance or ACME jitter. The existing metadata, mode, and ownership rules apply. Content changes trigger the usual coalesced reloads; an unchanged target does not reload.
 
 TLSA reconciliation likewise runs for otherwise-current certificates with a `tlsa` block when the published owners differ from the configured `names` and ports, when no records were published yet, or when no published record covers the stored key (`stored key TLSA not published`). Records are republished from canonical material and records under owners that are no longer configured are removed; key rotation still waits for renewal. A failed reconciliation is reported (exit status `1`), but the stored material is still deployed unless TLSA records were published and none covers the stored key; then the deploy is held back until TLSA publication succeeds.
 
@@ -90,6 +96,7 @@ Configured `ech` blocks are also reconciled after certificates (without ACME jit
 | --- | --- |
 | `--max-jitter DURATION` | Sleep up to this duration before each ACME renewal. Default is `5m`. |
 | `--no-jitter` | Disable renewal jitter. |
+| `--no-deploy` | Renew canonical state without deploying or reloading; pair with `gibcert deploy --all` and `--deploy-state-dir` for privilege-separated setups. |
 | `--verbose` | Print certificate validity, renewal, and deployment activity. |
 
 ### `gibcert account rotate-key <account>`
@@ -116,7 +123,7 @@ List built-in and configured CA profiles. Local CAs also show readiness and expi
 
 ### `gibcert ca show <ca>`
 
-Show one CA profile. For local CAs, this includes the common name, validity period, status, and canonical CA paths. For ACME CAs, gibcert fetches the directory and prints its advertised metadata: terms of service, website, ARI renewal-info endpoint, whether external account binding (EAB) is required, and any CAA identities the CA recognises.
+Show one CA profile. For local CAs, this includes the common name, validity period, status, and canonical CA paths. For ACME CAs, gibcert shows any configured `proxy` (with credentials redacted) and fetches the directory to print its advertised metadata: terms of service, website, ARI renewal-info endpoint, whether external account binding (EAB) or in-band `onionCAA` is required, and any CAA identities the CA recognises.
 
 ### `gibcert ca export [--der] <ca>`
 
@@ -162,13 +169,16 @@ List configured `ech` blocks (and any orphaned stored ECH directories) with `pub
 
 Show one `ech` block's configuration, active/staged/retiring/standby key metadata, active base64 `ECHConfigList`, canonical state paths, DNS target publication state, per-target/per-file deploy status, and reload commands.
 
-### `gibcert ech reconcile (--all | <name>...)`
+### `gibcert ech reconcile [--no-deploy] (--all | <name>...)`
 
 Reconcile key rotation, retiring-key purge, local/remote deployment, and DNS `HTTPS`/`SVCB` publication for the named `ech` blocks, or with `--all` for every configured `ech` block. Follows deploy-before-DNS ordering: any deploy or reload failure while a staged key is pending holds back DNS publication.
+
+With `--no-deploy`, deployment and reload hooks are skipped. When deploy targets are configured, a staged key's DNS publication is held back until deploy state records that all deploy targets hold the staged material (run `gibcert deploy --all` or `gibcert ech deploy --all`, then run `ech reconcile --no-deploy` again to publish DNS and promote the key).
 
 | Flag | Description |
 | --- | --- |
 | `--all` | Reconcile every configured `ech` block. Cannot be combined with names. |
+| `--no-deploy` | Stage keys and reconcile DNS without deploying or reloading. |
 
 ### `gibcert ech rotate [--force] [--purge-retiring] <name>`
 
@@ -179,13 +189,18 @@ Immediately generate and roll out a fresh ECH keypair for `<name>`, deploying to
 | `--force` | Discard an already-pending staged rollout and generate a fresh key. Without `--force`, `rotate` refuses to interrupt an incomplete staged rollout. |
 | `--purge-retiring` | Emergency compromise response: immediately drop the old active and retiring keys from deployed files (writing a fresh unpublished standby key into `previous` if configured) and delete their private keys from canonical state without waiting for `rotate.grace-period`. |
 
-### `gibcert ech deploy [--host NAME] <name>`
+### `gibcert ech deploy [--all] [--host NAME] [--recheck] [--verbose] [<name>]`
 
-Deploy stored canonical ECH material for `<name>` to its configured deploy targets, contacting every selected remote host regardless of deploy records so drifted remote files are repaired.
+Deploy stored canonical ECH material for `<name>`, or with `--all` for every configured `ech` block with deploy targets. Writes only to `--deploy-state-dir` (never to `--state-dir`).
+
+Deploying a single named block contacts every selected remote host regardless of deploy records so drifted remote files are repaired. With `--all`, up-to-date remote hosts are skipped unless `--recheck` is given, and coalesced `reload` commands run once at the end (unless `--host` is set).
 
 | Flag | Description |
 | --- | --- |
+| `--all` | Deploy all configured `ech` blocks. Cannot be combined with `<name>`. |
 | `--host NAME` | Restrict deployment to targets installed on `NAME`. |
+| `--recheck` | With `--all`, contact every selected remote host even when deploy records are current. |
+| `--verbose` | Print up-to-date targets and reload commands. |
 
 ### `gibcert ech export [--format b64|pem|raw|rdata] <name>`
 
@@ -195,31 +210,35 @@ Write the active (or staged) `ECHConfigList` for `<name>` to stdout.
 | --- | --- |
 | `--format FORMAT` | Output format: `b64` (default, base64 with trailing newline), `pem` (`ECHCONFIG` PEM), `raw` (binary `ECHConfigList`), or `rdata` (`ech=<base64>` for DNS zonefiles and DNSControl). |
 
-### `gibcert deploy [--host NAME] <certificate>`
+### `gibcert deploy [--all] [--host NAME] [--recheck] [--verbose] [<certificate>]`
 
-Deploy stored canonical certificate material for one configured certificate to its configured deploy targets, local and remote.
+Deploy stored canonical material to configured local and remote targets without issuing or renewing anything. Writes only to `--deploy-state-dir` (and takes its deploy lock there), so it works with read-only access to `--state-dir`.
 
-`--host NAME` restricts the deploy to targets installed on that host; local targets and targets of other hosts are skipped. It is an error (status `1`) when the host is unknown or no target of the certificate installs on it.
+- With `<certificate>`, deploys that single certificate and always contacts every selected remote host regardless of deploy records, repairing remote drift.
+- With `--all`, deploys every configured certificate (in dependency order, skipping certs whose stored key lacks a required TLSA record) and every configured `ech` block, skips up-to-date remote hosts unless `--recheck` is set, and flushes coalesced `reload` commands once at the end (unless `--host` is set).
+
+| Flag | Description |
+| --- | --- |
+| `--all` | Deploy all configured certificates and ECH blocks. Cannot be combined with `<certificate>`. |
+| `--host NAME` | Restrict deployment to targets installed on `NAME`. Local targets and other hosts are skipped. |
+| `--recheck` | With `--all`, contact every selected remote host even when deploy records are current. |
+| `--verbose` | Print up-to-date targets and reload commands. |
 
 Remote results are printed as `target@host`, for example `  nginx@web1: updated [fullchain key]` or `  nginx@web1: up to date`. Each remote host is independent: a failure on one host does not stop the others, and all failures are reported at the end with a non-zero exit status. Results of the hosts and targets that succeeded are still reported.
-
-This command does not issue or renew the certificate. It always contacts every selected remote host, regardless of deploy records, so it repairs files changed on the host.
 
 ### `gibcert host test [NAME...]`
 
 Check remote deploy hosts. With no names, every configured `host` block is tested; an unknown name is a usage error (status `2`).
 
-For each host, gibcert connects over SSH and prints one line with the result and, on success, the login user, address, remote gibcert version, and uid. It then does a dry-run installation of every certificate and ECH deploy target that installs on that host, using the stored material. The dry run creates no directories, writes no material, and runs no hooks: it reads the existing destination files and probes permissions by creating and removing an empty `.gibcert-probe-*` file with the target owner, group, and mode in the destination directory or its nearest existing parent. The stored material, including the private key, is still sent to the host over SSH for the comparison. A certificate that has not been issued yet (or an ECH block without stored keys) is tested with placeholder material, which checks permissions only.
+For each host, gibcert connects over SSH to `gibcert-receive` and prints one line with the result and, on success, the login user, address, remote `gibcert-receive` version, and uid. It then does a dry-run installation of every certificate and ECH deploy target that installs on that host, sending only SHA-256 digests (never raw private key material). The dry run enforces the receiver's local policy flags (`--allow-dir`, `--no-hooks`, `--allow-hook`), creates no directories, writes no material, and runs no hooks: it reads existing destination files and probes permissions by creating and removing an empty `.gibcert-probe-*` file with the target owner, group, and mode in the destination directory or its nearest existing parent. A certificate that has not been issued yet (or an ECH block without stored keys) is tested with placeholder digests, which checks policy and permissions only.
 
 Each target is reported as `CERT/TARGET: ok` (or `ech/NAME/TARGET: ok`) or `FAIL` with the reason. For permission failures gibcert also prints an example setup for an unprivileged deploy user and a pointer to [Remote deploy](remote-deploy.md).
 
 The command never installs files and never runs hooks. Exit status is `0` only if every host and target is ok, otherwise `1`.
 
-### `gibcert receive`
+### `gibcert-receive` (separate binary)
 
-Internal. Runs the receiving side of remote deployment on the remote host and is started by `gibcert deploy`, `apply`, and `renew` over SSH. It is not listed in help output and is not meant to be run by hand.
-
-It takes no arguments or flags and reads no configuration. It reads one JSON request on standard input, installs the files, and writes one JSON response on standard output. See [Remote deploy](remote-deploy.md#gibcert-receive-internal).
+Remote target hosts run the standalone `gibcert-receive` binary over SSH rather than a subcommand of `gibcert`. See [Remote deploy](remote-deploy.md#gibcert-receive) and `gibcert-receive(1)`.
 
 ### `gibcert revoke [--reason REASON] [--reissue] [--yes] <certificate>`
 
@@ -330,7 +349,7 @@ Deploy statuses are:
 
 ### `gibcert show <certificate>`
 
-Show one configured certificate, its issuer/account context, local status, renewal timing, stored metadata, canonical state paths, TLSA state, and deploy targets with per-file status.
+Show one configured certificate, its issuer/account context (including any redacted `proxy` URL), Tor `.onion` key/CAA configuration (when set), local status, renewal timing, stored metadata, canonical state paths, TLSA state, and deploy targets with per-file status.
 
 ### `gibcert import acme.sh [--dry-run] [--only NAME]... [--name NAME] [--force] <path>`
 

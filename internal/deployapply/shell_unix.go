@@ -13,19 +13,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !(aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris)
+//go:build !windows && !plan9
 
-package deploy
+package deployapply
 
-import "os"
+import "os/exec"
 
-func openDestination(dst string) (*os.File, error) {
-	return os.Open(dst)
-}
-
-// InheritTrusted reports whether a private key deployed to dst may inherit
-// the attributes of existing. File ownership is not tracked here, so it
-// always may.
-func InheritTrusted(_ string, _ os.FileInfo) (bool, error) {
-	return true, nil
+func shellCommand(command string) *exec.Cmd {
+	return exec.Command("sh", "-c", command)
 }

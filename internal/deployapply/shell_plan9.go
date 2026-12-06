@@ -15,7 +15,7 @@
 
 //go:build plan9
 
-package deploy
+package deployapply
 
 import "os/exec"
 

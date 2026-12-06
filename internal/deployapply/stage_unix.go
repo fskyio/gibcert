@@ -15,7 +15,7 @@
 
 //go:build aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris
 
-package deploy
+package deployapply
 
 import (
 	"os"

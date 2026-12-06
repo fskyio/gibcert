@@ -2,8 +2,13 @@
 #
 # A `host` block describes a remote machine. A `deploy` block that lists
 # `host` names installs on those machines instead of the local one, by running
-# `gibcert receive` there over ssh. Host key checking is strict and never
+# `gibcert-receive` there over ssh. Host key checking is strict and never
 # prompts: add each host to the known-hosts file first.
+#
+# Restrict the deploy key in the remote user's authorized_keys with receiver
+# policy flags, for example:
+#
+#   restrict,command="/usr/local/bin/gibcert-receive --allow-dir /etc/nginx/tls --allow-dir /etc/prosody/certs/gibcert --allow-hook 'sudo -n systemctl reload nginx' --allow-hook 'sudo -n systemctl reload prosody'" ssh-ed25519 AAAA... gibcert-deploy
 #
 # Run `gibcert host test` after editing to check connectivity and permissions.
 # See docs/remote-deploy.md.
@@ -33,7 +38,7 @@ host web1 {
 	identity-file /etc/gibcert/deploy_ed25519
 	known-hosts /etc/gibcert/known_hosts
 	timeout 30s
-	remote-command /usr/local/bin/gibcert
+	remote-command /usr/local/bin/gibcert-receive
 }
 
 host web2 {

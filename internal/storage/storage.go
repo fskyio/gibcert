@@ -28,23 +28,34 @@ import (
 )
 
 type Store struct {
-	Root string
+	Root       string
+	DeployRoot string
 }
 
 func New(root string) *Store {
 	return &Store{Root: root}
 }
 
+// NewWithDeployState constructs a Store whose deploy tracking state and deploy
+// lock live under deployRoot instead of <root>/deploys. An empty deployRoot
+// uses the default <root>/deploys location.
+func NewWithDeployState(root, deployRoot string) *Store {
+	return &Store{Root: root, DeployRoot: deployRoot}
+}
+
 func (s *Store) Init() error {
-	for _, d := range []string{
-		s.Root,
-		filepath.Join(s.Root, "accounts"),
-		filepath.Join(s.Root, "cas"),
-		filepath.Join(s.Root, "certs"),
-		filepath.Join(s.Root, "ech"),
+	for _, d := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{s.Root, 0o755},
+		{filepath.Join(s.Root, "accounts"), 0o700},
+		{filepath.Join(s.Root, "cas"), 0o700},
+		{filepath.Join(s.Root, "certs"), 0o755},
+		{filepath.Join(s.Root, "ech"), 0o755},
 	} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", d, err)
+		if err := os.MkdirAll(d.path, d.mode); err != nil {
+			return fmt.Errorf("create %s: %w", d.path, err)
 		}
 	}
 	return nil
@@ -293,9 +304,9 @@ func (s *Store) listDirs(sub string) ([]string, error) {
 func (s *Store) DeleteCert(name string) error {
 	err := os.RemoveAll(s.CertDir(name))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		err = nil
 	}
-	return err
+	return errors.Join(err, s.DeleteCertDeployState(name))
 }
 
 // DeleteAccount removes the local state of an ACME account, including its key.

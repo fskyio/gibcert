@@ -37,9 +37,9 @@ import (
 
 const echUsage = `usage: gibcert ech list
        gibcert ech show <name>
-       gibcert ech reconcile (--all | <name>...)
+       gibcert ech reconcile [--no-deploy] (--all | <name>...)
        gibcert ech rotate [--force] [--purge-retiring] <name>
-       gibcert ech deploy [--host NAME] <name>
+       gibcert ech deploy [--all] [--host NAME] [--recheck] [--verbose] [<name>]
        gibcert ech export [--format b64|pem|raw|rdata] <name>`
 
 func cmdECH(p *paths.Paths, args []string) int {
@@ -95,7 +95,7 @@ func cmdECHList(p *paths.Paths, args []string) int {
 		return 2
 	}
 	cfg, cfgErr := loadCfg(p)
-	store := storage.New(p.State)
+	store := newStore(p)
 	if cfgErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: config unavailable (%v); showing storage-only view\n", cfgErr)
 	}
@@ -152,7 +152,7 @@ func cmdECHShow(p *paths.Paths, args []string) int {
 		logError(err)
 		return 2
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	cfg, err := loadCfg(p)
 	if err != nil {
 		return cmdECHShowOrphaned(store, args[0])
@@ -310,10 +310,15 @@ func cmdECHShowOrphaned(store *storage.Store, name string) int {
 func cmdECHReconcile(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("ech reconcile", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert ech reconcile (--all | <name>...)") }
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert ech reconcile [--no-deploy] (--all | <name>...)") }
 	all := false
+	noDeploy := false
 	fs.BoolVar(&all, "all", false, "reconcile every configured ech block")
+	fs.BoolVar(&noDeploy, "no-deploy", false, "stage keys and reconcile DNS without deploying or reloading")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	names := fs.Args()
@@ -341,7 +346,7 @@ func cmdECHReconcile(p *paths.Paths, args []string) int {
 		fmt.Println("no ech blocks configured")
 		return 0
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -352,15 +357,28 @@ func cmdECHReconcile(p *paths.Paths, args []string) int {
 		return 1
 	}
 	defer lk.Release()
+	if !noDeploy {
+		if err := store.InitDeployState(); err != nil {
+			logError(err)
+			return 1
+		}
+		dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		defer dlk.Release()
+	}
 
 	reloads := newReloadQueue()
 	var reconciled, failed int
 	for _, e := range echs {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		res, err := reconcileConfiguredECH(ctx, cfg, store, e, echReconcileCLIOpts{
-			out:     os.Stdout,
-			verbose: true,
-			reloads: reloads,
+			out:      os.Stdout,
+			verbose:  true,
+			noDeploy: noDeploy,
+			reloads:  reloads,
 		})
 		cancel()
 		if err != nil {
@@ -371,8 +389,10 @@ func cmdECHReconcile(p *paths.Paths, args []string) int {
 		printECHReconcileSummary(os.Stdout, e.Name, res, true)
 		reconciled++
 	}
-	if errs := reloads.flush(true); len(errs) > 0 {
-		failed += len(errs)
+	if !noDeploy {
+		if errs := reloads.flush(true); len(errs) > 0 {
+			failed += len(errs)
+		}
 	}
 	if all || len(echs) > 1 {
 		fmt.Printf("ech reconcile: %d reconciled, %d failed\n", reconciled, failed)
@@ -413,7 +433,7 @@ func cmdECHRotate(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -424,6 +444,16 @@ func cmdECHRotate(p *paths.Paths, args []string) int {
 		return 1
 	}
 	defer lk.Release()
+	if err := store.InitDeployState(); err != nil {
+		logError(err)
+		return 1
+	}
+	dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+	if err != nil {
+		logError(err)
+		return 1
+	}
+	defer dlk.Release()
 
 	if !force {
 		if meta, err := store.LoadECHMeta(e.Name); err == nil && meta.Staged != nil {
@@ -457,88 +487,164 @@ func cmdECHRotate(p *paths.Paths, args []string) int {
 func cmdECHDeploy(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("ech deploy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert ech deploy [--host NAME] <name>") }
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: gibcert ech deploy [--all] [--host NAME] [--recheck] [--verbose] [<name>]")
+	}
+	all := false
 	hostName := ""
+	recheck := false
+	verbose := false
+	fs.BoolVar(&all, "all", false, "deploy all configured ech blocks")
 	fs.StringVar(&hostName, "host", "", "only deploy to targets installed on this host")
+	fs.BoolVar(&recheck, "recheck", false, "with --all, contact every remote host even when records are current")
+	fs.BoolVar(&verbose, "verbose", false, "print up-to-date targets and reload commands")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() != 1 {
+	if all == (fs.NArg() > 0) || fs.NArg() > 1 {
 		fs.Usage()
 		return 2
 	}
-	name := fs.Arg(0)
-	if err := validateECHArg(name); err != nil {
-		logError(err)
-		return 2
+	if !all {
+		if err := validateECHArg(fs.Arg(0)); err != nil {
+			logError(err)
+			return 2
+		}
 	}
 	cfg, err := loadCfg(p)
 	if err != nil {
 		logError(err)
 		return 1
 	}
-	e, err := findECH(cfg, name)
-	if err != nil {
-		logError(err)
+	if hostName != "" && cfg.FindHost(hostName) == nil {
+		logError(fmt.Errorf("unknown host %q", hostName))
 		return 1
-	}
-	opts := append(deployOptions(cfg), deploy.RecheckRemote())
-	if hostName != "" {
-		if cfg.FindHost(hostName) == nil {
-			logError(fmt.Errorf("unknown host %q", hostName))
-			return 1
-		}
-		if !echInstallsOnHost(e, hostName) {
-			logError(fmt.Errorf("ech %q: no deploy target installs on host %q", e.Name, hostName))
-			return 1
-		}
-		opts = append(opts, deploy.OnlyHost(hostName))
 	}
 
-	store := storage.New(p.State)
-	if err := store.Init(); err != nil {
+	store := newStore(p)
+	if err := store.InitDeployState(); err != nil {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
 	if err != nil {
 		logError(err)
 		return 1
 	}
 	defer lk.Release()
 
-	meta, err := store.LoadECHMeta(e.Name)
-	if errors.Is(err, os.ErrNotExist) {
-		logError(fmt.Errorf("ech %q has no stored ECH keys (run `gibcert apply` or `gibcert ech reconcile %s` first)", e.Name, e.Name))
-		return 1
-	}
-	if err != nil {
-		logError(err)
-		return 1
-	}
-	mat, err := ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{})
-	if err != nil {
-		logError(fmt.Errorf("ech %q: %w", e.Name, err))
-		return 1
-	}
-
-	results, err := deploy.DeployECH(e, store, mat, os.Stdout, opts...)
-	printDeployResults(results, true)
-	if err != nil {
-		logError(withRemoteHint(err))
-		return 1
-	}
-	if hostName == "" && anyChanged(results) && len(e.Reloads) > 0 {
-		reloads := newReloadQueue()
-		reloads.addECH(e)
-		if errs := reloads.flush(true); len(errs) > 0 {
+	if !all {
+		e, err := findECH(cfg, fs.Arg(0))
+		if err != nil {
+			logError(err)
 			return 1
 		}
+		opts := append(deployOptions(cfg), deploy.RecheckRemote())
+		if hostName != "" {
+			if !echInstallsOnHost(e, hostName) {
+				logError(fmt.Errorf("ech %q: no deploy target installs on host %q", e.Name, hostName))
+				return 1
+			}
+			opts = append(opts, deploy.OnlyHost(hostName))
+		}
+		meta, err := store.LoadECHMeta(e.Name)
+		if errors.Is(err, os.ErrNotExist) {
+			logError(fmt.Errorf("ech %q has no stored ECH keys (run `gibcert apply` or `gibcert ech reconcile %s` first)", e.Name, e.Name))
+			return 1
+		}
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		mat, err := ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{})
+		if err != nil {
+			logError(fmt.Errorf("ech %q: %w", e.Name, err))
+			return 1
+		}
+		results, err := deploy.DeployECH(e, store, mat, os.Stdout, opts...)
+		printDeployResults(results, true)
+		if err != nil {
+			logError(withRemoteHint(err))
+			return 1
+		}
+		if hostName == "" && anyChanged(results) && len(e.Reloads) > 0 {
+			reloads := newReloadQueue()
+			reloads.addECH(e)
+			if errs := reloads.flush(true); len(errs) > 0 {
+				return 1
+			}
+		}
+		return 0
+	}
+
+	reloads := newReloadQueue()
+	matched, errs := deployAllECHs(cfg, store, hostName, recheck, verbose, reloads, os.Stdout)
+	if hostName != "" && matched == 0 {
+		logError(fmt.Errorf("no ech deploy target installs on host %q", hostName))
+		return 1
+	}
+	if hostName == "" {
+		errs = append(errs, reloads.flush(verbose)...)
+	}
+	if len(errs) > 0 {
+		return 1
 	}
 	return 0
+}
+
+func deployAllECHs(cfg *config.Config, store *storage.Store, hostName string, recheck, verbose bool, reloads *reloadQueue, out io.Writer) (int, []error) {
+	baseOpts := deployOptions(cfg)
+	if recheck {
+		baseOpts = append(baseOpts, deploy.RecheckRemote())
+	}
+	if hostName != "" {
+		baseOpts = append(baseOpts, deploy.OnlyHost(hostName))
+	}
+	var errs []error
+	matched := 0
+	for _, e := range cfg.ECHs {
+		if len(e.Deploys) == 0 {
+			continue
+		}
+		if hostName != "" && !echInstallsOnHost(e, hostName) {
+			continue
+		}
+		matched++
+		meta, err := store.LoadECHMeta(e.Name)
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("ech %q has no stored ECH keys (run `gibcert apply` or `gibcert ech reconcile %s` first)", e.Name, e.Name)
+			errs = append(errs, err)
+			logError(err)
+			continue
+		}
+		if err != nil {
+			err = fmt.Errorf("ech %s: %w", e.Name, err)
+			errs = append(errs, err)
+			logError(err)
+			continue
+		}
+		mat, err := ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{})
+		if err != nil {
+			err = fmt.Errorf("ech %s: %w", e.Name, err)
+			errs = append(errs, err)
+			logError(err)
+			continue
+		}
+		results, err := deploy.DeployECH(e, store, mat, out, baseOpts...)
+		printDeployResults(results, verbose)
+		if hostName == "" && anyChanged(results) && reloads != nil {
+			reloads.addECH(e)
+		}
+		if err != nil {
+			err = fmt.Errorf("ech %s: deploy: %w", e.Name, withRemoteHint(err))
+			errs = append(errs, err)
+			logError(err)
+		}
+	}
+	return matched, errs
 }
 
 func cmdECHExport(p *paths.Paths, args []string) int {
@@ -576,7 +682,7 @@ func cmdECHExport(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	kp, _, err := ech.LoadActiveKeyPair(store, e.Name)
 	if err != nil {
 		logError(err)
@@ -635,6 +741,7 @@ type echReconcileCLIOpts struct {
 	showUpToDate  bool
 	forceRotate   bool
 	purgeRetiring bool
+	noDeploy      bool
 	reloads       *reloadQueue
 }
 
@@ -651,9 +758,10 @@ func reconcileConfiguredECH(ctx context.Context, cfg *config.Config, store *stor
 		Out:           out,
 		ForceRotate:   opts.forceRotate,
 		PurgeRetiring: opts.purgeRetiring,
+		NoDeploy:      opts.noDeploy,
 		DeployOpts:    deployOptions(cfg),
 	}
-	if opts.reloads != nil && len(e.Reloads) > 0 {
+	if !opts.noDeploy && opts.reloads != nil && len(e.Reloads) > 0 {
 		ropts.AfterDeploy = func(_ context.Context, _ ech.ReconcileResult) error {
 			attemptedBeforeDNS = true
 			opts.reloads.addECH(e)
@@ -667,7 +775,7 @@ func reconcileConfiguredECH(ctx context.Context, cfg *config.Config, store *stor
 	if len(res.DeployResults) > 0 {
 		printDeployResults(res.DeployResults, opts.showUpToDate)
 	}
-	if res.DeployChanged && opts.reloads != nil && !attemptedBeforeDNS {
+	if !opts.noDeploy && res.DeployChanged && opts.reloads != nil && !attemptedBeforeDNS {
 		opts.reloads.addECH(e)
 	}
 	return res, err
@@ -783,6 +891,7 @@ func echDeployStatuses(e *config.ECH, store *storage.Store, meta *storage.ECHMet
 		"ech-json":       mat.JSON,
 	}
 
+	deployState, _ := store.LoadECHDeployState(e.Name)
 	var statuses []deployPathStatus
 	for _, d := range e.Deploys {
 		items := echDeployItems(d)
@@ -795,13 +904,13 @@ func echDeployStatuses(e *config.ECH, store *storage.Store, meta *storage.ECHMet
 					Path:   it.path,
 					Status: "unknown",
 				}
-				rec := findECHDeployRecord(meta, d.Name, host, it.kind, it.path)
+				rec := findDeployRecord(deployState, d.Name, host, it.kind, it.path)
 				if rec != nil {
 					st.At = rec.At
 				}
 				src := expected[it.kind]
 				if host != "" {
-					statuses = append(statuses, remoteECHDeployStatus(st, rec, findECHDeployFailure(meta, d.Name, host), src, matErr))
+					statuses = append(statuses, remoteECHDeployStatus(st, rec, findDeployFailure(deployState, d.Name, host), src, matErr))
 					continue
 				}
 				if matErr != nil || len(src) == 0 {
@@ -866,32 +975,6 @@ func remoteECHDeployStatus(st deployPathStatus, rec *storage.CertDeployMeta, fai
 		st.Detail = "sha256 " + rec.SHA256[:12]
 	}
 	return st
-}
-
-func findECHDeployRecord(meta *storage.ECHMeta, target, host, kind, path string) *storage.CertDeployMeta {
-	if meta == nil {
-		return nil
-	}
-	for i := range meta.Deploys {
-		rec := &meta.Deploys[i]
-		if rec.Target == target && rec.Host == host && rec.Kind == kind && rec.Path == path {
-			return rec
-		}
-	}
-	return nil
-}
-
-func findECHDeployFailure(meta *storage.ECHMeta, target, host string) *storage.CertDeployFailure {
-	if meta == nil {
-		return nil
-	}
-	for i := range meta.DeployFailures {
-		f := &meta.DeployFailures[i]
-		if f.Target == target && f.Host == host {
-			return f
-		}
-	}
-	return nil
 }
 
 func echDeploySummary(e *config.ECH, store *storage.Store, meta *storage.ECHMeta) string {

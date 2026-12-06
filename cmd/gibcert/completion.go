@@ -59,6 +59,15 @@ _gibcert() {
     fi
 
     case ${words[1]} in
+    plan)
+        COMPREPLY=($(compgen -W "--no-deploy" -- "$cur"))
+        ;;
+    apply)
+        COMPREPLY=($(compgen -W "--yes --no-deploy" -- "$cur"))
+        ;;
+    renew)
+        COMPREPLY=($(compgen -W "--max-jitter --no-jitter --no-deploy --verbose" -- "$cur"))
+        ;;
     show)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         ;;
@@ -69,7 +78,7 @@ _gibcert() {
         if [[ $prev == --host ]]; then
             COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
         elif [[ $cur == -* ]]; then
-            COMPREPLY=($(compgen -W "--host" -- "$cur"))
+            COMPREPLY=($(compgen -W "--all --host --recheck --verbose" -- "$cur"))
         else
             COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         fi
@@ -128,7 +137,7 @@ _gibcert() {
                 ;;
             reconcile)
                 if [[ $cur == -* ]]; then
-                    COMPREPLY=($(compgen -W "--all" -- "$cur"))
+                    COMPREPLY=($(compgen -W "--all --no-deploy" -- "$cur"))
                 else
                     COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
                 fi
@@ -144,7 +153,7 @@ _gibcert() {
                 if [[ $prev == --host ]]; then
                     COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
                 elif [[ $cur == -* ]]; then
-                    COMPREPLY=($(compgen -W "--host" -- "$cur"))
+                    COMPREPLY=($(compgen -W "--all --host --recheck --verbose" -- "$cur"))
                 else
                     COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
                 fi
@@ -189,6 +198,7 @@ _gibcert() {
     _arguments \
         '(-c --config)'{-c,--config}'[path to config file]:config file:_files' \
         '--state-dir[path to state directory]:state dir:_files -/' \
+        '--deploy-state-dir[path to deploy tracking state directory]:deploy state dir:_files -/' \
         '--log-format[log format]:format:(text json)' \
         '--syslog[also send logs to syslog]' \
         '1: :_gibcert_commands' \
@@ -197,18 +207,24 @@ _gibcert() {
     case $state in
     args)
         case $words[1] in
+        plan)
+            _arguments '--no-deploy[omit deploy and hook actions]'
+            ;;
         issue)
             _arguments \
                 '--new-key[force certificate key rotation]' \
                 '1: :_gibcert_certs'
             ;;
         apply)
-            _arguments '--yes[approve externally visible actions]'
+            _arguments \
+                '--yes[approve externally visible actions]' \
+                '--no-deploy[reconcile canonical state without deploying or reloading]'
             ;;
 		renew)
 			_arguments \
 				'--max-jitter[sleep up to duration before each renewal]:duration' \
 				'--no-jitter[disable renewal jitter]' \
+				'--no-deploy[renew canonical state without deploying or reloading]' \
 				'--verbose[print renewal and deployment activity]'
 			;;
 		account)
@@ -233,7 +249,10 @@ _gibcert() {
 			;;
 		deploy)
 			_arguments \
+				'--all[deploy all configured certificates and ECH blocks]' \
 				'--host[only deploy to this host]:host:_gibcert_hosts' \
+				'--recheck[with --all, contact every remote host even when records are current]' \
+				'--verbose[print up-to-date targets and reload commands]' \
 				'1: :_gibcert_certs'
 			;;
 		host)
@@ -335,6 +354,7 @@ _gibcert() {
                 reconcile)
                     _arguments \
                         '--all[reconcile every configured ech block]' \
+                        '--no-deploy[stage keys and reconcile DNS without deploying or reloading]' \
                         '*: :_gibcert_echs'
                     ;;
                 rotate)
@@ -345,7 +365,10 @@ _gibcert() {
                     ;;
                 deploy)
                     _arguments \
+                        '--all[deploy all configured ech blocks]' \
                         '--host[only deploy to this host]:host:_gibcert_hosts' \
+                        '--recheck[with --all, contact every remote host even when records are current]' \
+                        '--verbose[print up-to-date targets and reload commands]' \
                         '1: :_gibcert_echs'
                     ;;
                 export)
@@ -557,6 +580,7 @@ complete -c gibcert -f
 # global flags
 complete -c gibcert -l config -s c -d 'path to config file' -r
 complete -c gibcert -l state-dir -d 'path to state directory' -r
+complete -c gibcert -l deploy-state-dir -d 'path to deploy tracking state directory' -r
 complete -c gibcert -l log-format -d 'log format' -a 'text json' -r
 complete -c gibcert -l syslog -d 'also send logs to syslog'
 
@@ -584,8 +608,12 @@ complete -c gibcert -n __gibcert_no_subcommand -a show -d 'show certificate conf
 complete -c gibcert -n __gibcert_no_subcommand -a import -d 'import certificate material from another client or PEM files'
 complete -c gibcert -n __gibcert_no_subcommand -a completion -d 'generate shell completion scripts'
 
+# plan flags
+complete -c gibcert -n '__fish_seen_subcommand_from plan' -l no-deploy -d 'omit deploy and hook actions'
+
 # apply flags
 complete -c gibcert -n '__fish_seen_subcommand_from apply' -l yes -d 'approve externally visible actions'
+complete -c gibcert -n '__fish_seen_subcommand_from apply' -l no-deploy -d 'reconcile canonical state without deploying or reloading'
 
 # issue flags and cert arg
 complete -c gibcert -n '__fish_seen_subcommand_from issue' -l new-key -d 'force certificate key rotation'
@@ -594,6 +622,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from issue' -a '(__gibcert_certs)
 # renew flags
 complete -c gibcert -n '__fish_seen_subcommand_from renew' -l max-jitter -d 'sleep up to duration before each renewal' -r
 complete -c gibcert -n '__fish_seen_subcommand_from renew' -l no-jitter -d 'disable renewal jitter'
+complete -c gibcert -n '__fish_seen_subcommand_from renew' -l no-deploy -d 'renew canonical state without deploying or reloading'
 complete -c gibcert -n '__fish_seen_subcommand_from renew' -l verbose -d 'print renewal and deployment activity'
 
 # account subcommands and account name arg
@@ -627,9 +656,13 @@ complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_sub
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a deploy -d 'deploy stored ECH material'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and not __fish_seen_subcommand_from list show reconcile rotate deploy export' -a export -d 'export active ECHConfigList'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from reconcile' -l all -d 'reconcile every configured ech block'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from reconcile' -l no-deploy -d 'stage keys and reconcile DNS without deploying or reloading'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l force -d 'discard any pending staged key and force rotation'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from rotate' -l purge-retiring -d 'immediately drop retiring and previous keys'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l all -d 'deploy all configured ech blocks'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l host -d 'only deploy to this host' -x -a '(__gibcert_hosts)'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l recheck -d 'with --all, contact every remote host even when records are current'
+complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from deploy' -l verbose -d 'print up-to-date targets and reload commands'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from export' -l format -d 'output format' -x -a 'b64 pem raw rdata'
 complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcommand_from show reconcile rotate deploy export' -a '(__gibcert_echs)'
 
@@ -637,7 +670,10 @@ complete -c gibcert -n '__fish_seen_subcommand_from ech; and __fish_seen_subcomm
 complete -c gibcert -n '__fish_seen_subcommand_from show' -a '(__gibcert_certs)'
 
 # deploy flags and cert arg
+complete -c gibcert -n '__fish_seen_subcommand_from deploy' -l all -d 'deploy all configured certificates and ECH blocks'
 complete -c gibcert -n '__fish_seen_subcommand_from deploy' -l host -d 'only deploy to this host' -x -a '(__gibcert_hosts)'
+complete -c gibcert -n '__fish_seen_subcommand_from deploy' -l recheck -d 'with --all, contact every remote host even when records are current'
+complete -c gibcert -n '__fish_seen_subcommand_from deploy' -l verbose -d 'print up-to-date targets and reload commands'
 complete -c gibcert -n '__fish_seen_subcommand_from deploy' -a '(__gibcert_certs)'
 
 # host subcommands and host name arg

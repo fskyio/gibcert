@@ -16,53 +16,45 @@
 package deploy
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/deployapply"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
-// fileKinds lists every kind of material a deploy target can install, in
-// installation order.
-var fileKinds = []struct {
-	name        string
-	defaultMode fs.FileMode
-	hookEnv     string
-}{
-	{"cert", 0o644, "GIBCERT_CERT_PATH"},
-	{"chain", 0o644, "GIBCERT_CHAIN_PATH"},
-	{"fullchain", 0o644, "GIBCERT_FULLCHAIN_PATH"},
-	{"key", 0o600, "GIBCERT_KEY_PATH"},
-	{"cert-der", 0o644, "GIBCERT_CERT_DER_PATH"},
-	{"key-der", 0o600, "GIBCERT_KEY_DER_PATH"},
-	{"ech-current", 0o600, "GIBCERT_ECH_CURRENT_PATH"},
-	{"ech-previous", 0o600, "GIBCERT_ECH_PREVIOUS_PATH"},
-	{"ech-config", 0o644, "GIBCERT_ECH_CONFIG_PATH"},
-	{"ech-config-pem", 0o644, "GIBCERT_ECH_CONFIG_PEM_PATH"},
-	{"ech-config-b64", 0o644, "GIBCERT_ECH_CONFIG_B64_PATH"},
-	{"ech-json", 0o600, "GIBCERT_ECH_JSON_PATH"},
+// Re-export the pure applier types so controller callers can import deploy.
+type (
+	File         = deployapply.File
+	Request      = deployapply.Request
+	Result       = deployapply.Result
+	ApplyOptions = deployapply.ApplyOptions
+)
+
+const HookAPIVersion = deployapply.HookAPIVersion
+
+// Apply delegates local request application to internal/deployapply.
+func Apply(req Request, opts ApplyOptions) (Result, error) {
+	return deployapply.Apply(req, opts)
 }
 
-func validKind(kind string) bool {
-	for _, k := range fileKinds {
-		if k.name == kind {
-			return true
-		}
-	}
-	return false
+// RunReload executes a once-per-run reload command.
+func RunReload(command string, changedCerts []string) error {
+	return deployapply.RunReload(command, changedCerts)
 }
 
-func privateKind(kind string) bool {
-	switch kind {
-	case "key", "key-der", "ech-current", "ech-previous", "ech-json":
-		return true
-	}
-	return false
+// ModeDiffers reports whether a file with permission bits have needs a chmod
+// to get want.
+func ModeDiffers(have, want fs.FileMode) bool {
+	return deployapply.ModeDiffers(have, want)
+}
+
+// InheritTrusted reports whether a private key deployed to dst may inherit
+// the attributes of existing.
+func InheritTrusted(dst string, existing fs.FileInfo) (bool, error) {
+	return deployapply.InheritTrusted(dst, existing)
 }
 
 // Material is the canonical PEM material of one certificate.
@@ -71,34 +63,6 @@ type Material struct {
 	Chain     []byte
 	Fullchain []byte
 	Key       []byte
-}
-
-// File is one destination of a Request. A File with a Path but no Data is a
-// configured destination for which there is no material; it is not written,
-// but its path is still exported to hooks.
-type File struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
-	Data []byte `json:"data,omitempty"`
-}
-
-// Request is the complete, self-contained description of installing one deploy
-// target's material on one machine. The same value is applied in-process for
-// local deploys and sent to "gibcert receive" for remote ones, so both paths
-// share one staging, rollback, and hook implementation.
-type Request struct {
-	Cert   string       `json:"cert"`
-	Target string       `json:"target"`
-	Files  []File       `json:"files"`
-	Owner  string       `json:"owner,omitempty"`
-	Group  string       `json:"group,omitempty"`
-	Mode   *fs.FileMode `json:"mode,omitempty"`
-	Before string       `json:"before,omitempty"`
-	After  string       `json:"after,omitempty"`
-	// Unseen lists the kinds the sender has no record of this target having
-	// received. They count as changed when deciding whether to run the after
-	// hook, which is how a hook that failed on an earlier attempt is retried.
-	Unseen []string `json:"unseen,omitempty"`
 }
 
 // NewRequest builds the request that installs m for the deploy target d,
@@ -136,82 +100,18 @@ func NewRequest(cert string, d *config.Deploy, m Material) (Request, error) {
 	return req, nil
 }
 
-// file returns the destination of the given kind, or a zero File when the
-// request has none.
-func (r Request) file(kind string) File {
-	for _, f := range r.Files {
-		if f.Kind == kind {
-			return f
-		}
-	}
-	return File{}
-}
-
-// Validate checks the structural invariants every request must satisfy before
-// it touches the filesystem. It is run for local requests and, because a
-// request received from another machine is not trusted, again by the receiver.
-func (r Request) Validate() error {
-	if r.Before != "" && r.After == "" {
-		return errors.New("before hook requires an after hook for recovery")
-	}
-	for _, s := range []string{r.Cert, r.Target, r.Owner, r.Group, r.Before, r.After} {
-		if strings.ContainsRune(s, 0) {
-			return errors.New("request fields must not contain NUL")
-		}
-	}
-	seenKind := map[string]bool{}
-	seenPath := map[string]string{}
-	hasKey := false
-	for _, f := range r.Files {
-		if !validKind(f.Kind) {
-			return fmt.Errorf("unknown file kind %q", f.Kind)
-		}
-		if seenKind[f.Kind] {
-			return fmt.Errorf("duplicate file kind %q", f.Kind)
-		}
-		seenKind[f.Kind] = true
-		// The same rule as config validation: a "/"-rooted path, which on
-		// Windows names the current drive.
-		if !strings.HasPrefix(f.Path, "/") || strings.ContainsRune(f.Path, 0) {
-			return fmt.Errorf("%s: must be an absolute path, got %q", f.Kind, f.Path)
-		}
-		clean := filepath.Clean(f.Path)
-		if other, ok := seenPath[clean]; ok {
-			return fmt.Errorf("%s destination %q collides with %s", f.Kind, clean, other)
-		}
-		seenPath[clean] = f.Kind
-		if privateKind(f.Kind) {
-			hasKey = true
-		}
-	}
-	if r.Mode != nil {
-		if *r.Mode > 0o777 {
-			return fmt.Errorf("mode %#o must be <= 0777", *r.Mode)
-		}
-		if hasKey && *r.Mode&0o117 != 0 {
-			return fmt.Errorf("private-key mode must not permit other access or execution, got %#o", *r.Mode)
-		}
-	}
-	for _, k := range r.Unseen {
-		if !validKind(k) {
-			return fmt.Errorf("unknown unseen kind %q", k)
-		}
-	}
-	return nil
-}
-
-// Records returns the deploy metadata describing r as installed on host at the
-// given time. Only destinations that carry material are recorded. An empty
-// host means this machine.
-func (r Request) Records(host string, at time.Time) []storage.CertDeployMeta {
+// RequestRecords returns the deploy metadata describing r as installed on host
+// at the given time. Only destinations that carry material are recorded. An
+// empty host means this machine.
+func RequestRecords(r Request, host string, at time.Time) []storage.CertDeployMeta {
 	var mode *fs.FileMode
 	if r.Mode != nil {
 		m := *r.Mode
 		mode = &m
 	}
 	var records []storage.CertDeployMeta
-	for _, k := range fileKinds {
-		f := r.file(k.name)
+	for _, k := range deployapply.FileKinds {
+		f := r.FileByKind(k.Name)
 		if f.Path == "" || len(f.Data) == 0 {
 			continue
 		}
@@ -224,19 +124,19 @@ func (r Request) Records(host string, at time.Time) []storage.CertDeployMeta {
 	return records
 }
 
-// UnseenKinds returns the kinds of r that meta does not record as already
+// UnseenKinds returns the kinds of r that st does not record as already
 // installed, with identical content, on host.
-func UnseenKinds(meta *storage.CertMeta, r Request, host string) []string {
+func UnseenKinds(st *storage.DeployState, r Request, host string) []string {
 	var deploys []storage.CertDeployMeta
-	if meta != nil {
-		deploys = meta.Deploys
+	if st != nil {
+		deploys = st.Deploys
 	}
 	return unseenKindsSlice(deploys, r, host)
 }
 
 func unseenKindsSlice(deploys []storage.CertDeployMeta, r Request, host string) []string {
 	var kinds []string
-	for _, rec := range r.Records(host, time.Time{}) {
+	for _, rec := range RequestRecords(r, host, time.Time{}) {
 		if !deployRecordCurrentSlice(deploys, rec) {
 			kinds = append(kinds, rec.Kind)
 		}
@@ -265,11 +165,11 @@ func (h HostRecord) Current() bool {
 // RecordedOnHost summarizes the records of r on the remote host. An attribute
 // the request leaves unset is not compared: the receiver leaves it alone, so
 // whatever was recorded before still holds.
-func RecordedOnHost(meta *storage.CertMeta, r Request, host string) HostRecord {
-	if meta == nil {
+func RecordedOnHost(st *storage.DeployState, r Request, host string) HostRecord {
+	if st == nil {
 		return recordedOnHostSlices(nil, nil, r, host)
 	}
-	return recordedOnHostSlices(meta.Deploys, meta.DeployFailures, r, host)
+	return recordedOnHostSlices(st.Deploys, st.Failures, r, host)
 }
 
 func recordedOnHostSlices(deploys []storage.CertDeployMeta, failures []storage.CertDeployFailure, r Request, host string) HostRecord {
@@ -280,7 +180,7 @@ func recordedOnHostSlices(deploys []storage.CertDeployMeta, failures []storage.C
 			break
 		}
 	}
-	for _, want := range r.Records(host, time.Time{}) {
+	for _, want := range RequestRecords(r, host, time.Time{}) {
 		for _, rec := range deploys {
 			if rec.Target != want.Target || rec.Host != want.Host || rec.Kind != want.Kind || rec.Path != want.Path {
 				continue

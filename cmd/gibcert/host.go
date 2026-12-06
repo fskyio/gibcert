@@ -112,7 +112,7 @@ func cmdHost(p *paths.Paths, args []string) int {
 		fmt.Fprintln(os.Stderr, "gibcert: no hosts configured")
 		return 1
 	}
-	if hostTest(cfg, storage.New(p.State), hosts, &remote.Client{}, os.Stdout) {
+	if hostTest(cfg, newStore(p), hosts, &remote.Client{}, os.Stdout) {
 		return 0
 	}
 	return 1
@@ -134,7 +134,7 @@ func hostTest(cfg *config.Config, store *storage.Store, hosts []*config.Host, cl
 		if user == "" {
 			user = hello.User
 		}
-		fmt.Fprintf(out, "%s: ok (%s@%s, gibcert %s, uid %d)\n", h.Name, user, h.Address, hello.Version, hello.UID)
+		fmt.Fprintf(out, "%s: ok (%s@%s, gibcert-receive %s, uid %d)\n", h.Name, user, h.Address, hello.Version, hello.UID)
 		for _, cert := range cfg.Certificates {
 			material, issued := hostTestMaterial(store, cert.Name)
 			for _, d := range cert.Deploys {

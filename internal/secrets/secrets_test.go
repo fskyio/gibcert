@@ -120,6 +120,19 @@ func TestRunSecretCommandNilContextAndOutputLimit(t *testing.T) {
 	}
 }
 
+func TestRunSecretCommandStripsCredentialsAndGibcertVars(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/gibcert.service")
+	t.Setenv("GIBCERT_STATE_DIR", "/var/lib/gibcert")
+	t.Setenv("CUSTOM_SECRET_HELPER_OPT", "keep-me")
+	got, err := runSecretCommand(context.Background(), []string{"sh", "-c", `printf '%s|%s|%s' "$CREDENTIALS_DIRECTORY" "$GIBCERT_STATE_DIR" "$CUSTOM_SECRET_HELPER_OPT"`})
+	if err != nil {
+		t.Fatalf("runSecretCommand: %v", err)
+	}
+	if got != "||keep-me" {
+		t.Fatalf("env leak check got %q, want ||keep-me", got)
+	}
+}
+
 func TestLimitedBufferAndDiscard(t *testing.T) {
 	var b limitedBuffer
 	if n, err := b.Write([]byte("ignored")); err != nil || n != len("ignored") || b.buf.Len() != 0 {

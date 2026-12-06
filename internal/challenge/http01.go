@@ -52,6 +52,14 @@ type HTTP01Standalone struct {
 	mu     sync.Mutex
 	tokens map[string]string
 	srv    *http.Server
+	addr   string
+}
+
+// Addr returns the bound listener address after Start succeeds.
+func (h *HTTP01Standalone) Addr() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addr
 }
 
 func (h *HTTP01Standalone) Start() error {
@@ -63,7 +71,10 @@ func (h *HTTP01Standalone) Start() error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
+	h.mu.Lock()
+	h.addr = ln.Addr().String()
 	h.tokens = map[string]string{}
+	h.mu.Unlock()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/acme-challenge/", func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/")
@@ -80,6 +91,10 @@ func (h *HTTP01Standalone) Start() error {
 	h.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       10 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 	go func() { _ = h.srv.Serve(ln) }()
 	return nil

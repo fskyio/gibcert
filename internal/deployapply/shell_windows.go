@@ -15,7 +15,7 @@
 
 //go:build windows
 
-package deploy
+package deployapply
 
 import "os/exec"
 

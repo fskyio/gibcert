@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/subenv"
 )
 
 type DNSNSUpdate struct {
@@ -166,6 +167,7 @@ func (d *DNSNSUpdate) send(ctx context.Context, label string, changes []nsupdate
 		args = append(args, "-k", keyFile)
 	}
 	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Env = subenv.NSUpdate()
 	cmd.Stdin = strings.NewReader(d.script(changes))
 	cmd.Stdout = d.Out
 	cmd.Stderr = d.Out

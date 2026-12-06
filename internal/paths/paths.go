@@ -23,18 +23,20 @@ import (
 )
 
 type Paths struct {
-	Config  string
-	State   string
-	Runtime string
-	Cache   string
-	Root    bool
+	Config      string
+	State       string
+	DeployState string
+	Runtime     string
+	Cache       string
+	Root        bool
 }
 
 type Overrides struct {
-	Config  string
-	State   string
-	Runtime string
-	Cache   string
+	Config      string
+	State       string
+	DeployState string
+	Runtime     string
+	Cache       string
 }
 
 func Resolve(o Overrides) (*Paths, error) {
@@ -49,6 +51,9 @@ func Resolve(o Overrides) (*Paths, error) {
 	if v := os.Getenv("GIBCERT_STATE_DIR"); v != "" {
 		p.State = v
 	}
+	if v := os.Getenv("GIBCERT_DEPLOY_STATE_DIR"); v != "" {
+		p.DeployState = v
+	}
 	if v := os.Getenv("GIBCERT_RUNTIME_DIR"); v != "" {
 		p.Runtime = v
 	}
@@ -61,6 +66,9 @@ func Resolve(o Overrides) (*Paths, error) {
 	}
 	if o.State != "" {
 		p.State = o.State
+	}
+	if o.DeployState != "" {
+		p.DeployState = o.DeployState
 	}
 	if o.Runtime != "" {
 		p.Runtime = o.Runtime

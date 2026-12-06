@@ -31,15 +31,17 @@ func TestDNSNSUpdateProtocol(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nsupdate.log")
 	script := filepath.Join(dir, "nsupdate-stub.sh")
-	body := `#!/bin/sh
-echo "args=$*" >> "$LOG"
-cat >> "$LOG"
-echo "---" >> "$LOG"
-`
+	body := "#!/bin/sh\n" +
+		"echo \"args=$*\" >> \"" + logPath + "\"\n" +
+		"echo \"secret=$GIBCERT_TEST_SECRET_LEAK\" >> \"" + logPath + "\"\n" +
+		"echo \"creds=$CREDENTIALS_DIRECTORY\" >> \"" + logPath + "\"\n" +
+		"cat >> \"" + logPath + "\"\n" +
+		"echo \"---\" >> \"" + logPath + "\"\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LOG", logPath)
+	t.Setenv("GIBCERT_TEST_SECRET_LEAK", "must-not-leak")
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/gibcert.service")
 
 	provider := &config.Provider{
 		Name:   "rfc2136-test",
@@ -67,6 +69,8 @@ echo "---" >> "$LOG"
 	got := string(raw)
 	for _, want := range []string{
 		"args=-k /tmp/Kexample.key",
+		"secret=\n",
+		"creds=\n",
 		"server 192.0.2.53",
 		"zone example.com.",
 		"update add _acme-challenge.example.com. 60 TXT \"txt-value\"",
@@ -82,18 +86,15 @@ echo "---" >> "$LOG"
 func TestDNSNSUpdateEditRecordDefaultsAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nsupdate.log")
+	failFlag := filepath.Join(dir, "fail")
 	script := filepath.Join(dir, "nsupdate-stub.sh")
-	body := `#!/bin/sh
-cat >> "$LOG"
-echo "---" >> "$LOG"
-case "$FAIL_NSUPDATE" in
-  1) exit 12 ;;
-esac
-`
+	body := "#!/bin/sh\n" +
+		"cat >> \"" + logPath + "\"\n" +
+		"echo \"---\" >> \"" + logPath + "\"\n" +
+		"if [ -f \"" + failFlag + "\" ]; then exit 12; fi\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LOG", logPath)
 	provider := &config.Provider{
 		Name:   "rfc2136-test",
 		Type:   "dns",
@@ -126,7 +127,9 @@ esac
 		}
 	}
 
-	t.Setenv("FAIL_NSUPDATE", "1")
+	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.AddRecord(context.Background(), req); err == nil || !strings.Contains(err.Error(), "nsupdate add") {
 		t.Fatalf("AddRecord failure error = %v", err)
 	}
@@ -134,17 +137,15 @@ esac
 
 func TestDNSNSUpdateCleanupWarning(t *testing.T) {
 	dir := t.TempDir()
+	failFlag := filepath.Join(dir, "fail-cleanup")
 	script := filepath.Join(dir, "nsupdate-stub.sh")
-	body := `#!/bin/sh
-case "$FAIL_CLEANUP" in
-  1)
-    if grep -q '^update delete ' >/dev/null; then
-      exit 13
-    fi
-    ;;
-esac
-cat >/dev/null
-`
+	body := "#!/bin/sh\n" +
+		"if [ -f \"" + failFlag + "\" ]; then\n" +
+		"  if grep -q '^update delete ' >/dev/null; then\n" +
+		"    exit 13\n" +
+		"  fi\n" +
+		"fi\n" +
+		"cat >/dev/null\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -160,38 +161,37 @@ cat >/dev/null
 	if err != nil {
 		t.Fatalf("Present: %v", err)
 	}
-	t.Setenv("FAIL_CLEANUP", "1")
+	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cleanup()
 	if got := out.String(); !strings.Contains(got, "warning: nsupdate cleanup failed") {
 		t.Fatalf("cleanup warning missing:\n%s", got)
 	}
 }
 
-func nsupdateBatchProvider(t *testing.T, withZone bool) (*config.Provider, string) {
+func nsupdateBatchProvider(t *testing.T, withZone bool) (*config.Provider, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nsupdate.log")
+	failFlag := filepath.Join(dir, "fail")
 	script := filepath.Join(dir, "nsupdate-stub.sh")
-	body := `#!/bin/sh
-cat >> "$LOG"
-echo "---" >> "$LOG"
-case "$FAIL_NSUPDATE" in
-  1) exit 12 ;;
-esac
-`
+	body := "#!/bin/sh\n" +
+		"cat >> \"" + logPath + "\"\n" +
+		"echo \"---\" >> \"" + logPath + "\"\n" +
+		"if [ -f \"" + failFlag + "\" ]; then exit 12; fi\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LOG", logPath)
 	fields := map[string][]string{"command": {script}, "server": {"192.0.2.53"}}
 	if withZone {
 		fields["zone"] = []string{"example.com"}
 	}
-	return &config.Provider{Name: "rfc2136-test", Type: "dns", Driver: "rfc2136", Fields: fields}, logPath
+	return &config.Provider{Name: "rfc2136-test", Type: "dns", Driver: "rfc2136", Fields: fields}, logPath, failFlag
 }
 
 func TestDNSNSUpdateApplyEditsSendsOneMessageWithZone(t *testing.T) {
-	provider, logPath := nsupdateBatchProvider(t, true)
+	provider, logPath, failFlag := nsupdateBatchProvider(t, true)
 	d := &DNSNSUpdate{Provider: provider}
 	ops := []EditOp{
 		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 aa", TTL: 300}},
@@ -216,14 +216,16 @@ func TestDNSNSUpdateApplyEditsSendsOneMessageWithZone(t *testing.T) {
 		t.Fatalf("nsupdate input:\n%s\nwant:\n%s", raw, want)
 	}
 
-	t.Setenv("FAIL_NSUPDATE", "1")
+	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := ApplyEdits(context.Background(), d, ops); err == nil || !strings.Contains(err.Error(), "nsupdate batch") {
 		t.Fatalf("ApplyEdits failure error = %v", err)
 	}
 }
 
 func TestDNSNSUpdateApplyEditsWithoutZoneSendsOneMessagePerOp(t *testing.T) {
-	provider, logPath := nsupdateBatchProvider(t, false)
+	provider, logPath, _ := nsupdateBatchProvider(t, false)
 	d := &DNSNSUpdate{Provider: provider}
 	ops := []EditOp{
 		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 aa"}},
@@ -242,7 +244,7 @@ func TestDNSNSUpdateApplyEditsWithoutZoneSendsOneMessagePerOp(t *testing.T) {
 }
 
 func TestDNSNSUpdateReplaceRRSet(t *testing.T) {
-	provider, logPath := nsupdateBatchProvider(t, true)
+	provider, logPath, _ := nsupdateBatchProvider(t, true)
 	d := &DNSNSUpdate{Provider: provider}
 
 	if _, err := d.ReplaceRRSet(context.Background(), RRSet{

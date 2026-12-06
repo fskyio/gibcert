@@ -74,7 +74,7 @@ func cmdAccountDeactivate(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1

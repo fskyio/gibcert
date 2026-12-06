@@ -14,11 +14,12 @@
 // limitations under the License.
 
 // Package receive implements the remote end of cross-machine deployment. A
-// controller runs "gibcert receive" on the target host over SSH, writes one
+// controller runs "gibcert-receive" on the target host over SSH, writes one
 // JSON Envelope to its stdin, and reads one JSON Response from its stdout. The
-// receiver applies the request with the same staging, rollback, and hook code
-// as a local deploy, as the user it was started as. It never escalates: the
-// files it writes are limited to what that user may write.
+// receiver enforces its local Policy, applies the request with the same
+// staging, rollback, and hook code as a local deploy, and runs as the user it
+// was started as. It never escalates: the files it writes are limited to what
+// that user may write and what its Policy permits.
 //
 // Stdout carries only the Response, which also carries warnings. Hook output
 // goes to stderr.
@@ -38,12 +39,15 @@ import (
 	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/buildinfo"
-	"gitfield.org/fsky/gibcert/internal/deploy"
+	"gitfield.org/fsky/gibcert/internal/deployapply"
 )
 
 // ProtocolVersion is the wire protocol version. The sender and the receiver
 // must agree exactly; a mismatch is reported instead of guessed around.
-const ProtocolVersion = 2
+//
+// Version 3 corresponds to the standalone gibcert-receive binary with
+// digest-only OpCheck dry-runs and receiver-side policy enforcement.
+const ProtocolVersion = 3
 
 // maxEnvelopeBytes bounds the request a receiver reads, so a misbehaving
 // sender cannot make it buffer without limit.
@@ -56,7 +60,8 @@ const (
 	// OpApply installs the request.
 	OpApply = "apply"
 	// OpCheck stages the request and discards it: nothing is installed and no
-	// hook runs, but every permission the apply needs is exercised.
+	// hook runs, but every policy rule and permission the apply needs is
+	// exercised. Files may carry SHA-256 digests instead of raw key material.
 	OpCheck = "check"
 )
 
@@ -71,9 +76,9 @@ const (
 
 // Envelope is the request a controller sends.
 type Envelope struct {
-	Protocol int             `json:"protocol"`
-	Op       string          `json:"op"`
-	Request  *deploy.Request `json:"request,omitempty"`
+	Protocol int                  `json:"protocol"`
+	Op       string               `json:"op"`
+	Request  *deployapply.Request `json:"request,omitempty"`
 }
 
 // Response is the receiver's single reply. Changed lists the kinds that were
@@ -107,11 +112,11 @@ type Hello struct {
 
 // Serve handles one request read from in, writes the Response to out, and
 // returns the process exit status. Hook output goes to errOut.
-func Serve(in io.Reader, out, errOut io.Writer) int {
-	resp := handle(in, errOut, os.Geteuid(), os.Getenv)
+func Serve(in io.Reader, out, errOut io.Writer, policy Policy) int {
+	resp := handle(in, errOut, os.Geteuid(), os.Getenv, policy)
 	resp.Protocol = ProtocolVersion
 	if err := json.NewEncoder(out).Encode(resp); err != nil {
-		fmt.Fprintf(errOut, "gibcert receive: write response: %v\n", err)
+		fmt.Fprintf(errOut, "gibcert-receive: write response: %v\n", err)
 		return 1
 	}
 	if !resp.OK {
@@ -124,7 +129,10 @@ func fail(code, format string, args ...any) Response {
 	return Response{Error: &Error{Code: code, Message: fmt.Sprintf(format, args...)}}
 }
 
-func handle(in io.Reader, errOut io.Writer, euid int, getenv func(string) string) Response {
+func handle(in io.Reader, errOut io.Writer, euid int, getenv func(string) string, policy Policy) Response {
+	if err := policy.Validate(); err != nil {
+		return fail(CodeInvalid, "receiver policy: %v", err)
+	}
 	if err := refuseEscalation(euid, getenv); err != nil {
 		return fail(CodeDenied, "%v", err)
 	}
@@ -142,20 +150,20 @@ func handle(in io.Reader, errOut io.Writer, euid int, getenv func(string) string
 		return fail(CodeInvalid, "decode request: %v", err)
 	}
 	if env.Protocol != ProtocolVersion {
-		return fail(CodeProtocol, "sender speaks protocol %d, this gibcert %s speaks %d; install a matching gibcert on this host",
+		return fail(CodeProtocol, "sender speaks protocol %d, this gibcert-receive %s speaks %d; install a matching gibcert-receive on this host",
 			env.Protocol, buildinfo.Version, ProtocolVersion)
 	}
 	switch env.Op {
 	case OpHello:
 		return Response{OK: true, Hello: hello(euid)}
 	case OpApply, OpCheck:
-		return apply(env, errOut, euid)
+		return apply(env, errOut, euid, policy)
 	default:
 		return fail(CodeInvalid, "unknown operation %q", env.Op)
 	}
 }
 
-func apply(env Envelope, errOut io.Writer, euid int) Response {
+func apply(env Envelope, errOut io.Writer, euid int, policy Policy) Response {
 	req := env.Request
 	if req == nil {
 		return fail(CodeInvalid, "%s requires a request", env.Op)
@@ -166,12 +174,18 @@ func apply(env Envelope, errOut io.Writer, euid int) Response {
 	if err := req.Validate(); err != nil {
 		return fail(CodeInvalid, "%v", err)
 	}
+	if err := policy.Check(*req); err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return fail(CodePermission, "%v (gibcert-receive runs as uid %d)", err, euid)
+		}
+		return fail(CodeDenied, "%v", err)
+	}
 	// The request is complete: finish or roll back the installation even if
 	// the connection drops or the receiver is asked to stop.
 	defer holdSignals()()
 	hookOut := hookWriter{errOut}
 	var warnings bytes.Buffer
-	res, err := deploy.Apply(*req, deploy.ApplyOptions{
+	res, err := deployapply.Apply(*req, deployapply.ApplyOptions{
 		Out:            &warnings,
 		HookStdout:     hookOut,
 		HookStderr:     hookOut,
@@ -181,7 +195,7 @@ func apply(env Envelope, errOut io.Writer, euid int) Response {
 	var resp Response
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			resp = fail(CodePermission, "%v (gibcert receive runs as uid %d)", err, euid)
+			resp = fail(CodePermission, "%v (gibcert-receive runs as uid %d)", err, euid)
 		} else {
 			resp = fail(CodeFailed, "%v", err)
 		}
@@ -238,18 +252,18 @@ func hello(euid int) *Hello {
 }
 
 // refuseEscalation rejects a receiver started as root through sudo or doas.
-// The receiver executes whatever hook commands the sender names, so root
-// reached through a sudo rule for it would be an unrestricted root shell for
-// anyone holding the deploy key. Logging in as root directly is an explicit
-// decision to trust the controller with root and is allowed. This is a guard
-// against a risky setup, not a security boundary: it cannot stop a user who
-// already has root.
+// The receiver may execute hook commands the sender names, so root reached
+// through a sudo rule for it would be an unrestricted root shell for anyone
+// holding the deploy key. Logging in as root directly is an explicit decision
+// to trust the controller with root and is allowed. This is a guard against a
+// risky setup, not a security boundary: it cannot stop a user who already has
+// root.
 func refuseEscalation(euid int, getenv func(string) string) error {
 	if euid != 0 {
 		return nil
 	}
 	if getenv("SUDO_USER") != "" || getenv("DOAS_USER") != "" {
-		return errors.New("gibcert receive does not run under sudo or doas; connect as the user that should own the deployed files, or as root directly")
+		return errors.New("gibcert-receive does not run under sudo or doas; connect as the user that should own the deployed files, or as root directly")
 	}
 	return nil
 }

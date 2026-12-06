@@ -33,14 +33,14 @@ type UndeployResult struct {
 }
 
 func Undeploy(certName string, store *storage.Store) ([]UndeployResult, error) {
-	meta, err := store.LoadCertMeta(certName)
+	state, err := store.LoadCertDeployState(certName)
 	if err != nil {
-		return nil, fmt.Errorf("load cert metadata: %w", err)
+		return nil, fmt.Errorf("load deploy state: %w", err)
 	}
 
 	var results []UndeployResult
 	seen := map[string]bool{}
-	for _, rec := range meta.Deploys {
+	for _, rec := range state.Deploys {
 		if rec.Host != "" {
 			// Removing from another machine is not supported; never treat a
 			// remote path as a local one.

@@ -104,11 +104,12 @@ type sourceData struct {
 
 type docsIndexData struct {
 	pageBase
-	Sidebar    []docGroup
-	Groups     []docGroup
-	Man1URL    string
-	Man5URL    string
-	ExampleURL string
+	Sidebar       []docGroup
+	Groups        []docGroup
+	Man1URL       string
+	ManReceiveURL string
+	Man5URL       string
+	ExampleURL    string
 }
 
 type docPageData struct {
@@ -166,7 +167,7 @@ var markdownPages = []docSpec{
 		Out:         "docs/usage/index.html",
 		Group:       "Getting Started",
 		Title:       "Usage Guide",
-		Summary:     "Platform paths, first configuration, check/plan/apply workflow, timers, pruning, and importing existing certs.",
+		Summary:     "Platform paths, first configuration, Tor .onion and ECH workflows, check/plan/apply, timers, pruning, and importing existing certs.",
 		TOCMaxLevel: 3,
 		NavSection:  "docs",
 		InDocsIndex: true,
@@ -186,7 +187,7 @@ var markdownPages = []docSpec{
 		Out:         "docs/configuration/index.html",
 		Group:       "Reference",
 		Title:       "Configuration Reference",
-		Summary:     "Complete reference for gibcert.scfg blocks, built-in CA profiles, challenges, groups, hosts, deploy targets, and TLSA.",
+		Summary:     "Complete reference for gibcert.scfg blocks, built-in CA profiles, challenges (including onion-csr-01), groups, hosts, deploy targets, TLSA, and ECH.",
 		TOCMaxLevel: 3,
 		NavSection:  "docs",
 		InDocsIndex: true,
@@ -206,7 +207,7 @@ var markdownPages = []docSpec{
 		Out:         "docs/remote-deploy/index.html",
 		Group:       "Operations",
 		Title:       "Remote Deploy",
-		Summary:     "Cross-machine deployment over OpenSSH using gibcert receive, strict host key checks, and unprivileged deploy users.",
+		Summary:     "Cross-machine deployment over OpenSSH using standalone gibcert-receive, receiver policy flags, strict host key checks, and unprivileged deploy users.",
 		TOCMaxLevel: 2,
 		NavSection:  "docs",
 		InDocsIndex: true,
@@ -216,7 +217,7 @@ var markdownPages = []docSpec{
 		Out:         "docs/exec-dns-providers/index.html",
 		Group:       "Operations",
 		Title:       "External DNS Providers",
-		Summary:     "Using gibdns exec providers (Cloudflare, deSEC, Gcore, or custom binaries) for DNS-01 and DANE/TLSA.",
+		Summary:     "Using gibdns exec providers (Cloudflare, deSEC, Gcore, or custom binaries) for DNS-01, DANE/TLSA, and ECH HTTPS/SVCB.",
 		TOCMaxLevel: 2,
 		NavSection:  "docs",
 		InDocsIndex: true,
@@ -226,7 +227,7 @@ var markdownPages = []docSpec{
 		Out:         "docs/systemd/index.html",
 		Group:       "Operations",
 		Title:       "Systemd Setup",
-		Summary:     "Installing and hardening the shipped gibcert.service and gibcert.timer units for unattended renewal.",
+		Summary:     "Installing and hardening gibcert.service and gibcert.timer, including privilege-separated two-phase issuer/deployer units.",
 		TOCMaxLevel: 2,
 		NavSection:  "docs",
 		InDocsIndex: true,
@@ -302,10 +303,30 @@ var curatedExamples = []exampleSpec{
 		DocLabel:    "Configuration: tlsa block",
 	},
 	{
+		ID:          "ech-nginx",
+		Title:       "TLS ECH (Encrypted Client Hello)",
+		File:        "ech-nginx.scfg",
+		Summary:     "Generate, rotate, deploy, and publish RFC 9849/9934 ECH keypairs and DNS HTTPS/SVCB records.",
+		Details:     "Deploys current and retiring/standby .ech PEM files to NGINX (locally or over SSH) and reloads servers before publishing the updated ECHConfigList in DNS.",
+		DocOut:      "docs/configuration/index.html",
+		DocFragment: "ech",
+		DocLabel:    "Configuration: ech block",
+	},
+	{
+		ID:          "onion-csr-01",
+		Title:       "Tor v3 .onion Certificates (RFC 9799)",
+		File:        "onion-csr-01.scfg",
+		Summary:     "Issue ACME TLS certificates for Tor v3 .onion hidden services using onion-csr-01 and SOCKS5h proxy routing.",
+		Details:     "Signs onion-csr-01 challenges and optional in-band onionCAA payloads using the hidden service Ed25519 key while routing ACME traffic through Tor.",
+		DocOut:      "docs/configuration/index.html",
+		DocFragment: "onion-csr-01-and-onion-rfc-9799",
+		DocLabel:    "Configuration: onion-csr-01 and onion",
+	},
+	{
 		ID:       "remote-deploy",
 		Title:    "Remote Deploy over SSH",
 		File:     "remote-deploy.scfg",
-		Summary:  "Issue certificates on one controller and push them to other machines using the system ssh binary and gibcert receive.",
+		Summary:  "Issue certificates on one controller and push them to other machines using the system ssh binary and standalone gibcert-receive.",
 		Details:  "Uses strict known-hosts verification, supports unprivileged deploy users with setgid directories, and runs per-target hooks on the remote host.",
 		DocOut:   "docs/remote-deploy/index.html",
 		DocLabel: "Remote Deploy Guide",
@@ -477,12 +498,13 @@ func buildSite(opts buildOptions) error {
 	docsIdxBase := makePageBase("Documentation - gibcert", "Guides, configuration reference, CLI reference, remote deploy, DNS providers, and systemd setup for gibcert.", baseURL, docsIdxOut, "docs")
 	docsIdxBase.BodyClass = "page-docs"
 	if err := renderTemplate(tmpls["docs-index.html"], outDir, docsIdxOut, docsIndexData{
-		pageBase:   docsIdxBase,
-		Sidebar:    buildDocSidebar(docsIdxOut),
-		Groups:     buildDocGroups(docsIdxOut),
-		Man1URL:    repoBranchBase + "docs/man/gibcert.1",
-		Man5URL:    repoBranchBase + "docs/man/gibcert.scfg.5",
-		ExampleURL: relativeURL(docsIdxOut, exOut),
+		pageBase:      docsIdxBase,
+		Sidebar:       buildDocSidebar(docsIdxOut),
+		Groups:        buildDocGroups(docsIdxOut),
+		Man1URL:       repoBranchBase + "docs/man/gibcert.1",
+		ManReceiveURL: repoBranchBase + "docs/man/gibcert-receive.1",
+		Man5URL:       repoBranchBase + "docs/man/gibcert.scfg.5",
+		ExampleURL:    relativeURL(docsIdxOut, exOut),
 	}); err != nil {
 		return err
 	}

@@ -1,0 +1,81 @@
+.TH GIBCERT-RECEIVE 1
+.SH NAME
+gibcert-receive \- remote deployment receiver for gibcert
+.SH SYNOPSIS
+.B gibcert-receive
+[\fB\-\-allow\-dir\fR \fIPATH\fR]...
+[\fB\-\-no\-hooks\fR | \fB\-\-allow\-hook\fR \fICOMMAND\fR...]
+.br
+.B gibcert-receive
+\fB\-\-version\fR
+.SH DESCRIPTION
+.B gibcert-receive
+is the remote target binary invoked over SSH by
+.BR gibcert (1)
+to install certificate and ECH material on another machine.
+It has no configuration file, no network client, and no external dependencies.
+.PP
+It reads one JSON request on standard input, enforces its local policy flags,
+stages and atomically installs files (with rollback and optional hooks), and
+writes one JSON response on standard output. Hook output is forwarded to
+standard error; warnings are carried in the JSON response.
+.PP
+Once a request has been read,
+.B gibcert-receive
+holds SIGHUP, SIGPIPE, SIGTERM, and SIGINT until the installation finishes or
+rolls back so a dropped SSH connection cannot leave a service stopped by a
+before hook. Hooks still start with default signal dispositions and a scrubbed
+environment.
+.PP
+.B gibcert-receive
+never escalates privileges and refuses to run as root when started through
+.BR sudo (8)
+or
+.BR doas (1).
+Destinations that are symbolic links are always refused.
+.SH OPTIONS
+.TP
+.B \-\-allow\-dir \fIPATH\fR
+Restrict every file destination in a request to resolve strictly inside
+\fIPATH\fR. May be repeated to allow multiple roots. Symlinks along parent
+directories are resolved before checking containment so a link inside an
+allowed directory cannot escape it. \fIPATH\fR must be an absolute path.
+.TP
+.B \-\-no\-hooks
+Refuse any request carrying a before or after hook command (checked during
+both apply and dry\-run check). Cannot be combined with \fB\-\-allow\-hook\fR.
+.TP
+.B \-\-allow\-hook \fICOMMAND\fR
+Permit only before and after hook commands that match \fICOMMAND\fR verbatim.
+May be repeated to allow multiple exact commands. Cannot be combined with
+\fB\-\-no\-hooks\fR.
+.TP
+.B \-\-version
+Print build version information and exit.
+.SH AUTHORIZED_KEYS HARDENING
+Without policy flags,
+.B gibcert-receive
+can write any absolute path the SSH login user can write and run any hook
+command sent by the controller. Pair a dedicated unprivileged login user with
+forced command policy flags in
+.IR authorized_keys :
+.PP
+.nf
+restrict,command="/usr/local/bin/gibcert-receive \-\-allow\-dir /etc/nginx/tls \-\-allow\-hook 'sudo \-n systemctl reload nginx'" ssh-ed25519 AAAA... gibcert-deploy
+.fi
+.PP
+When no hooks are needed on the target host, pass \fB\-\-no\-hooks\fR instead.
+.SH EXIT STATUS
+.TP
+.B 0
+Request succeeded (or \fB\-\-version\fR / \fB\-\-help\fR printed).
+.TP
+.B 1
+Request failed or was denied by policy (details are in the JSON response on
+standard output).
+.TP
+.B 2
+Invalid command\-line flags or invalid policy configuration.
+.SH SEE ALSO
+.BR gibcert (1),
+.BR gibcert.scfg (5)

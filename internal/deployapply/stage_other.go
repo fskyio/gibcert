@@ -13,18 +13,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris
+//go:build !(aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris)
 
-package deploy
+package deployapply
 
-import (
-	"os"
-	"syscall"
-)
+import "os"
 
-func fileOwnership(info os.FileInfo) (int, int) {
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		return int(stat.Uid), int(stat.Gid)
-	}
-	return -1, -1
+func openDestination(dst string) (*os.File, error) {
+	return os.Open(dst)
+}
+
+// InheritTrusted reports whether a private key deployed to dst may inherit
+// the attributes of existing. File ownership is not tracked here, so it
+// always may.
+func InheritTrusted(_ string, _ os.FileInfo) (bool, error) {
+	return true, nil
 }

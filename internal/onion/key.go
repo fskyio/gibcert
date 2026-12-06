@@ -32,6 +32,7 @@ import (
 	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/secrets"
+	"gitfield.org/fsky/gibcert/internal/subenv"
 )
 
 const (
@@ -243,6 +244,7 @@ func runRawSecretCommand(ctx context.Context, argv []string) ([]byte, error) {
 	var stdout limitedBytes
 	stdout.limit = keyCommandLimit
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
+	cmd.Env = subenv.SecretCommand()
 	cmd.Stdout = &stdout
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {

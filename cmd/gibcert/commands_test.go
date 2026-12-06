@@ -677,11 +677,8 @@ func TestRenewReconcilesCurrentDeployments(t *testing.T) {
 			fault := filepath.Join(root, "fault")
 			hooks := filepath.Join(root, "hooks")
 			reloads := filepath.Join(root, "reloads")
-			t.Setenv("GIBCERT_TEST_RENEW_FAULT", fault)
-			t.Setenv("GIBCERT_TEST_RENEW_HOOKS", hooks)
-			t.Setenv("GIBCERT_TEST_RENEW_RELOADS", reloads)
-			after := `if test -f "$GIBCERT_TEST_RENEW_FAULT"; then exit 23; fi; printf '%s:%s;' "$GIBCERT_CERT" "$GIBCERT_EVENT" >> "$GIBCERT_TEST_RENEW_HOOKS"`
-			reload := `printf '%s;' "$GIBCERT_CHANGED_CERTS" >> "$GIBCERT_TEST_RENEW_RELOADS"`
+			after := fmt.Sprintf(`if test -f %q; then exit 23; fi; printf '%%s:%%s;' "$GIBCERT_CERT" "$GIBCERT_EVENT" >> %q`, fault, hooks)
+			reload := fmt.Sprintf(`printf '%%s;' "$GIBCERT_CHANGED_CERTS" >> %q`, reloads)
 			var src strings.Builder
 			src.WriteString("ca dev {\n  type local\n}\n")
 			for _, name := range []string{"a", "b"} {

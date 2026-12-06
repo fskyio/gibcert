@@ -45,9 +45,20 @@ func (p Plan) Empty() bool {
 	return len(p.Actions) == 0
 }
 
+// Options adjusts what Compute includes in the returned Plan.
+type Options struct {
+	// NoDeploy omits deploy and hook actions, matching apply --no-deploy.
+	NoDeploy bool
+}
+
 // Compute previews what apply would do. It works offline: remote deploy
 // targets are planned from the deploy records, without contacting the hosts.
 func Compute(cfg *config.Config, store *storage.Store, now time.Time) (Plan, error) {
+	return ComputeWithOptions(cfg, store, now, Options{})
+}
+
+// ComputeWithOptions previews what apply would do with the given options.
+func ComputeWithOptions(cfg *config.Config, store *storage.Store, now time.Time, opts Options) (Plan, error) {
 	var p Plan
 	for _, account := range cfg.Accounts {
 		if action := accountAction(account, store); action != nil {
@@ -119,17 +130,19 @@ func Compute(cfg *config.Config, store *storage.Store, now time.Time) (Plan, err
 			})
 		}
 
-		actions, err := deployActions(cert, cfg, store, certWillChange)
-		if err != nil {
-			return p, err
+		if !opts.NoDeploy {
+			actions, err := deployActions(cert, cfg, store, certWillChange)
+			if err != nil {
+				return p, err
+			}
+			p.Actions = append(p.Actions, actions...)
 		}
-		p.Actions = append(p.Actions, actions...)
 	}
 
 	configuredECHs := map[string]bool{}
 	for _, e := range cfg.ECHs {
 		configuredECHs[e.Name] = true
-		actions, err := echActions(e, cfg, store, now)
+		actions, err := echActions(e, cfg, store, now, opts)
 		if err != nil {
 			return p, err
 		}
@@ -259,11 +272,9 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 		}
 		return nil, err
 	}
-	meta, err := store.LoadCertMeta(cert.Name)
-	if errors.Is(err, os.ErrNotExist) {
-		meta = &storage.CertMeta{Name: cert.Name}
-	} else if err != nil {
-		return nil, fmt.Errorf("load cert metadata: %w", err)
+	deployState, err := store.LoadCertDeployState(cert.Name)
+	if err != nil {
+		return nil, fmt.Errorf("load deploy state: %w", err)
 	}
 	material := deploy.Material{Cert: src.cert, Chain: src.chain, Fullchain: src.fullchain, Key: src.key}
 
@@ -272,7 +283,7 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 		req, reqErr := deploy.NewRequest(cert.Name, d, material)
 		for _, host := range deploy.Hosts(d) {
 			if host != "" {
-				actions = append(actions, remoteDeployActions(cert, d, host, cfg, meta, req, reqErr, certWillChange)...)
+				actions = append(actions, remoteDeployActions(cert, d, host, cfg, deployState, req, reqErr, certWillChange)...)
 				continue
 			}
 			changes, content, err := plannedDeployChanges(d, src, certWillChange)
@@ -283,7 +294,7 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 			// which is how a failed hook is retried.
 			var unseen []string
 			if reqErr == nil {
-				unseen = deploy.UnseenKinds(meta, req, "")
+				unseen = deploy.UnseenKinds(deployState, req, "")
 			}
 			label := targetLabel(cert, d, "")
 			switch {
@@ -365,7 +376,7 @@ func deployTargetActions(d *config.Deploy, label, verb, detail string, before, a
 // remoteDeployActions plans one target on one remote host from the deploy
 // records alone; the host is never contacted. Problems become actions, never
 // errors.
-func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string, cfg *config.Config, meta *storage.CertMeta, req deploy.Request, reqErr error, certWillChange bool) []Action {
+func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string, cfg *config.Config, deployState *storage.DeployState, req deploy.Request, reqErr error, certWillChange bool) []Action {
 	label := targetLabel(cert, d, host)
 	problem := func(verb, detail string) []Action {
 		return []Action{{Subject: "deploy " + label, Verb: verb, Detail: detail}}
@@ -392,7 +403,7 @@ func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string
 	if reqErr != nil {
 		return problem("error", reqErr.Error())
 	}
-	recorded := deploy.RecordedOnHost(meta, req, host)
+	recorded := deploy.RecordedOnHost(deployState, req, host)
 	if recorded.Current() {
 		return nil
 	}
@@ -523,7 +534,7 @@ func plannedOwnerGroupChanges(info os.FileInfo, name string, d *config.Deploy) (
 	return plannedOwnerGroupChangesForOS(info, name, d)
 }
 
-func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now time.Time) ([]Action, error) {
+func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now time.Time, opts Options) ([]Action, error) {
 	d := ech.Evaluate(e, store, now)
 	if d.MetaError != nil {
 		return []Action{{
@@ -562,11 +573,13 @@ func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now tim
 		})
 	}
 
-	deployActs, err := echDeployActions(e, cfg, store, d)
-	if err != nil {
-		return actions, err
+	if !opts.NoDeploy {
+		deployActs, err := echDeployActions(e, cfg, store, d)
+		if err != nil {
+			return actions, err
+		}
+		actions = append(actions, deployActs...)
 	}
-	actions = append(actions, deployActs...)
 
 	if d.DNSReconcile {
 		verb := "reconcile"
@@ -602,6 +615,11 @@ func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d
 		return nil, fmt.Errorf("load ech metadata: %w", err)
 	}
 
+	deployState, err := store.LoadECHDeployState(e.Name)
+	if err != nil {
+		return nil, fmt.Errorf("load ech deploy state: %w", err)
+	}
+
 	var mat deploy.ECHMaterial
 	var matErr error
 	previousWillChange := false
@@ -624,7 +642,7 @@ func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d
 		}
 		for _, host := range deploy.ECHHosts(dep) {
 			if host != "" {
-				actions = append(actions, remoteECHDeployActions(e, dep, host, cfg, meta, req, matErr, d.Rotate, previousWillChange)...)
+				actions = append(actions, remoteECHDeployActions(e, dep, host, cfg, deployState, req, matErr, d.Rotate, previousWillChange)...)
 				continue
 			}
 			label := echTargetLabel(e, dep, "")
@@ -638,7 +656,7 @@ func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d
 			}
 			var unseen []string
 			if !d.Rotate && matErr == nil {
-				unseen = deploy.UnseenECHKinds(meta, req, "")
+				unseen = deploy.UnseenECHKinds(deployState, req, "")
 			}
 			switch {
 			case len(changes) > 0:
@@ -684,7 +702,7 @@ func echDeployAsDeploy(d *config.ECHDeploy) *config.Deploy {
 	}
 }
 
-func remoteECHDeployActions(e *config.ECH, dep *config.ECHDeploy, host string, cfg *config.Config, meta *storage.ECHMeta, req deploy.Request, matErr error, allWillChange, previousWillChange bool) []Action {
+func remoteECHDeployActions(e *config.ECH, dep *config.ECHDeploy, host string, cfg *config.Config, deployState *storage.DeployState, req deploy.Request, matErr error, allWillChange, previousWillChange bool) []Action {
 	label := echTargetLabel(e, dep, host)
 	ad := echDeployAsDeploy(dep)
 	problem := func(verb, detail string) []Action {
@@ -713,7 +731,7 @@ func remoteECHDeployActions(e *config.ECH, dep *config.ECHDeploy, host string, c
 	if matErr != nil {
 		return problem("error", matErr.Error())
 	}
-	recorded := deploy.RecordedECHOnHost(meta, req, host)
+	recorded := deploy.RecordedECHOnHost(deployState, req, host)
 	unseen := append([]string(nil), recorded.Unseen...)
 	if previousWillChange && dep.Previous != "" {
 		found := false

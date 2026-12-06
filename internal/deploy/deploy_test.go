@@ -78,12 +78,12 @@ func TestDeployWritesFilesRunsHookAndShortCircuits(t *testing.T) {
 	if string(hook) != "unchanged" {
 		t.Fatalf("hook reran on no-op deploy: %q", hook)
 	}
-	meta, err := store.LoadCertMeta("example.com")
+	state, err := store.LoadCertDeployState("example.com")
 	if err != nil {
-		t.Fatalf("LoadCertMeta: %v", err)
+		t.Fatalf("LoadCertDeployState: %v", err)
 	}
-	if len(meta.Deploys) != 2 {
-		t.Fatalf("deploy metadata entries got %d, want 2", len(meta.Deploys))
+	if len(state.Deploys) != 2 {
+		t.Fatalf("deploy state entries got %d, want 2", len(state.Deploys))
 	}
 }
 
@@ -99,14 +99,15 @@ func TestDeployRunsBeforeHookBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(root, "before.log")
-	t.Setenv("GIBCERT_TEST_HOOK_LOG", logPath)
+	t.Setenv("GIBCERT_TEST_SECRET_LEAK", "must-not-leak")
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/gibcert.service")
 	cert := &config.Certificate{
 		Name: "example.com",
 		Deploys: []*config.Deploy{{
 			Name:      "local",
 			Fullchain: dst,
-			Before:    `printf '%s|%s|' "$GIBCERT_EVENT" "$GIBCERT_CHANGED" > "$GIBCERT_TEST_HOOK_LOG"; cat "$GIBCERT_FULLCHAIN_PATH" >> "$GIBCERT_TEST_HOOK_LOG"`,
-			After:     `printf started > "$GIBCERT_TEST_HOOK_LOG.after"`,
+			Before:    `printf '%s|%s|%s|%s|' "$GIBCERT_EVENT" "$GIBCERT_CHANGED" "$GIBCERT_TEST_SECRET_LEAK" "$CREDENTIALS_DIRECTORY" > '` + logPath + `'; cat "$GIBCERT_FULLCHAIN_PATH" >> '` + logPath + `'`,
+			After:     `printf started > '` + logPath + `.after'`,
 		}},
 	}
 
@@ -117,7 +118,7 @@ func TestDeployRunsBeforeHookBeforeWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(hook); got != "before-deploy|fullchain|old" {
+	if got := string(hook); got != "before-deploy|fullchain|||old" {
 		t.Fatalf("before hook got %q", got)
 	}
 	deployed, err := os.ReadFile(dst)
@@ -189,23 +190,21 @@ func TestDeployRetriesHookWhenPreviousHookFailed(t *testing.T) {
 	writeCanonical(t, store, "example.com")
 	flagPath := filepath.Join(root, "hook.failed")
 	logPath := filepath.Join(root, "hook.log")
-	t.Setenv("GIBCERT_TEST_HOOK_FLAG", flagPath)
-	t.Setenv("GIBCERT_TEST_HOOK_LOG", logPath)
 	cert := &config.Certificate{
 		Name: "example.com",
 		Deploys: []*config.Deploy{{
 			Name:      "local",
 			Fullchain: filepath.Join(root, "deploy", "fullchain.pem"),
 			Key:       filepath.Join(root, "deploy", "privkey.pem"),
-			After:     `if [ ! -f "$GIBCERT_TEST_HOOK_FLAG" ]; then touch "$GIBCERT_TEST_HOOK_FLAG"; exit 23; fi; printf '%s' "$GIBCERT_CHANGED" > "$GIBCERT_TEST_HOOK_LOG"`,
+			After:     `if [ ! -f '` + flagPath + `' ]; then touch '` + flagPath + `'; exit 23; fi; printf '%s' "$GIBCERT_CHANGED" > '` + logPath + `'`,
 		}},
 	}
 
 	if _, err := Deploy(cert, store, os.Stdout); err == nil {
 		t.Fatal("first Deploy got nil error, want hook failure")
 	}
-	if _, err := store.LoadCertMeta("example.com"); !os.IsNotExist(err) {
-		t.Fatalf("metadata after failed hook error = %v, want not exist", err)
+	if st, err := store.LoadCertDeployState("example.com"); err != nil || len(st.Deploys) != 0 {
+		t.Fatalf("deploy state after failed hook = %+v, %v; want empty", st, err)
 	}
 
 	results, err := Deploy(cert, store, os.Stdout)
@@ -222,12 +221,12 @@ func TestDeployRetriesHookWhenPreviousHookFailed(t *testing.T) {
 	if got := string(hook); got != "fullchain,key" {
 		t.Fatalf("retry hook changed got %q, want fullchain,key", got)
 	}
-	meta, err := store.LoadCertMeta("example.com")
+	state, err := store.LoadCertDeployState("example.com")
 	if err != nil {
-		t.Fatalf("LoadCertMeta: %v", err)
+		t.Fatalf("LoadCertDeployState: %v", err)
 	}
-	if len(meta.Deploys) != 2 {
-		t.Fatalf("deploy metadata entries got %d, want 2", len(meta.Deploys))
+	if len(state.Deploys) != 2 {
+		t.Fatalf("deploy state entries got %d, want 2", len(state.Deploys))
 	}
 }
 
@@ -305,8 +304,9 @@ func TestDeployMissingCanonicalMaterialFailsEarly(t *testing.T) {
 func TestRunReloadExportsEnvironment(t *testing.T) {
 	root := t.TempDir()
 	logPath := filepath.Join(root, "reload.log")
-	t.Setenv("GIBCERT_TEST_RELOAD_LOG", logPath)
-	err := RunReload(`printf '%s|%s|%s' "$GIBCERT_HOOK_API" "$GIBCERT_EVENT" "$GIBCERT_CHANGED_CERTS" > "$GIBCERT_TEST_RELOAD_LOG"`, []string{"a.example", "b.example"})
+	t.Setenv("GIBCERT_TEST_SECRET_LEAK", "must-not-leak")
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/gibcert.service")
+	err := RunReload(`printf '%s|%s|%s|%s|%s' "$GIBCERT_HOOK_API" "$GIBCERT_EVENT" "$GIBCERT_CHANGED_CERTS" "$GIBCERT_TEST_SECRET_LEAK" "$CREDENTIALS_DIRECTORY" > '`+logPath+`'`, []string{"a.example", "b.example"})
 	if err != nil {
 		t.Fatalf("RunReload: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestRunReloadExportsEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(raw); got != "1|reload|a.example,b.example" {
+	if got := string(raw); got != "1|reload|a.example,b.example||" {
 		t.Fatalf("reload env got %q", got)
 	}
 	if err := RunReload("", []string{"ignored.example"}); err != nil {

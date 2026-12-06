@@ -43,7 +43,6 @@ import (
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/plan"
 	"gitfield.org/fsky/gibcert/internal/preflight"
-	"gitfield.org/fsky/gibcert/internal/receive"
 	"gitfield.org/fsky/gibcert/internal/renew"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
@@ -54,7 +53,7 @@ commands:
   help [command]        show usage
   version               print build version information
   check                 parse and validate the config
-  plan                  show what apply would change
+  plan [flags]          show what apply would change
   apply [flags]         reconcile state with config
   issue [flags] <cert>  issue one certificate
   renew [flags]         renew due certificates and reconcile deployments
@@ -63,7 +62,7 @@ commands:
   dns-persist <command> manage dns-persist-01 standing records
   tlsa <command>        manage DANE TLSA records
   ech <command>         manage TLS Encrypted Client Hello (ECH) keys
-  deploy [flags] <cert> deploy stored certificate material to configured targets
+  deploy [flags] [cert] deploy stored certificate/ECH material to configured targets
   host test [NAME...]   check SSH access and deploy permissions on remote hosts
   revoke [flags] <cert> revoke a stored certificate at the CA
   delete [flags] <cert> remove local certificate state, optionally undeploying
@@ -77,11 +76,17 @@ commands:
 global flags:
   --config, -c PATH     path to config file (default: FHS/XDG)
   --state-dir PATH      path to state directory (default: FHS/XDG)
+  --deploy-state-dir PATH
+                        path to deploy tracking state (default: <state-dir>/deploys)
   --log-format FORMAT   log format: text or json (default: text)
   --syslog              also send logs to syslog
 
+plan flags:
+  --no-deploy           omit deploy and hook actions
+
 apply flags:
   --yes                 approve externally visible actions non-interactively
+  --no-deploy           issue/reconcile canonical state without deploying or reloading
 
 issue flags:
   --new-key             force certificate key rotation, even with key.reuse
@@ -89,7 +94,14 @@ issue flags:
 renew flags:
   --max-jitter DURATION sleep up to DURATION before each ACME renewal (default: 5m)
   --no-jitter           disable renewal jitter
+  --no-deploy           renew canonical state without deploying or reloading
   --verbose             print certificates skipped, issued, and deployed
+
+deploy flags:
+  --all                 deploy all configured certificates and ECH blocks
+  --host NAME           only deploy targets installed on host NAME
+  --recheck             with --all, contact every remote host even when records are current
+  --verbose             print up-to-date targets and reload commands
 
 revoke flags:
   --reason REASON       revocation reason (default: unspecified)
@@ -137,23 +149,27 @@ func main() {
 	os.Exit(run())
 }
 
+func newStore(p *paths.Paths) *storage.Store {
+	return storage.NewWithDeployState(p.State, p.DeployState)
+}
+
 func run() int {
-	// "gibcert receive" is the remote end of a cross-machine deploy, run over
-	// ssh. It must come before flag parsing, path resolution, and logging so
-	// that nothing but the JSON response reaches stdout.
-	if len(os.Args) > 1 && os.Args[1] == "receive" {
-		if len(os.Args) != 2 {
-			fmt.Fprintln(os.Stderr, "gibcert receive: takes no arguments")
-			return 2
-		}
-		return receive.Serve(os.Stdin, os.Stdout, os.Stderr)
+	// "__standalone" runs an isolated HTTP-01 or TLS-ALPN-01 challenge
+	// listener in a child process with a minimal environment and without
+	// loading configuration, paths, or private keys.
+	if len(os.Args) > 1 && os.Args[1] == "__standalone" {
+		return challenge.RunStandaloneHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	}
-	var configPath, stateDir string
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		challenge.SetStandaloneHelper(exe, "__standalone")
+	}
+	var configPath, stateDir, deployStateDir string
 	var logFormat string
 	var useSyslog bool
 	flag.StringVar(&configPath, "config", "", "path to config file")
 	flag.StringVar(&configPath, "c", "", "shorthand for --config")
 	flag.StringVar(&stateDir, "state-dir", "", "path to state directory")
+	flag.StringVar(&deployStateDir, "deploy-state-dir", "", "path to deploy tracking state directory")
 	flag.StringVar(&logFormat, "log-format", "text", "log format: text or json")
 	flag.BoolVar(&useSyslog, "syslog", false, "also send logs to syslog")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
@@ -182,7 +198,7 @@ func run() int {
 		return cmdCompletion(args[1:])
 	}
 
-	p, err := paths.Resolve(paths.Overrides{Config: configPath, State: stateDir})
+	p, err := paths.Resolve(paths.Overrides{Config: configPath, State: stateDir, DeployState: deployStateDir})
 	if err != nil {
 		logError(err)
 		return 1
@@ -257,13 +273,13 @@ func cmdHelp(args []string) int {
 	case "check":
 		fmt.Println("usage: gibcert check")
 	case "plan":
-		fmt.Println("usage: gibcert plan")
+		fmt.Println("usage: gibcert plan [--no-deploy]")
 	case "apply":
-		fmt.Println("usage: gibcert apply [--yes]")
+		fmt.Println("usage: gibcert apply [--yes] [--no-deploy]")
 	case "issue":
 		fmt.Println("usage: gibcert issue [--new-key] <certificate>")
 	case "renew":
-		fmt.Println("usage: gibcert renew [--max-jitter DURATION] [--no-jitter] [--verbose]")
+		fmt.Println("usage: gibcert renew [--max-jitter DURATION] [--no-jitter] [--no-deploy] [--verbose]")
 	case "account":
 		fmt.Println(accountUsage)
 	case "ca":
@@ -276,7 +292,7 @@ func cmdHelp(args []string) int {
 	case "ech":
 		fmt.Println(echUsage)
 	case "deploy":
-		fmt.Println("usage: gibcert deploy [--host NAME] <certificate>")
+		fmt.Println("usage: gibcert deploy [--all] [--host NAME] [--recheck] [--verbose] [<certificate>]")
 	case "host":
 		fmt.Println("usage: gibcert host test [NAME...]")
 	case "revoke":
@@ -351,7 +367,7 @@ func cmdAccountRotateKey(p *paths.Paths, name string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -387,7 +403,7 @@ func cmdCA(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	switch args[0] {
 	case "list":
 		if len(args) != 1 {
@@ -589,7 +605,7 @@ func cmdDNSPersist(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	switch args[0] {
 	case "install":
 		return cmdDNSPersistInstall(cfg, store, args[1:])
@@ -805,7 +821,7 @@ func cmdTLSA(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -1078,8 +1094,19 @@ func cmdCheck(p *paths.Paths) int {
 }
 
 func cmdPlan(p *paths.Paths, args []string) int {
-	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "usage: gibcert plan")
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert plan [--no-deploy]") }
+	noDeploy := false
+	fs.BoolVar(&noDeploy, "no-deploy", false, "omit deploy and hook actions")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
 		return 2
 	}
 	cfg, err := loadCfg(p)
@@ -1087,7 +1114,7 @@ func cmdPlan(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -1099,7 +1126,7 @@ func cmdPlan(p *paths.Paths, args []string) int {
 	}
 	defer lk.Release()
 
-	pl, err := plan.Compute(cfg, store, time.Now())
+	pl, err := plan.ComputeWithOptions(cfg, store, time.Now(), plan.Options{NoDeploy: noDeploy})
 	if err != nil {
 		logError(err)
 		return 1
@@ -1126,14 +1153,19 @@ func printPlan(pl plan.Plan) {
 func cmdApply(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert apply [--yes]") }
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert apply [--yes] [--no-deploy]") }
 	yes := false
+	noDeploy := false
 	fs.BoolVar(&yes, "yes", false, "approve externally visible actions")
+	fs.BoolVar(&noDeploy, "no-deploy", false, "issue/reconcile canonical state without deploying or reloading")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: gibcert apply [--yes]")
+		fs.Usage()
 		return 2
 	}
 
@@ -1142,7 +1174,7 @@ func cmdApply(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -1154,7 +1186,20 @@ func cmdApply(p *paths.Paths, args []string) int {
 	}
 	defer lk.Release()
 
-	pl, err := plan.Compute(cfg, store, time.Now())
+	if !noDeploy {
+		if err := store.InitDeployState(); err != nil {
+			logError(err)
+			return 1
+		}
+		dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		defer dlk.Release()
+	}
+
+	pl, err := plan.ComputeWithOptions(cfg, store, time.Now(), plan.Options{NoDeploy: noDeploy})
 	if err != nil {
 		logError(err)
 		return 1
@@ -1242,24 +1287,27 @@ func cmdApply(p *paths.Paths, args []string) int {
 				}
 			}
 		}
-		results, err := deploy.Deploy(cert, store, os.Stdout, deployOptions(cfg)...)
-		printDeployResults(results, false)
-		if anyChanged(results) {
-			reloads.add(cert)
-		}
-		if err != nil {
-			logError(fmt.Errorf("%s: %w", cert.Name, withRemoteHint(err)))
-			outcomes[cert.Name] = runFailed
-			failed = true
-			continue
+		if !noDeploy {
+			results, err := deploy.Deploy(cert, store, os.Stdout, deployOptions(cfg)...)
+			printDeployResults(results, false)
+			if anyChanged(results) {
+				reloads.add(cert)
+			}
+			if err != nil {
+				logError(fmt.Errorf("%s: %w", cert.Name, withRemoteHint(err)))
+				outcomes[cert.Name] = runFailed
+				failed = true
+				continue
+			}
 		}
 		outcomes[cert.Name] = runOK
 	}
 	for _, e := range cfg.ECHs {
 		res, err := reconcileConfiguredECH(ctx, cfg, store, e, echReconcileCLIOpts{
-			out:     os.Stdout,
-			verbose: true,
-			reloads: reloads,
+			out:      os.Stdout,
+			verbose:  true,
+			noDeploy: noDeploy,
+			reloads:  reloads,
 		})
 		if err != nil {
 			logError(fmt.Errorf("ech %s: %w", e.Name, withRemoteHint(err)))
@@ -1268,8 +1316,10 @@ func cmdApply(p *paths.Paths, args []string) int {
 		}
 		printECHReconcileSummary(os.Stdout, e.Name, res, false)
 	}
-	if errs := reloads.flush(true); len(errs) > 0 {
-		failed = true
+	if !noDeploy {
+		if errs := reloads.flush(true); len(errs) > 0 {
+			failed = true
+		}
 	}
 	if failed {
 		return 1
@@ -1464,7 +1514,7 @@ func cmdIssue(p *paths.Paths, args []string) int {
 		return 1
 	}
 
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -1491,19 +1541,24 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("renew", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gibcert renew [--max-jitter DURATION] [--no-jitter] [--verbose]")
+		fmt.Fprintln(os.Stderr, "usage: gibcert renew [--max-jitter DURATION] [--no-jitter] [--no-deploy] [--verbose]")
 	}
 	maxJitter := defaultRenewalJitter
 	noJitter := false
+	noDeploy := false
 	verbose := false
 	fs.DurationVar(&maxJitter, "max-jitter", maxJitter, "sleep up to duration before each ACME renewal")
 	fs.BoolVar(&noJitter, "no-jitter", false, "disable renewal jitter")
+	fs.BoolVar(&noDeploy, "no-deploy", false, "renew canonical state without deploying or reloading")
 	fs.BoolVar(&verbose, "verbose", false, "print renewal and deployment activity")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: gibcert renew [--max-jitter DURATION] [--no-jitter] [--verbose]")
+		fs.Usage()
 		return 2
 	}
 	if maxJitter < 0 {
@@ -1517,10 +1572,16 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		return 1
 	}
 
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
+	}
+	if !noDeploy {
+		if err := store.InitDeployState(); err != nil {
+			logError(err)
+			return 1
+		}
 	}
 
 	// Refresh ACME Renewal Information before deciding what is due. This makes
@@ -1552,7 +1613,7 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	now := time.Now()
 	for _, cert := range order {
 		d := renew.ShouldRenew(cfg, cert, store, now)
-		if d.Due || len(cert.Deploys) != 0 || renew.TLSAReconcileReason(cert, store) != "" {
+		if d.Due || (!noDeploy && len(cert.Deploys) != 0) || renew.TLSAReconcileReason(cert, store) != "" {
 			work = append(work, renewalWork{cert: cert, due: d.Due})
 		}
 		if verbose && !d.Due {
@@ -1672,24 +1733,37 @@ func cmdRenew(p *paths.Paths, args []string) int {
 			}
 		}
 
-		results, err := deploy.Deploy(cert, store, out, deployOptions(cfg)...)
-		printDeployResults(results, verbose)
-		if err != nil {
+		if !noDeploy {
+			dlk, derr := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+			if derr != nil {
+				errs = append(errs, fmt.Errorf("%s: deploy lock: %w", cert.Name, derr))
+				logError(errs[len(errs)-1])
+				if decision.Due {
+					outcomes[cert.Name] = runFailed
+				}
+				releaseLock(lk)
+				continue
+			}
+			results, err := deploy.Deploy(cert, store, out, deployOptions(cfg)...)
+			releaseLock(dlk)
+			printDeployResults(results, verbose)
+			if err != nil {
+				if anyChanged(results) {
+					reloads.add(cert)
+				}
+				errs = append(errs, fmt.Errorf("%s: deploy: %w", cert.Name, withRemoteHint(err)))
+				logError(errs[len(errs)-1])
+				// Only a certificate issued this run can fail its dependents; a
+				// valid certificate whose deploy failed still satisfies them.
+				if decision.Due {
+					outcomes[cert.Name] = runFailed
+				}
+				releaseLock(lk)
+				continue
+			}
 			if anyChanged(results) {
 				reloads.add(cert)
 			}
-			errs = append(errs, fmt.Errorf("%s: deploy: %w", cert.Name, withRemoteHint(err)))
-			logError(errs[len(errs)-1])
-			// Only a certificate issued this run can fail its dependents; a
-			// valid certificate whose deploy failed still satisfies them.
-			if decision.Due {
-				outcomes[cert.Name] = runFailed
-			}
-			releaseLock(lk)
-			continue
-		}
-		if anyChanged(results) {
-			reloads.add(cert)
 		}
 		outcomes[cert.Name] = runOK
 		releaseLock(lk)
@@ -1698,8 +1772,20 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		lk, err = lock.Acquire(store.LockPath(), 5*time.Second)
 		if err != nil {
 			logError(err)
-			reloads.flush(verbose)
+			if !noDeploy {
+				reloads.flush(verbose)
+			}
 			return 1
+		}
+		var dlk *lock.Lock
+		if !noDeploy {
+			dlk, err = lock.Acquire(store.DeployLockPath(), 5*time.Second)
+			if err != nil {
+				releaseLock(lk)
+				logError(err)
+				reloads.flush(verbose)
+				return 1
+			}
 		}
 		out := io.Discard
 		if verbose {
@@ -1710,9 +1796,13 @@ func cmdRenew(p *paths.Paths, args []string) int {
 			out:          out,
 			verbose:      verbose,
 			showUpToDate: verbose,
+			noDeploy:     noDeploy,
 			reloads:      reloads,
 		})
 		cancel()
+		if dlk != nil {
+			releaseLock(dlk)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("ech %s: %w", e.Name, withRemoteHint(err)))
 			logError(errs[len(errs)-1])
@@ -1723,7 +1813,9 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	}
 	// Coalesced reloads run once, after issuance and deployment work completes
 	// (outside the per-certificate locks).
-	errs = append(errs, reloads.flush(verbose)...)
+	if !noDeploy {
+		errs = append(errs, reloads.flush(verbose)...)
+	}
 	if len(errs) > 0 {
 		return 1
 	}
@@ -2082,7 +2174,7 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		logError(cfgErr)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -2180,7 +2272,7 @@ func cmdDelete(p *paths.Paths, args []string) int {
 	}
 
 	cfg, cfgErr := loadCfg(p)
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -2275,7 +2367,7 @@ func cmdRename(p *paths.Paths, args []string) int {
 		return 2
 	}
 
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1
@@ -2311,6 +2403,10 @@ func cmdRename(p *paths.Paths, args []string) int {
 			return 1
 		}
 	}
+	if err := store.RenameCertDeployState(oldName, newName); err != nil {
+		logError(err)
+		return 1
+	}
 
 	fmt.Printf("%s: renamed to %s\n", oldName, newName)
 
@@ -2329,7 +2425,7 @@ func cmdList(p *paths.Paths, args []string) int {
 		return 2
 	}
 	cfg, cfgErr := loadCfg(p)
-	store := storage.New(p.State)
+	store := newStore(p)
 	if cfgErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: config unavailable (%v); showing storage-only view\n", cfgErr)
 	}
@@ -2438,7 +2534,7 @@ func cmdShow(p *paths.Paths, args []string) int {
 		logError(err)
 		return 2
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	cfg, err := loadCfg(p)
 	if err != nil {
 		return cmdShowOrphaned(store, args[0])
@@ -2708,7 +2804,7 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 		"fullchain": paths.Fullchain,
 		"key":       paths.Key,
 	}
-	meta, _ := loadCertMetaSoft(store, cert.Name)
+	deployState, _ := store.LoadCertDeployState(cert.Name)
 	var statuses []deployPathStatus
 	for _, d := range cert.Deploys {
 		items := []struct {
@@ -2732,12 +2828,12 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 					Path:   it.path,
 					Status: "unknown",
 				}
-				rec := findDeployRecord(meta, d.Name, host, it.kind, it.path)
+				rec := findDeployRecord(deployState, d.Name, host, it.kind, it.path)
 				if rec != nil {
 					st.At = rec.At
 				}
 				if host != "" {
-					statuses = append(statuses, remoteDeployStatus(st, rec, findDeployFailure(meta, d.Name, host), sources[it.kind]))
+					statuses = append(statuses, remoteDeployStatus(st, rec, findDeployFailure(deployState, d.Name, host), sources[it.kind]))
 					continue
 				}
 				src, err := os.ReadFile(sources[it.kind])
@@ -2805,12 +2901,12 @@ func remoteDeployStatus(st deployPathStatus, rec *storage.CertDeployMeta, failur
 	return st
 }
 
-func findDeployRecord(meta *storage.CertMeta, target, host, kind, path string) *storage.CertDeployMeta {
-	if meta == nil {
+func findDeployRecord(state *storage.DeployState, target, host, kind, path string) *storage.CertDeployMeta {
+	if state == nil {
 		return nil
 	}
-	for i := range meta.Deploys {
-		rec := &meta.Deploys[i]
+	for i := range state.Deploys {
+		rec := &state.Deploys[i]
 		if rec.Target == target && rec.Host == host && rec.Kind == kind && rec.Path == path {
 			return rec
 		}
@@ -2818,12 +2914,12 @@ func findDeployRecord(meta *storage.CertMeta, target, host, kind, path string) *
 	return nil
 }
 
-func findDeployFailure(meta *storage.CertMeta, target, host string) *storage.CertDeployFailure {
-	if meta == nil {
+func findDeployFailure(state *storage.DeployState, target, host string) *storage.CertDeployFailure {
+	if state == nil {
 		return nil
 	}
-	for i := range meta.DeployFailures {
-		f := &meta.DeployFailures[i]
+	for i := range state.Failures {
+		f := &state.Failures[i]
 		if f.Target == target && f.Host == host {
 			return f
 		}
@@ -2942,59 +3038,132 @@ func cmdDeploy(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gibcert deploy [--host NAME] <certificate>")
+		fmt.Fprintln(os.Stderr, "usage: gibcert deploy [--all] [--host NAME] [--recheck] [--verbose] [<certificate>]")
 	}
+	all := false
 	hostName := ""
+	recheck := false
+	verbose := false
+	fs.BoolVar(&all, "all", false, "deploy all configured certificates and ECH blocks")
 	fs.StringVar(&hostName, "host", "", "only deploy to targets installed on this host")
+	fs.BoolVar(&recheck, "recheck", false, "with --all, contact every remote host even when records are current")
+	fs.BoolVar(&verbose, "verbose", false, "print up-to-date targets and reload commands")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() != 1 {
+	if all == (fs.NArg() > 0) || fs.NArg() > 1 {
 		fs.Usage()
 		return 2
 	}
-	if err := validateCertificateArg(fs.Arg(0)); err != nil {
-		logError(err)
-		return 2
+	if !all {
+		if err := validateCertificateArg(fs.Arg(0)); err != nil {
+			logError(err)
+			return 2
+		}
 	}
 	cfg, err := loadCfg(p)
 	if err != nil {
 		logError(err)
 		return 1
 	}
-	cert, err := findCert(cfg, fs.Arg(0))
-	if err != nil {
+	if hostName != "" && cfg.FindHost(hostName) == nil {
+		logError(fmt.Errorf("unknown host %q", hostName))
+		return 1
+	}
+
+	// Deployment only writes to deploy-state-dir (and takes its own lock), so
+	// a separate deployer user can run with read-only access to state-dir.
+	store := newStore(p)
+	if err := store.InitDeployState(); err != nil {
 		logError(err)
 		return 1
 	}
-	opts := append(deployOptions(cfg), deploy.RecheckRemote())
-	if hostName != "" {
-		if cfg.FindHost(hostName) == nil {
-			logError(fmt.Errorf("unknown host %q", hostName))
-			return 1
-		}
-		if !certInstallsOnHost(cert, hostName) {
-			logError(fmt.Errorf("%s: no deploy target installs on host %q", cert.Name, hostName))
-			return 1
-		}
-		opts = append(opts, deploy.OnlyHost(hostName))
-	}
-
-	store := storage.New(p.State)
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
 	if err != nil {
 		logError(err)
 		return 1
 	}
 	defer lk.Release()
 
-	results, err := deploy.Deploy(cert, store, os.Stdout, opts...)
-	printDeployResults(results, true)
+	if !all {
+		cert, err := findCert(cfg, fs.Arg(0))
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		opts := append(deployOptions(cfg), deploy.RecheckRemote())
+		if hostName != "" {
+			if !certInstallsOnHost(cert, hostName) {
+				logError(fmt.Errorf("%s: no deploy target installs on host %q", cert.Name, hostName))
+				return 1
+			}
+			opts = append(opts, deploy.OnlyHost(hostName))
+		}
+		results, err := deploy.Deploy(cert, store, os.Stdout, opts...)
+		printDeployResults(results, true)
+		if err != nil {
+			logError(withRemoteHint(err))
+			return 1
+		}
+		return 0
+	}
+
+	ordered, err := config.OrderCertificates(cfg.Certificates)
 	if err != nil {
-		logError(withRemoteHint(err))
+		logError(err)
+		return 1
+	}
+	baseOpts := deployOptions(cfg)
+	if recheck {
+		baseOpts = append(baseOpts, deploy.RecheckRemote())
+	}
+	if hostName != "" {
+		baseOpts = append(baseOpts, deploy.OnlyHost(hostName))
+	}
+
+	out := io.Writer(os.Stdout)
+	reloads := newReloadQueue()
+	var errs []error
+	matched := 0
+	for _, cert := range ordered {
+		if len(cert.Deploys) == 0 {
+			continue
+		}
+		if hostName != "" && !certInstallsOnHost(cert, hostName) {
+			continue
+		}
+		matched++
+		if renew.StoredKeyTLSAUnpublished(cert, store) {
+			err := fmt.Errorf("%s: %s", cert.Name, tlsaUnpublishedDeploySkip)
+			errs = append(errs, err)
+			logError(err)
+			continue
+		}
+		results, err := deploy.Deploy(cert, store, out, baseOpts...)
+		printDeployResults(results, verbose)
+		if hostName == "" && anyChanged(results) {
+			reloads.add(cert)
+		}
+		if err != nil {
+			err = fmt.Errorf("%s: deploy: %w", cert.Name, withRemoteHint(err))
+			errs = append(errs, err)
+			logError(err)
+		}
+	}
+	echMatched, echErrs := deployAllECHs(cfg, store, hostName, recheck, verbose, reloads, out)
+	matched += echMatched
+	errs = append(errs, echErrs...)
+	if hostName != "" && matched == 0 {
+		logError(fmt.Errorf("no deploy target installs on host %q", hostName))
+		return 1
+	}
+	if hostName == "" {
+		errs = append(errs, reloads.flush(verbose)...)
+	}
+	if len(errs) > 0 {
 		return 1
 	}
 	return 0
@@ -3277,7 +3446,7 @@ func cmdImportLego(p *paths.Paths, args []string) int {
 }
 
 func runImport(p *paths.Paths, dryRun bool, fn func(*storage.Store) ([]importer.Result, error)) int {
-	store := storage.New(p.State)
+	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
 		return 1

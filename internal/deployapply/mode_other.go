@@ -13,15 +13,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build windows
+//go:build !windows
 
-package deploy
+package deployapply
 
 import "io/fs"
 
 // ModeDiffers reports whether a file with permission bits have needs a chmod
-// to get want. Windows keeps only the read-only attribute, which the owner
-// write bit maps to, so the other bits never count.
+// to get want.
 func ModeDiffers(have, want fs.FileMode) bool {
-	return have&0o200 != want&0o200
+	return have != want
 }

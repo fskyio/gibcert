@@ -231,7 +231,7 @@ For ACME certificates, gibcert also consults ACME Renewal Information (ARI, RFC 
 
 ACME renewals sleep for a random duration up to 5 minutes before each renewal. This spreads load when many machines renew at the same time. Use `--no-jitter` to disable this or `--max-jitter 30m` to choose another maximum. Local CA renewals do not jitter.
 
-See [Systemd Setup](systemd.md) for the shipped service and timer examples.
+See [Systemd Setup](systemd.md) for the shipped service and timer examples, including the two-phase setup that runs `gibcert renew --no-deploy` and `gibcert deploy --all` in separate systemd services with read-only canonical state on the deployer.
 
 ## Inspect State
 
@@ -276,10 +276,11 @@ Force a new certificate key:
 gibcert issue --new-key example.com
 ```
 
-Deploy already stored material:
+Deploy already stored material for one certificate, or reconcile all configured certificate and ECH deploys:
 
 ```sh
 gibcert deploy example.com
+gibcert deploy --all
 ```
 
 Revoke an ACME certificate:
@@ -373,6 +374,8 @@ ech/<name>/meta.json
 ```
 
 Unlike certificate keys, expired ECH private keys are deleted from canonical state (never archived) once their retiring grace period elapses and all deploy targets have been updated, preserving forward secrecy.
+
+Deploy tracking state and `deploy.lock` live in `--deploy-state-dir` (default `<state-dir>/deploys`), separated from canonical issuer state so `gibcert deploy` and `gibcert ech deploy` can run against a read-only `--state-dir`.
 
 ## Importing Existing Certificates
 

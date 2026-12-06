@@ -319,7 +319,7 @@ func saveRemoteRecords(t *testing.T, cfg *config.Config, store *storage.Store, f
 		t.Fatal(err)
 	}
 	if err := store.SaveCertMeta("example.com", storage.CertMeta{
-		Name: "example.com", Deploys: req.Records("web1", time.Now()), DeployFailures: failures,
+		Name: "example.com", Deploys: deploy.RequestRecords(req, "web1", time.Now()), DeployFailures: failures,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestComputeLocalHooksOnlyWhenTheyRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveCertMeta("example.com", storage.CertMeta{Name: "example.com", Deploys: req.Records("", time.Now())}); err != nil {
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{Name: "example.com", Deploys: deploy.RequestRecords(req, "", time.Now())}); err != nil {
 		t.Fatal(err)
 	}
 	local.Mode = modePtr(0o640)

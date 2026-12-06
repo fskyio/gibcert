@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/storage"
@@ -74,34 +73,52 @@ func NewECHRequest(echName string, d *config.ECHDeploy, m ECHMaterial) Request {
 }
 
 // RecordedECHOnHost summarizes the recorded remote deploy state of r on host.
-func RecordedECHOnHost(meta *storage.ECHMeta, r Request, host string) HostRecord {
-	if meta == nil {
+func RecordedECHOnHost(st *storage.DeployState, r Request, host string) HostRecord {
+	if st == nil {
 		return recordedOnHostSlices(nil, nil, r, host)
 	}
-	return recordedOnHostSlices(meta.Deploys, meta.DeployFailures, r, host)
+	return recordedOnHostSlices(st.Deploys, st.Failures, r, host)
 }
 
-// UnseenECHKinds returns the kinds of r that meta does not record as already
+// UnseenECHKinds returns the kinds of r that st does not record as already
 // installed, with identical content, on host.
-func UnseenECHKinds(meta *storage.ECHMeta, r Request, host string) []string {
-	if meta == nil {
+func UnseenECHKinds(st *storage.DeployState, r Request, host string) []string {
+	if st == nil {
 		return unseenKindsSlice(nil, r, host)
 	}
-	return unseenKindsSlice(meta.Deploys, r, host)
+	return unseenKindsSlice(st.Deploys, r, host)
+}
+
+// ECHMaterialDeployed reports whether st records that every configured local
+// and remote deploy target of e currently holds m with no recorded failure.
+// Two-phase --no-deploy ECH reconciliation uses this to enforce
+// deploy-before-DNS publication across issuer and deployer runs.
+func ECHMaterialDeployed(e *config.ECH, st *storage.DeployState, m ECHMaterial) bool {
+	if st == nil {
+		return len(e.Deploys) == 0
+	}
+	for _, d := range e.Deploys {
+		req := NewECHRequest(e.Name, d, m)
+		for _, host := range ECHHosts(d) {
+			rec := RecordedECHOnHost(st, req, host)
+			if len(rec.Unseen) > 0 || rec.Failure != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // DeployECH installs m for every deploy target of e (local and remote),
-// recording deploy outcomes and remote failures in ech/<name>/meta.json.
+// recording deploy outcomes and remote failures in the separate deploy state.
 func DeployECH(e *config.ECH, store *storage.Store, m ECHMaterial, out io.Writer, opts ...Option) ([]Result, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
-	meta, err := store.LoadECHMeta(e.Name)
-	if errors.Is(err, os.ErrNotExist) {
-		meta = &storage.ECHMeta{Name: e.Name}
-	} else if err != nil {
-		return nil, fmt.Errorf("load ech metadata: %w", err)
+	state, err := store.LoadECHDeployState(e.Name)
+	if err != nil {
+		return nil, fmt.Errorf("load ech deploy state: %w", err)
 	}
 
 	var results []Result
@@ -117,7 +134,7 @@ func DeployECH(e *config.ECH, store *storage.Store, m ECHMaterial, out io.Writer
 				continue
 			}
 			if host == "" {
-				req.Unseen = unseenKindsSlice(meta.Deploys, req, host)
+				req.Unseen = unseenKindsSlice(state.Deploys, req, host)
 				r, err := Apply(req, ApplyOptions{Out: out})
 				if err != nil {
 					if len(r.Changed) > 0 {
@@ -126,9 +143,9 @@ func DeployECH(e *config.ECH, store *storage.Store, m ECHMaterial, out io.Writer
 					return stop(fmt.Errorf("deploy %q: %w", d.Name, err))
 				}
 				results = append(results, r)
-				upsertDeployRecordsSlice(&meta.Deploys, req.Records("", timeNow()))
-				if err := store.SaveECHMeta(e.Name, *meta); err != nil {
-					return stop(fmt.Errorf("deploy %q: save metadata: %w", d.Name, err))
+				upsertDeployRecordsSlice(&state.Deploys, RequestRecords(req, "", timeNow()))
+				if err := store.SaveECHDeployState(e.Name, *state); err != nil {
+					return stop(fmt.Errorf("deploy %q: save deploy state: %w", d.Name, err))
 				}
 				continue
 			}
@@ -137,7 +154,7 @@ func DeployECH(e *config.ECH, store *storage.Store, m ECHMaterial, out io.Writer
 			if o.remote == nil || !ok {
 				return stop(fmt.Errorf("deploy %q: host %q is not available for remote deploy", d.Name, host))
 			}
-			recorded := RecordedECHOnHost(meta, req, host)
+			recorded := RecordedECHOnHost(state, req, host)
 			if !o.recheck && recorded.Current() {
 				results = append(results, Result{Target: d.Name, Host: host})
 				continue
@@ -152,17 +169,17 @@ func DeployECH(e *config.ECH, store *storage.Store, m ECHMaterial, out io.Writer
 				}
 				err = fmt.Errorf("deploy %q on host %q: %w", d.Name, host, err)
 				remoteErrs = append(remoteErrs, err)
-				noteFailureSlice(&meta.DeployFailures, d.Name, host, err, now)
-				if serr := store.SaveECHMeta(e.Name, *meta); serr != nil {
-					remoteErrs = append(remoteErrs, fmt.Errorf("deploy %q on host %q: save metadata: %w", d.Name, host, serr))
+				noteFailureSlice(&state.Failures, d.Name, host, err, now)
+				if serr := store.SaveECHDeployState(e.Name, *state); serr != nil {
+					remoteErrs = append(remoteErrs, fmt.Errorf("deploy %q on host %q: save deploy state: %w", d.Name, host, serr))
 				}
 				continue
 			}
 			results = append(results, r)
-			clearFailureSlice(&meta.DeployFailures, d.Name, host)
-			upsertDeployRecordsSlice(&meta.Deploys, req.Records(host, now))
-			if err := store.SaveECHMeta(e.Name, *meta); err != nil {
-				remoteErrs = append(remoteErrs, fmt.Errorf("deploy %q on host %q: save metadata: %w", d.Name, host, err))
+			clearFailureSlice(&state.Failures, d.Name, host)
+			upsertDeployRecordsSlice(&state.Deploys, RequestRecords(req, host, now))
+			if err := store.SaveECHDeployState(e.Name, *state); err != nil {
+				remoteErrs = append(remoteErrs, fmt.Errorf("deploy %q on host %q: save deploy state: %w", d.Name, host, err))
 			}
 		}
 	}

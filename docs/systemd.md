@@ -84,4 +84,29 @@ It also applies several hardening options. Adjust the service if your deploy hoo
 
 ## Remote Deploy
 
-Deploy targets with `host` run `ssh` as a child of the service. The `identity-file` and `known-hosts` files must be readable by the user the service runs as, and that user's `HOME` determines which `~/.ssh/config` ssh reads. The shipped unit sets `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, which permits outbound ssh connections. See [Remote deploy](remote-deploy.md).
+Deploy targets with `host` run `ssh` as a child of the service, invoking `gibcert-receive` on each remote target. The `identity-file` and `known-hosts` files must be readable by the user the service runs as, and that user's `HOME` determines which `~/.ssh/config` ssh reads. The shipped unit sets `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, which permits outbound ssh connections. Subprocess environments are scrubbed so `CREDENTIALS_DIRECTORY` is never inherited by `ssh` or deploy hooks. See [Remote deploy](remote-deploy.md).
+
+## Privilege-Separated Two-Phase Setup
+
+If you want to keep ACME/DNS credentials and account/CA signing keys out of the process that writes `/etc` service paths, reloads services, or holds SSH deploy keys, split issuance and deployment into two units using `--no-deploy`, `--deploy-state-dir`, and `gibcert deploy --all`:
+
+1. **Issuer unit (`gibcert-issue.service`)**: runs as a dedicated unprivileged user (`User=gibcert`) with `LoadCredential=` for DNS/EAB secrets, write access only to `/var/lib/gibcert`, and zero deploy/SSH/reload privileges:
+
+   ```ini
+   [Service]
+   Type=oneshot
+   User=gibcert
+   ExecStart=/usr/bin/gibcert --config /etc/gibcert/gibcert.scfg --state-dir /var/lib/gibcert --deploy-state-dir /var/lib/gibcert-deploy renew --no-deploy --verbose
+   ```
+
+2. **Deployer unit (`gibcert-deploy.service`)**: runs without DNS/EAB credentials, with **read-only** access to `/var/lib/gibcert` (`ReadOnlyPaths=/var/lib/gibcert`) and write access to `/var/lib/gibcert-deploy` (`StateDirectory=gibcert-deploy`), plus the deploy target paths, SSH deploy key, or reload privileges:
+
+   ```ini
+   [Service]
+   Type=oneshot
+   ReadOnlyPaths=/var/lib/gibcert
+   StateDirectory=gibcert-deploy
+   ExecStart=/usr/bin/gibcert --config /etc/gibcert/gibcert.scfg --state-dir /var/lib/gibcert --deploy-state-dir /var/lib/gibcert-deploy deploy --all --verbose
+   ```
+
+Deploy tracking state (`certs/*.json`, `ech/*.json`, and `deploy.lock`) lives inside `--deploy-state-dir`, so `gibcert deploy --all` never writes to `--state-dir`. For ECH blocks with both `deploy` and `dns` targets, `renew --no-deploy` holds back DNS publication for a newly staged key until `gibcert deploy --all` records all deploy targets updated, and the next `renew --no-deploy` (or `ech reconcile --no-deploy --all`) publishes DNS and promotes the key.

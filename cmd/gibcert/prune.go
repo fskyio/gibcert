@@ -26,7 +26,6 @@ import (
 	"gitfield.org/fsky/gibcert/internal/lock"
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/prune"
-	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
 const pruneUsage = "usage: gibcert prune [--certs] [--ech] [--accounts] [--cas] [--account-keys] [--include-valid] [--deactivate] [--except ID]... [--dry-run] [--yes]"
@@ -82,7 +81,7 @@ func cmdPrune(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	store := storage.New(p.State)
+	store := newStore(p)
 	if !dryRun {
 		// A dry run stays read-only. A real run holds the lock from scan to
 		// removal so a concurrent renew cannot change what was reviewed.

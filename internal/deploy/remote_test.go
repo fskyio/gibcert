@@ -90,21 +90,21 @@ func TestDeployKeepsGoingAfterRemoteFailureAndRetriesOnlyThatHost(t *testing.T) 
 		t.Fatalf("results = %v", labels)
 	}
 
-	meta, err := store.LoadCertMeta("example.com")
+	state, err := store.LoadCertDeployState("example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	hosts := map[string]bool{}
-	for _, rec := range meta.Deploys {
+	for _, rec := range state.Deploys {
 		hosts[rec.Host] = true
 	}
 	if !hosts["web1"] || !hosts["web3"] || hosts["web2"] {
 		t.Fatalf("deploy records for hosts %v, want web1 and web3 only", hosts)
 	}
-	if len(meta.DeployFailures) != 1 || meta.DeployFailures[0].Host != "web2" || meta.DeployFailures[0].Target != "web" {
-		t.Fatalf("failures = %+v, want one for web2", meta.DeployFailures)
+	if len(state.Failures) != 1 || state.Failures[0].Host != "web2" || state.Failures[0].Target != "web" {
+		t.Fatalf("failures = %+v, want one for web2", state.Failures)
 	}
-	firstFailure := meta.DeployFailures[0].Since
+	firstFailure := state.Failures[0].Since
 
 	// The next run: web1 and web3 are recorded as current and are not
 	// contacted; web2 is retried and the hook obligation travels with it.
@@ -120,18 +120,18 @@ func TestDeployKeepsGoingAfterRemoteFailureAndRetriesOnlyThatHost(t *testing.T) 
 	if len(results) != 2 || len(results[0].Changed) != 0 || results[1].Label() != "web@web3" {
 		t.Fatalf("results = %+v, want web1 and web3 reported up to date", results)
 	}
-	meta, _ = store.LoadCertMeta("example.com")
-	if !meta.DeployFailures[0].Since.Equal(firstFailure) || !meta.DeployFailures[0].At.After(firstFailure) {
-		t.Fatalf("failure streak = %+v, want Since kept at %v and At advanced", meta.DeployFailures[0], firstFailure)
+	state, _ = store.LoadCertDeployState("example.com")
+	if !state.Failures[0].Since.Equal(firstFailure) || !state.Failures[0].At.After(firstFailure) {
+		t.Fatalf("failure streak = %+v, want Since kept at %v and At advanced", state.Failures[0], firstFailure)
 	}
 
 	remote.fail, remote.calls = nil, nil
 	if _, err := Deploy(cert, store, io.Discard, WithRemote(remote, hostsNamed("web1", "web2", "web3"))); err != nil {
 		t.Fatalf("Deploy after recovery: %v", err)
 	}
-	meta, _ = store.LoadCertMeta("example.com")
-	if len(meta.DeployFailures) != 0 || !slices.Equal(remote.calls, []string{"web2"}) {
-		t.Fatalf("failures = %+v, calls = %v; want web2 alone retried and cleared", meta.DeployFailures, remote.calls)
+	state, _ = store.LoadCertDeployState("example.com")
+	if len(state.Failures) != 0 || !slices.Equal(remote.calls, []string{"web2"}) {
+		t.Fatalf("failures = %+v, calls = %v; want web2 alone retried and cleared", state.Failures, remote.calls)
 	}
 
 	// Nothing is owed anywhere: an unreachable host is not even contacted.
@@ -273,9 +273,9 @@ func TestSameTargetOnLocalAndRemoteKeepsSeparateRecords(t *testing.T) {
 	if _, err := Deploy(cert, store, io.Discard, WithRemote(&fakeRemote{}, hostsNamed("web1"))); err != nil {
 		t.Fatal(err)
 	}
-	meta, _ := store.LoadCertMeta("example.com")
-	if len(meta.Deploys) != 2 {
-		t.Fatalf("records = %+v, want one local and one for web1", meta.Deploys)
+	state, _ := store.LoadCertDeployState("example.com")
+	if len(state.Deploys) != 2 {
+		t.Fatalf("records = %+v, want one local and one for web1", state.Deploys)
 	}
 }
 

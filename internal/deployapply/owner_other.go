@@ -13,12 +13,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows && !plan9
+//go:build !(aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris)
 
-package deploy
+package deployapply
 
-import "os/exec"
+import "os"
 
-func shellCommand(command string) *exec.Cmd {
-	return exec.Command("sh", "-c", command)
+func fileOwnership(_ os.FileInfo) (int, int) {
+	return -1, -1
 }

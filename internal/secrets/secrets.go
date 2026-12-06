@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gitfield.org/fsky/gibcert/internal/subenv"
 )
 
 const (
@@ -100,6 +102,7 @@ func runSecretCommand(ctx context.Context, argv []string) (string, error) {
 	var stdout limitedBuffer
 	stdout.Limit = commandOutputLimit
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
+	cmd.Env = subenv.SecretCommand()
 	cmd.Stdout = &stdout
 	cmd.Stderr = ioDiscard{}
 	if err := cmd.Run(); err != nil {

@@ -221,7 +221,7 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	}
 	cliStr := string(cliHTML)
 	for _, wanted := range []string{
-		`href="../remote-deploy/#gibcert-receive-internal"`,
+		`href="../remote-deploy/#gibcert-receive"`,
 		`class="docs-sidebar"`,
 		`class="docs-toc"`,
 		`>gibcert prune</a>`,

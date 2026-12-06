@@ -823,7 +823,7 @@ This example assumes an unprivileged login user that can write `/etc/nginx/tls/e
 
 ## `host`
 
-Defines a remote machine that deploy targets can install on over SSH. gibcert runs the system `ssh` binary with strict host key checking and no prompts, and starts `gibcert receive` on the remote host. A `host` block that no deploy references is allowed.
+Defines a remote machine that deploy targets can install on over SSH. gibcert runs the system `ssh` binary with strict host key checking and no prompts, and starts `gibcert-receive` on the remote host. A `host` block that no deploy references is allowed.
 
 ```scfg
 host web1 {
@@ -833,7 +833,7 @@ host web1 {
   identity-file /etc/gibcert/deploy_ed25519
   known-hosts /etc/gibcert/known_hosts
   timeout 30s
-  remote-command /usr/local/bin/gibcert
+  remote-command /usr/local/bin/gibcert-receive
 }
 ```
 
@@ -845,7 +845,7 @@ host web1 {
 | `identity-file PATH` | SSH private key. Must be an absolute path. |
 | `known-hosts PATH` | `known_hosts` file used to verify the host key. Must be an absolute path. |
 | `timeout DURATION` | SSH connect timeout. Default `30s`. It does not limit the installation itself. |
-| `remote-command PATH` | Command that runs gibcert on the remote host. Default `gibcert` (looked up on the remote `PATH`). May contain only `A-Za-z0-9_./+-`. |
+| `remote-command PATH` | Command that runs `gibcert-receive` on the remote host. Default `gibcert-receive` (looked up on the remote `PATH`). May contain only `A-Za-z0-9_./+-`. |
 
 Directives not set fall back to `ssh` defaults, including `~/.ssh/config`. Host key verification is strict and never prompts; add the key to the `known_hosts` file beforehand.
 

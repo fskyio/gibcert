@@ -16,6 +16,15 @@ _gibcert() {
     fi
 
     case ${words[1]} in
+    plan)
+        COMPREPLY=($(compgen -W "--no-deploy" -- "$cur"))
+        ;;
+    apply)
+        COMPREPLY=($(compgen -W "--yes --no-deploy" -- "$cur"))
+        ;;
+    renew)
+        COMPREPLY=($(compgen -W "--max-jitter --no-jitter --no-deploy --verbose" -- "$cur"))
+        ;;
     show)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         ;;
@@ -26,7 +35,7 @@ _gibcert() {
         if [[ $prev == --host ]]; then
             COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
         elif [[ $cur == -* ]]; then
-            COMPREPLY=($(compgen -W "--host" -- "$cur"))
+            COMPREPLY=($(compgen -W "--all --host --recheck --verbose" -- "$cur"))
         else
             COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         fi
@@ -85,7 +94,7 @@ _gibcert() {
                 ;;
             reconcile)
                 if [[ $cur == -* ]]; then
-                    COMPREPLY=($(compgen -W "--all" -- "$cur"))
+                    COMPREPLY=($(compgen -W "--all --no-deploy" -- "$cur"))
                 else
                     COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
                 fi
@@ -101,7 +110,7 @@ _gibcert() {
                 if [[ $prev == --host ]]; then
                     COMPREPLY=($(compgen -W "$(gibcert __complete hosts 2>/dev/null)" -- "$cur"))
                 elif [[ $cur == -* ]]; then
-                    COMPREPLY=($(compgen -W "--host" -- "$cur"))
+                    COMPREPLY=($(compgen -W "--all --host --recheck --verbose" -- "$cur"))
                 else
                     COMPREPLY=($(compgen -W "$(gibcert __complete echs 2>/dev/null)" -- "$cur"))
                 fi

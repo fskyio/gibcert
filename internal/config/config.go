@@ -282,7 +282,7 @@ const DefaultHostTimeout = 30 * time.Second
 
 // DefaultHostRemoteCommand is the Host.RemoteCommand applied when none is
 // configured.
-const DefaultHostRemoteCommand = "gibcert"
+const DefaultHostRemoteCommand = "gibcert-receive"
 
 // Host is a remote machine that deploy targets can install material on over
 // SSH. Defined by a top-level "host NAME { ... }" block.

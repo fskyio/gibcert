@@ -165,8 +165,8 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		}
 	}()
 
-	var httpStandalone *challenge.HTTP01Standalone
-	var tlsAlpn *challenge.TLSALPN01Standalone
+	var httpStandalone challenge.HTTP01Responder
+	var tlsAlpn challenge.TLSALPN01Responder
 	switch chType {
 	case "http-01":
 		listen := cert.Challenge.Listen
@@ -174,8 +174,8 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			listen = gc.Listen
 		}
 		if listen != "" {
-			httpStandalone = &challenge.HTTP01Standalone{Listen: listen}
-			if err := httpStandalone.Start(); err != nil {
+			httpStandalone, err = challenge.StartHTTP01Standalone(listen)
+			if err != nil {
 				return fmt.Errorf("http-01 standalone: %w", err)
 			}
 			cleanups = append(cleanups, func() {
@@ -185,8 +185,8 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			})
 		}
 	case "tls-alpn-01":
-		tlsAlpn = &challenge.TLSALPN01Standalone{Listen: cert.Challenge.Listen}
-		if err := tlsAlpn.Start(); err != nil {
+		tlsAlpn, err = challenge.StartTLSALPN01Standalone(cert.Challenge.Listen)
+		if err != nil {
 			return fmt.Errorf("tls-alpn-01 standalone: %w", err)
 		}
 		cleanups = append(cleanups, func() { _ = tlsAlpn.Shutdown() })
@@ -611,7 +611,7 @@ func findCAProfile(cfg *config.Config, name string) *config.CA {
 	return config.CAProfiles(cfg.CAs)[name]
 }
 
-func presentHTTP01(cert *config.Certificate, gc *config.GlobalChallenge, standalone *challenge.HTTP01Standalone, token, keyAuth string) (func(), error) {
+func presentHTTP01(cert *config.Certificate, gc *config.GlobalChallenge, standalone challenge.HTTP01Responder, token, keyAuth string) (func(), error) {
 	if standalone != nil {
 		return standalone.Present(token, keyAuth)
 	}
