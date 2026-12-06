@@ -7,21 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-rc.2] - 2026-12-06
+
+Upgrading from 0.3.0-rc.1 with remote deploy hosts: install the standalone
+`gibcert-receive` binary on each target host and update `authorized_keys`
+forced commands (and any explicit `host.remote-command`) from `gibcert receive`
+to `gibcert-receive`, optionally constraining paths and hooks with
+`--allow-dir`, `--no-hooks`, or `--allow-hook`. Controller and receiver now
+speak protocol version 3.
+
 ### Added
 - `gibcert prune` removes local state the config no longer uses: orphan
   certificates that are expired, revoked, or unreadable (`--certs`, plus
-  still-valid ones with `--include-valid`), unused ACME accounts (`--accounts`),
-  unused local CAs (`--cas`), and superseded account key archives
-  (`--account-keys`). It prints every item with a reason, `--dry-run` previews
-  without touching state, and `--except ID` keeps individual items. Accounts and
-  CAs that a surviving certificate still needs are kept. Account removal is
-  local only unless `--deactivate` is given. `--yes` requires naming at least
-  one category.
+  still-valid ones with `--include-valid`), orphaned ECH state (`--ech`),
+  unused ACME accounts (`--accounts`), unused local CAs (`--cas`), and
+  superseded account key archives (`--account-keys`). It prints every item with
+  a reason, `--dry-run` previews without touching state, and `--except ID` keeps
+  individual items. Accounts and CAs that a surviving certificate still needs
+  are kept. Account removal is local only unless `--deactivate` is given.
+  `--yes` requires naming at least one category.
 - `gibcert account deactivate ACCOUNT` deactivates an ACME account at its CA and
   then deletes its local state. It refuses accounts the config or a stored
   certificate still needs, and keeps the local state unless the CA reports the
   account as deactivated. `gibcert prune --accounts --deactivate` does the same
   for every account it removes.
+- Declarative TLS ECH (Encrypted Client Hello, RFC 9849 / RFC 9934) management
+  via top-level `ech <name>` blocks, `gibcert ech {list,show,reconcile,rotate,deploy,export}`,
+  and integration into `check`, `plan`, `apply`, `renew`, `host test`, and
+  `prune --ech`. Supports `x25519`, `p256`, `p384`, and `mlkem768-x25519` KEMs,
+  deploy-before-DNS rollover to local and remote targets (`.ech` PEM,
+  raw/PEM/base64 `ECHConfigList`, and JSON), fresh unpublished standby keys
+  when no retiring key is active, forward-secret deletion of expired retiring
+  private keys, and DNS `HTTPS`/`SVCB` (RFC 9460) publication in `replace`
+  (including AliasMode) or in-place `patch` mode.
+- `gibdns/draft-02` exec DNS protocol support (`rrset.replace` and
+  `rrset.batch`, with automatic fallback to `gibdns/draft-01`), plus
+  `HTTPS`/`SVCB` support across the `exec`, `powerdns`, and `rfc2136`/`nsupdate`
+  drivers.
+- RFC 9799 ACME support for Tor v3 `.onion` hidden services:
+  `challenge onion-csr-01` (including wildcards), `onion { hs-dir, secret-key, caa }`
+  blocks on certificates and groups, constant-time expanded Ed25519 signing for
+  Tor `hs_ed25519_secret_key` and PKCS#8 keys, optional in-band `onionCAA`
+  finalization payloads, `proxy` routing (`http`, `https`, `socks5`, `socks5h`)
+  on `ca` and `account` blocks, and preflight key-to-address checks plus RFC
+  9799 section 8.9 privacy/CT advisories in `gibcert check`.
+- Standalone zero-dependency `gibcert-receive` binary (and `gibcert-receive(1)`
+  manpage) for remote deploy target hosts, with receiver-side policy flags for
+  `authorized_keys` forced commands: `--allow-dir PATH` (repeatable, resolving
+  parent symlinks to prevent traversal and symlink escapes), `--no-hooks`, and
+  `--allow-hook COMMAND` (repeatable exact-match allowlist).
+- Two-phase privilege-separated issuer/deployer workflow: `--deploy-state-dir`
+  / `GIBCERT_DEPLOY_STATE_DIR` (default `<state-dir>/deploys`, with transparent
+  read fallback from legacy `meta.json`) separates deploy tracking state and
+  `deploy.lock` from canonical issuer state; `--no-deploy` on `plan`, `apply`,
+  `renew`, and `ech reconcile` skips deploys and reloads while preserving ECH
+  deploy-before-DNS ordering; `gibcert deploy` and `gibcert ech deploy` gain
+  `--all`, `--recheck`, and `--verbose` and run against a read-only
+  `--state-dir`.
+- Static project website generator under `site/` (`make site`, `make site-test`).
+
+### Changed
+- **Breaking:** `host.remote-command` now defaults to `gibcert-receive` instead
+  of `gibcert`, and the remote deploy wire protocol is bumped to version 3
+  (adding ECH deploy kinds and digest-only dry-run checks). `gibcert host test`
+  now sends only SHA-256 digests instead of raw private key material over SSH
+  while still enforcing receiver policy and probing filesystem permissions.
+- Scrub child process environments across all spawned helpers (`gibdns`,
+  `nsupdate`, `ssh`, deploy/reload hooks, `secret` commands, and standalone
+  listeners) so ambient credentials, `CREDENTIALS_DIRECTORY`, and `GIBCERT_*`
+  variables do not leak across trust boundaries.
+- Run standalone HTTP-01 and TLS-ALPN-01 challenge listeners inside an
+  ephemeral isolated child process (`gibcert __standalone`) with a minimal
+  environment and no loaded config, state, or private keys, and enforce
+  explicit read/write/idle timeouts and header limits on HTTP-01.
+- Create `accounts/` and `cas/` state directories with mode `0700`.
+- Install `gibcert-receive` and `gibcert-receive(1)` in `make install`, release
+  archives, and Debian packages, and include `ech-nginx.scfg` and
+  `onion-csr-01.scfg` in Debian package examples.
+
+### Removed
+- **Breaking:** `gibcert receive` subcommand; replaced by the standalone
+  `gibcert-receive` binary.
 
 ## [0.3.0-rc.1] - 2026-10-11
 
@@ -200,7 +266,8 @@ certificate.
 - Exec DNS protocol for generic persistent record edits (TLSA, ECH, and future
   DNS-managed material).
 
-[unreleased]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.1...HEAD
+[unreleased]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.2...HEAD
+[0.3.0-rc.2]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.1...v0.3.0-rc.2
 [0.3.0-rc.1]: https://gitfield.org/fsky/gibcert/compare/v0.2.1...v0.3.0-rc.1
 [0.2.1]: https://gitfield.org/fsky/gibcert/compare/v0.2.0...v0.2.1
 [0.2.0]: https://gitfield.org/fsky/gibcert/compare/v0.1.0...v0.2.0
