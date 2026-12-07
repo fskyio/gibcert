@@ -338,6 +338,8 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	for _, wanted := range []string{
 		`class="docs-layout toc-only"`,
 		`class="docs-toc"`,
+		`href="#030---2026-12-07"`,
+		`href="https://gitfield.org/fsky/gibcert/releases/tag/v0.3.0"`,
 		`href="#030-rc2---2026-12-06"`,
 		`href="https://gitfield.org/fsky/gibcert/releases/tag/v0.3.0-rc.2"`,
 		`href="#030-rc1---2026-10-11"`,

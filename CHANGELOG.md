@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Stable `0.3.0` release incorporating everything introduced in `0.3.0-rc.1` and
+`0.3.0-rc.2` (see those entries below for full details of ACME profiles,
+failover, `dns-persist-01`, RFC 9799 `.onion` support, declarative ECH,
+`gibcert prune`, standalone `gibcert-receive`, and two-phase privilege-separated
+deploys), plus post-quantum ML-DSA/ML-KEM support, Go 1.27+ support, stronger
+default key parameters (`p384` / RSA `3072`), an updated vendored ACME client,
+and the security and reliability fixes below.
+
+Upgrading from `0.2.x` or `0.3.0-rc.2`: deploy `mode` values are now parsed
+strictly as octal (leading `0` is optional, e.g. `0640` and `640` are both
+octal; non-octal digits are rejected), and certificates without an explicit
+`key` block default to ECDSA `p384` (set `key { curve p256 }` to stay on
+P-256).
+
 ### Added
 - Post-quantum FIPS 204 ML-DSA key support (`mldsa44`, `mldsa65`, `mldsa87`)
   for certificate and local CA `key` blocks, PKCS#8 key storage, CSR signing,
@@ -31,6 +47,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list (ahead of `hkdf-sha256/aes-128-gcm` and `hkdf-sha256/chacha20-poly1305`).
 - Set `KeyUsageKeyEncipherment` on local CA leaf certificates only for RSA keys
   (leaving `KeyUsageDigitalSignature` for signature-only ECDSA and ML-DSA keys).
+- Rebased the vendored ACME protocol client (`internal/acme/`) onto
+  `github.com/mholt/acmez` `v3.1.7` (picking up nonce deduplication on
+  `newNonce`, rejected-ARI-window error handling, unavailable alternate chain
+  tolerance, `RevokeCertificate` nil-key defaulting, and `dns-persist-01`
+  helpers), plus local fixes preserving `Account.Location` on account updates,
+  bounding HTTP response body reads, and avoiding redundant ARI fetches across
+  alternate chains and `rel="up"` issuers.
+
+### Fixed
+- Prevented a `gibcert-receive --allow-dir` symlink escape via uncleaned `..`
+  path segments, and normalized target paths in `deployapply` before touching
+  the filesystem.
+- Parsed deploy `mode` values strictly as octal so values without a leading `0`
+  (such as `mode 400`) can no longer silently parse as decimal.
+- Validated HTTP-01 challenge tokens against RFC 8555 section 8.1 and refused
+  symlink targets when writing webroot challenge files.
+- Propagated `ca.proxy` when rotating implicit `ca:<name>` ACME account keys.
+- Persisted ECH `--purge-retiring` emergency rotation intent in `ECHMeta` so
+  a retry after a failed deploy or DNS update cannot re-deploy the compromised
+  key.
+- Included `LICENSE` and `NOTICE` in release tarballs and Debian packages,
+  packaged all example configs into `.deb`, and added `openssh-client` to
+  `.deb` `Suggests`.
+- Restricted `PrunePrivateKeyArchives` to timestamped archive filenames so
+  staged `privkey-next.pem` TLSA rollover keys are never deleted.
+- Checked `KeyMatchesSpec` in `pickTLSAKey` so key-algorithm drift does not
+  promote a stale staged next key.
+- Saved `meta.json` before post-issuance TLSA reconciliation and stopped CA
+  failover from re-issuing a duplicate certificate when only TLSA publication
+  fails; avoided aborting `apply` before failover when a primary CA is down.
+- Fixed `refreshARI` to query the issuing CA recorded in `meta.json` (handling
+  failover-issued certificates), avoid registering accounts, and lock
+  `meta.json` updates.
+- Fixed two-phase privilege-separated ECH rollovers by writing non-secret
+  deploy state files with mode `0644`, and updated `gibcert prune` to read
+  separate deploy state files for left-behind deployment warnings.
+- Ran `reload` hooks on single-certificate `gibcert deploy <cert>` and
+  `gibcert revoke --reissue` (acquiring `deploy.lock` on `--reissue`).
+- Supported PKCS#1 RSA keys and multi-block OpenSSL EC PEM files in
+  `storage.ReadKey`, `deploy.KeyPEMToDER`, and `importer`, normalized imported
+  keys to PKCS#8 and leaf `cert.pem` to leaf-only PEM, fixed `lego` duplicate
+  intermediate chains, fixed `dehydrated`'s `google-test` directory URL, and
+  stopped `import --dry-run` from creating state directories.
+- Made `DNSChecker` tolerate unreachable IPv4/IPv6 families on single-stack
+  hosts against dual-stack authoritative nameservers, rooted DNS lookups to
+  avoid search-domain expansion, added RFC 8738 reverse-DNS SNI support to
+  `TLSALPN01Standalone`, fixed standalone helper shutdown deadlock, fixed SVCB
+  ALPN backslash escaping, stopped double-prefixing `dns-persist-01`
+  `alias-fqdn`, and fixed PowerDNS case-insensitive zone matching and TTL
+  preservation on removals.
+- Fixed ECH DNS stale replace-mode cleanup when switching `replace` to `patch`,
+  stopped infinite ECH DNS reconcile loops on provider-clamped TTLs, aligned
+  `plan --no-deploy` and newly-added `previous` ECH deploys with `apply`/`renew`,
+  and detected TLSA parameter/TTL drift and pending stale record removals in
+  `TLSAReconcileReason`.
+- Fixed `localca.ensureCA` reusing intact CA keys when `ca.pem` is regenerated,
+  guarded local leaf `CommonName` against >64-byte names, and enforced exact
+  protocol version + SSH exit status checks in `internal/remote`.
+- Fixed nil-logger fallback dropping error attributes, `gibcert check` ignoring
+  extra arguments, `list`/`show` omitting `cert-der`/`key-der`, `show` printing
+  global `webroot` on non-webroot certs, Zsh `--reason` completions, missing
+  `--der` completion on `ca export`, and the `README.md` Quick Start config.
 
 ## [0.3.0-rc.2] - 2026-12-06
 
@@ -291,7 +369,8 @@ certificate.
 - Exec DNS protocol for generic persistent record edits (TLSA, ECH, and future
   DNS-managed material).
 
-[unreleased]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.2...HEAD
+[unreleased]: https://gitfield.org/fsky/gibcert/compare/v0.3.0...HEAD
+[0.3.0]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.2...v0.3.0
 [0.3.0-rc.2]: https://gitfield.org/fsky/gibcert/compare/v0.3.0-rc.1...v0.3.0-rc.2
 [0.3.0-rc.1]: https://gitfield.org/fsky/gibcert/compare/v0.2.1...v0.3.0-rc.1
 [0.2.1]: https://gitfield.org/fsky/gibcert/compare/v0.2.0...v0.2.1

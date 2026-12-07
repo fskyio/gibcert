@@ -51,6 +51,7 @@ Environment overrides are also supported:
 
 - `GIBCERT_CONFIG`
 - `GIBCERT_STATE_DIR`
+- `GIBCERT_DEPLOY_STATE_DIR`
 - `GIBCERT_RUNTIME_DIR`
 - `GIBCERT_CACHE_DIR`
 
@@ -467,7 +468,7 @@ Hooks run through the platform shell (`sh -c` on Unix-like systems, `cmd /C` on 
 
 ### Reload hooks
 
-A `before`/`after` hook runs per deploy, once for each certificate. When many certificates share the same reload command, for example a fleet of certificates all served by one nginx, that command runs once per certificate. A `reload` hook instead runs **once per `gibcert apply`/`gibcert renew` run**: identical reload commands are coalesced and executed a single time, after all of that run's deploys are in place.
+A `before`/`after` hook runs per deploy, once for each certificate. When many certificates share the same reload command, for example a fleet of certificates all served by one nginx, that command runs once per certificate. A `reload` hook instead runs **once per `gibcert apply`/`gibcert renew`/`gibcert deploy` run**: identical reload commands are coalesced across certificates and `ech` blocks and executed a single time, after all of that run's deploys are in place.
 
 ```scfg
 group web {
@@ -483,7 +484,7 @@ group web {
 }
 ```
 
-`reload` can be set on a `group` or a `certificate`; grouped values are inherited and combined with the certificate's own. A reload command runs only if at least one deploy on a contributing certificate changed this run, including when files were installed but the `after` hook failed. A no-op run reloads nothing. Queued reloads still run if `renew` stops because the state lock is busy. Because a reload is shared, it carries **no** per-certificate environment: it receives `GIBCERT_HOOK_API`, `GIBCERT_EVENT=reload`, and `GIBCERT_CHANGED_CERTS` (a comma-separated list of the certificates that triggered it), but none of the per-certificate `GIBCERT_CERT*`/path variables. Use a per-deploy `after` hook when you need that context.
+`reload` can be set on a `group`, `certificate`, or `ech` block; grouped values are inherited and combined with the certificate's own. A reload command runs only if at least one deploy on a contributing certificate or ECH block changed this run, including when files were installed but the `after` hook failed. A no-op run reloads nothing. Queued reloads still run if `renew` stops because the state lock is busy. Because a reload is shared, it carries **no** per-certificate environment: it receives `GIBCERT_HOOK_API`, `GIBCERT_EVENT=reload`, and `GIBCERT_CHANGED_CERTS` (a comma-separated list of the certificates that triggered it), but none of the per-certificate `GIBCERT_CERT*`/path variables. Use a per-deploy `after` hook when you need that context.
 
 Reload hooks always run on the machine running gibcert, including for targets that install on remote hosts. A `reload` is triggered when any of the certificate's local or remote deploys changed. To act on a remote host, use the target's `after` hook, which runs there.
 

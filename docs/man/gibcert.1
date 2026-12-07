@@ -42,13 +42,18 @@ Show global usage or command-specific usage.
 .B version
 Print build version information.
 .TP
+.B completion \fISHELL\fR
+Generate a shell completion script and write it to stdout. Supported shells are
+bash, zsh, and fish.
+.TP
 .B check
 Parse and validate the config, then run preflight checks including ownership,
 webroot writability, standalone listen address syntax, and Tor v3 .onion
 key\-to\-address matching, plus non\-fatal ECH and RFC 9799 .onion advisories.
 .TP
 .B plan [\fB\-\-no\-deploy\fR]
-Show what apply would change. With \fB\-\-no\-deploy\fR, omit deploy and hook
+Show what apply would change, including certificates, TLSA records, and ECH
+blocks. With \fB\-\-no\-deploy\fR, omit deploy and hook
 actions. Works offline and does not connect to remote
 hosts: remote targets are planned from deploy records, as a retry after a
 failed attempt, an update with hook lines when content is owed, or an update
@@ -57,9 +62,10 @@ changed on a remote host outside gibcert are not detected; use deploy.
 .TP
 .B apply [\fB\-\-yes\fR] [\fB\-\-no\-deploy\fR]
 Reconcile state and deployed files with the config. Prints a plan, confirms
-externally visible ACME and TLSA actions unless \fB\-\-yes\fR is set, issues or
-renews due certificates, reconciles TLSA records (see renew), then deploys
-configured material (unless \fB\-\-no\-deploy\fR is set). On a nonempty plan, a
+externally visible ACME, TLSA, and ECH DNS actions unless \fB\-\-yes\fR is set, issues or
+renews due certificates, reconciles TLSA records (see renew), deploys
+configured certificate material (unless \fB\-\-no\-deploy\fR is set), and then
+reconciles configured ECH blocks. On a nonempty plan, a
 failed renewal does not prevent unrelated certificates from being processed.
 Only deploy targets with changed file content are reported; unchanged targets
 are reconciled without a status line. A failed deploy of a required
@@ -76,7 +82,7 @@ Renew due certificates and reconcile all configured deploy targets (unless
 ACME renewal jitter is 5m. When before-expiry is unset, the renewal window is one
 third of the current certificate lifetime, capped at 30 days.
 \fB\-\-no\-jitter\fR disables jitter.
-Certificates are also due when configured names or known issuer identity differ,
+Certificates are also due when configured names, key algorithm/size, or known issuer identity differ,
 or a configured local CA is not ready. Plan, apply, renew, list, and show share
 this decision. Names are compared as sets with those recorded as requested
 for the stored leaf, ignoring order, DNS case, and equivalent IP spellings;
@@ -105,7 +111,8 @@ For requires, a certificate that was not due and only failed its deploy or
 TLSA reconciliation still counts as satisfied; the error is reported and renew
 exits 1. A due certificate that failed issuance or its deploy still holds back
 its dependents. When renew stops early because the state lock could not be
-acquired, it still runs reloads already queued earlier in that run.
+acquired, it still runs reloads already queued earlier in that run. Configured
+ECH blocks are reconciled after certificates (without ACME jitter).
 .TP
 .B account rotate-key \fIACCOUNT\fR
 Rotate an existing ACME account key using ACME account key rollover. The
@@ -127,9 +134,10 @@ List built-in and configured CA profiles.
 .TP
 .B ca show \fICA\fR
 Show one CA profile and, for local CAs, its local status and canonical paths.
-For ACME CAs, also show any configured proxy (redacted) and fetch and print the
-directory metadata (terms of service, website, ARI endpoint, whether external
-account binding or in\-band onionCAA is required, and recognised CAA identities).
+For ACME CAs, also show any configured proxy (redacted) and default profile, and
+fetch and print the directory metadata (terms of service, website, ARI endpoint,
+whether external account binding or in\-band onionCAA is required, advertised
+profiles, and recognised CAA identities).
 .TP
 .B ca export [\fB\-\-der\fR] \fICA\fR
 Write a local CA certificate to stdout, as PEM by default or as binary DER
@@ -195,7 +203,8 @@ Write the active (or staged) ECHConfigList for \fINAME\fR to stdout.
 Deploy stored canonical material to local and remote targets without issuing or
 renewing anything. Writes only to \fB\-\-deploy\-state\-dir\fR and works with a
 read\-only \fB\-\-state\-dir\fR. With \fICERTIFICATE\fR, always contacts every
-selected remote host to repair drift. With \fB\-\-all\fR, deploys all
+selected remote host to repair drift and runs reload commands if content changed
+(unless \fB\-\-host\fR is set). With \fB\-\-all\fR, deploys all
 configured certificates and ECH blocks, skips current remote hosts unless
 \fB\-\-recheck\fR is set, and coalesces reloads (unless \fB\-\-host\fR is set).
 \fB\-\-host\fR restricts the deploy to targets installed on that host.

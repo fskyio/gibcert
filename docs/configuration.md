@@ -116,7 +116,7 @@ Accounts can only use ACME CA profiles. Local CA profiles do not use accounts.
 
 Certificates can also use an ACME `ca` directly instead of an explicit `account`. In that case gibcert creates an implicit account named `ca:<ca-name>` with no email contact.
 
-Account, CA, and certificate names are also used as directory names under the state directory. They must be single path components: empty names, `.`, `..`, and names containing `/` or `\` are rejected.
+Account, CA, certificate, and ECH names are also used as directory names under the state directory. They must be single path components: empty names, `.`, `..`, and names containing `/` or `\` are rejected.
 
 External Account Binding is configured on explicit accounts:
 
@@ -178,7 +178,7 @@ Directives (exactly one of `webroot` or `listen` is required):
 
 ## `provider`
 
-Defines a challenge provider. Today providers are used for DNS-01.
+Defines a DNS provider (used for DNS-01, `dns-persist-01`, TLSA, and ECH `HTTPS`/`SVCB` records).
 
 ```scfg
 provider dynamic-dns {
@@ -228,9 +228,10 @@ provider manual {
 
 ### DNS driver `exec`
 
-Runs an external provider implementing the frozen `gibdns/draft-01`
-`exec-json` binding. This replaces the pre-v0.2 `DNSREC_*` environment
-protocol without a compatibility mode.
+Runs an external provider implementing the `gibdns/draft-02`
+`exec-json` binding (with automatic fallback to `gibdns/draft-01`). This
+replaces the pre-v0.2 `DNSREC_*` environment protocol without a compatibility
+mode.
 
 Official providers (Cloudflare, deSEC, Gcore) are listed in
 [External DNS Providers](exec-dns-providers.md). Install the binary, then set
@@ -408,8 +409,11 @@ more groups. Resolution works as follows:
   for two listed groups to set the same scalar: the certificate must resolve
   the ambiguity by setting it itself.
 - **Deploys** are merged by name. A certificate `deploy` whose name matches an
-  inherited one overrides only the fields it sets, leaving the rest inherited;
-  a `deploy` with a new name is added alongside the inherited ones.
+  inherited one overrides only the fields it sets (including replacing `host`
+  if set), leaving the rest inherited; a `deploy` with a new name is added
+  alongside the inherited ones.
+- **Reloads** from listed groups and the certificate itself are combined and
+  deduplicated.
 
 ### Path templating
 
@@ -768,6 +772,7 @@ Directives:
 
 | Directive | Description |
 | --- | --- |
+| `host NAME...` | Install this target on the named `host` blocks instead of this machine. Repeatable. |
 | `cert PATH` | Leaf certificate destination. |
 | `chain PATH` | Issuer chain destination. |
 | `fullchain PATH` | Leaf plus issuer chain destination. |

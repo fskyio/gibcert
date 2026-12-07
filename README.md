@@ -50,6 +50,8 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 
 ## Build
 
+Requires Go 1.27 or newer.
+
 ```sh
 make build
 ./gibcert version
@@ -82,7 +84,7 @@ challenge http-01 {
 }
 
 certificate example.com {
-  account letsencrypt
+  ca letsencrypt
   names example.com www.example.com
 
   deploy nginx {

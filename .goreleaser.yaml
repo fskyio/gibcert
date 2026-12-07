@@ -86,6 +86,9 @@ archives:
     name_template: >-
       {{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}{{- if .Arm }}v{{ .Arm }}{{ end }}
     files:
+      - LICENSE
+      - NOTICE
+      - README.md
       - etc/gibcert.scfg
       - contrib/examples/*
       - contrib/systemd/gibcert.service
@@ -105,11 +108,12 @@ nfpms:
     homepage: https://gitfield.org/fsky/gibcert
     maintainer: FSKY <development@fsky.io>
     description: |-
-      ACME and local certificate manager.
-      gibcert manages certificate issuance, renewal, storage, and deployment from
-      a declarative configuration file. It supports ACME HTTP-01 and DNS-01
-      challenges, local CA profiles, deploy hooks, and systemd timer based
-      unattended renewal.
+      Declarative ACME, local CA, DANE TLSA, and TLS ECH manager.
+      gibcert manages certificate issuance, renewal, storage, DANE TLSA and ECH
+      DNS publication, and local or remote SSH deployment from a declarative
+      configuration file. It supports ACME HTTP-01, DNS-01, TLS-ALPN-01,
+      dns-persist-01, and Tor .onion onion-csr-01 challenges, local CA profiles,
+      deploy hooks, and systemd timer based unattended renewal.
     license: Apache-2.0
     section: admin
     priority: optional
@@ -119,28 +123,17 @@ nfpms:
       - ca-certificates
     suggests:
       - bind9-dnsutils
+      - openssh-client
     contents:
+      - src: LICENSE
+        dst: /usr/share/doc/gibcert/LICENSE
+      - src: NOTICE
+        dst: /usr/share/doc/gibcert/NOTICE
       - src: etc/gibcert.scfg
         dst: /etc/gibcert/gibcert.scfg
         type: config|noreplace
-      - src: contrib/examples/http-01.scfg
-        dst: /usr/share/doc/gibcert/examples/http-01.scfg
-      - src: contrib/examples/dns-rfc2136.scfg
-        dst: /usr/share/doc/gibcert/examples/dns-rfc2136.scfg
-      - src: contrib/examples/dns-powerdns.scfg
-        dst: /usr/share/doc/gibcert/examples/dns-powerdns.scfg
-      - src: contrib/examples/dns-exec.scfg
-        dst: /usr/share/doc/gibcert/examples/dns-exec.scfg
-      - src: contrib/examples/dns-cloudflare.scfg
-        dst: /usr/share/doc/gibcert/examples/dns-cloudflare.scfg
-      - src: contrib/examples/local-ca.scfg
-        dst: /usr/share/doc/gibcert/examples/local-ca.scfg
-      - src: contrib/examples/remote-deploy.scfg
-        dst: /usr/share/doc/gibcert/examples/remote-deploy.scfg
-      - src: contrib/examples/ech-nginx.scfg
-        dst: /usr/share/doc/gibcert/examples/ech-nginx.scfg
-      - src: contrib/examples/onion-csr-01.scfg
-        dst: /usr/share/doc/gibcert/examples/onion-csr-01.scfg
+      - src: contrib/examples/*.scfg
+        dst: /usr/share/doc/gibcert/examples/
       - src: contrib/systemd/gibcert.service
         dst: /lib/systemd/system/gibcert.service
       - src: contrib/systemd/gibcert.timer

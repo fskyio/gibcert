@@ -28,6 +28,10 @@ Print global usage or command-specific usage.
 
 Print build version information.
 
+### `gibcert completion <shell>`
+
+Generate a shell completion script and write it to stdout. Supported shells are `bash`, `zsh`, and `fish`.
+
 ### `gibcert check`
 
 Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, standalone listen address syntax, and Tor v3 `.onion` key-to-address verification (when `onion` is configured). Non-fatal warnings are logged when an `ech` block's `public-name` is not covered by any configured certificate, and for RFC 9799 section 8.9 `.onion` privacy and Certificate Transparency advisories (missing `proxy`, mixed `.onion`/clearnet SANs, email contact, or shared ACME accounts across distinct `.onion` services).
@@ -123,7 +127,7 @@ List built-in and configured CA profiles. Local CAs also show readiness and expi
 
 ### `gibcert ca show <ca>`
 
-Show one CA profile. For local CAs, this includes the common name, validity period, status, and canonical CA paths. For ACME CAs, gibcert shows any configured `proxy` (with credentials redacted) and fetches the directory to print its advertised metadata: terms of service, website, ARI renewal-info endpoint, whether external account binding (EAB) or in-band `onionCAA` is required, and any CAA identities the CA recognises.
+Show one CA profile. For local CAs, this includes the common name, validity period, status, and canonical CA paths. For ACME CAs, gibcert shows any configured `proxy` (with credentials redacted) and default `profile`, and fetches the directory to print its advertised metadata: terms of service, website, ARI renewal-info endpoint, whether external account binding (EAB) or in-band `onionCAA` is required, advertised `profiles`, and any CAA identities the CA recognises.
 
 ### `gibcert ca export [--der] <ca>`
 
@@ -214,7 +218,7 @@ Write the active (or staged) `ECHConfigList` for `<name>` to stdout.
 
 Deploy stored canonical material to configured local and remote targets without issuing or renewing anything. Writes only to `--deploy-state-dir` (and takes its deploy lock there), so it works with read-only access to `--state-dir`.
 
-- With `<certificate>`, deploys that single certificate and always contacts every selected remote host regardless of deploy records, repairing remote drift.
+- With `<certificate>`, deploys that single certificate, always contacts every selected remote host regardless of deploy records (repairing remote drift), and runs any `reload` commands if content changed (unless `--host` is set).
 - With `--all`, deploys every configured certificate (in dependency order, skipping certs whose stored key lacks a required TLSA record) and every configured `ech` block, skips up-to-date remote hosts unless `--recheck` is set, and flushes coalesced `reload` commands once at the end (unless `--host` is set).
 
 | Flag | Description |
@@ -331,7 +335,7 @@ Certificate statuses are:
 
 - `missing`: no readable local leaf certificate.
 - `valid`: local certificate is current and is not due for renewal.
-- `due`: local certificate needs renewal or replacement because of its renewal window, ARI, configured names or known issuer identity, or local CA readiness.
+- `due`: local certificate needs renewal or replacement because of its renewal window, ARI, configured names, key algorithm/size, or known issuer identity, or local CA readiness.
 - `expired`: local certificate is expired.
 - `revoked`: local metadata records a successful revocation.
 - `meta-error`: local certificate metadata exists but is unreadable.

@@ -7,7 +7,7 @@ uses the scfg configuration format. Blocks use braces, directives are
 whitespace separated, and values with spaces can be quoted.
 .PP
 Top-level directives are include, ca, account, provider, challenge, group, host,
-and certificate.
+certificate, and ech.
 .SH INCLUDES
 .TP
 .B include \fIPATH\fR
@@ -89,7 +89,7 @@ Read the External Account Binding HMAC key from $CREDENTIALS_DIRECTORY/NAME.
 .SH PROVIDER
 .TP
 .B provider \fINAME\fR { ... }
-Define a DNS-01 challenge provider.
+Define a DNS provider (used for DNS-01, dns-persist-01, TLSA, and ECH DNS).
 .PP
 Directives are:
 .TP
@@ -126,7 +126,8 @@ Other provider directives are stored as driver-specific fields.
 .SS manual
 The manual driver has no required fields.
 .SS exec
-The exec driver implements the gibdns/draft-01 exec-json binding. Official
+The exec driver implements the gibdns/draft-02 exec-json binding (with automatic
+fallback to gibdns/draft-01). Official
 providers (Cloudflare, deSEC, Gcore) are listed in the gibdns catalog at
 https://gitfield.org/gibdns/gibdns . Install the provider binary and set
 command to its path. Required fields:
@@ -139,8 +140,9 @@ protocol-specific argument is added.
 Optional exact gibdns zone selector. It is required when the provider does not
 advertise zone discovery.
 .PP
-The command reads one gibdns/draft-01 JSON request from standard input and
-writes one JSON response to standard output. Diagnostics go to standard error.
+The command reads one gibdns JSON request (draft-02 or draft-01) from standard
+input and writes one JSON response to standard output. Diagnostics go to
+standard error.
 The legacy present, cleanup, add-record, and remove-record fields are rejected.
 .PP
 Other fields become case-sensitive provider.config members. One argument is a
@@ -230,6 +232,9 @@ Deploy target paths
 .BR key ,
 .BR cert-der ,
 .BR key-der )
+and onion paths
+.RB ( hs-dir ,
+.BR secret-key.file )
 may contain the placeholders
 .B {cert}
 (the certificate's block name) and
@@ -325,13 +330,10 @@ names to install on remote hosts. See
 .B DEPLOY.
 .TP
 .B reload \fICOMMAND\fR
-Command run once per apply/renew run when any deploy on this certificate
-changed. Identical commands across certificates are coalesced into a single
-invocation. Repeatable. See
-.B RELOAD HOOKS
-in
-.BR gibcert (1)
-hook documentation.
+Command run once per apply, renew, or deploy run when any deploy on this
+certificate changed. Identical commands across certificates and ECH blocks are
+coalesced into a single invocation. Repeatable. Always runs locally on the
+machine running gibcert; see docs/usage.md for hook environment details.
 .TP
 .B tlsa { ... }
 Manage DANE TLSA records for the certificate. Optional.
@@ -475,6 +477,10 @@ automatically if the CA requires in-band CAA and a matching key is configured.
 Copy stored certificate material to service paths.
 .PP
 Directives are:
+.TP
+.B host \fINAME\fR...
+Install this target on the named remote host blocks instead of the local
+machine. Repeatable.
 .TP
 .B cert \fIPATH\fR
 Leaf certificate destination.
@@ -744,4 +750,5 @@ certificate example.com {
 }
 .fi
 .SH SEE ALSO
-.BR gibcert (1)
+.BR gibcert (1),
+.BR gibcert-receive (1)
