@@ -18,7 +18,7 @@ certificate example.com {
 
 	key {
 		type ecdsa
-		curve p256
+		curve p384
 		reuse
 	}
 

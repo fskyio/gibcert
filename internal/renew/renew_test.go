@@ -203,7 +203,7 @@ func writeTestCert(t *testing.T, store *storage.Store, name string, notBefore, n
 // IP SANs.
 func writeTestLeaf(t *testing.T, store *storage.Store, name string, sans []string, notBefore, notAfter time.Time) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

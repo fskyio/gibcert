@@ -11,7 +11,7 @@ ca internal {
 
 	key {
 		type ecdsa
-		curve p256
+		curve p384
 	}
 }
 
@@ -22,7 +22,7 @@ certificate internal-service {
 
 	key {
 		type ecdsa
-		curve p256
+		curve p384
 		reuse
 	}
 

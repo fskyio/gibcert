@@ -38,15 +38,15 @@ func GenerateAccountKey() (crypto.Signer, error) {
 func GenerateKey(spec config.KeySpec) (crypto.Signer, error) {
 	switch spec.Type {
 	case "", "ecdsa":
-		curve := elliptic.P256()
-		if spec.Curve == "p384" {
-			curve = elliptic.P384()
+		curve := elliptic.P384()
+		if spec.Curve == "p256" {
+			curve = elliptic.P256()
 		}
 		return ecdsa.GenerateKey(curve, rand.Reader)
 	case "rsa":
 		bits := spec.Bits
 		if bits == 0 {
-			bits = 2048
+			bits = 3072
 		}
 		return rsa.GenerateKey(rand.Reader, bits)
 	case "mldsa44":
@@ -68,9 +68,9 @@ func KeyMatchesSpec(pub crypto.PublicKey, spec config.KeySpec) bool {
 		if !ok {
 			return false
 		}
-		want := elliptic.P256()
-		if spec.Curve == "p384" {
-			want = elliptic.P384()
+		want := elliptic.P384()
+		if spec.Curve == "p256" {
+			want = elliptic.P256()
 		}
 		return k.Curve == want
 	case "rsa":
@@ -80,7 +80,7 @@ func KeyMatchesSpec(pub crypto.PublicKey, spec config.KeySpec) bool {
 		}
 		want := spec.Bits
 		if want == 0 {
-			want = 2048
+			want = 3072
 		}
 		return k.N.BitLen() == want
 	case "mldsa44":

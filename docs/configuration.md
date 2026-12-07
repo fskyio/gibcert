@@ -72,7 +72,7 @@ ca internal {
   valid-for 3650d
   key {
     type ecdsa
-    curve p256
+    curve p384
   }
 }
 ```
@@ -442,7 +442,7 @@ certificate example.com {
 
   key {
     type ecdsa
-    curve p256
+    curve p384
     reuse
   }
 
@@ -564,7 +564,7 @@ Controls key generation for local CA keys and certificate keys.
 ```scfg
 key {
   type ecdsa
-  curve p256
+  curve p384
   reuse
 }
 ```
@@ -574,8 +574,8 @@ Directives:
 | Directive | Description |
 | --- | --- |
 | `type ecdsa|rsa|mldsa44|mldsa65|mldsa87` | Key type. Default is `ecdsa`. `mldsa44`, `mldsa65`, and `mldsa87` generate FIPS 204 post-quantum ML-DSA keys. |
-| `curve p256|p384` | ECDSA curve. Default is `p256`. Only valid for ECDSA. |
-| `bits 2048|3072|4096` | RSA size. Default is `2048` when omitted. Only valid for RSA. |
+| `curve p256|p384` | ECDSA curve. Default is `p384`. Only valid for ECDSA. |
+| `bits 2048|3072|4096` | RSA size. Default is `3072` when omitted. Only valid for RSA. |
 | `reuse` | Reuse an existing certificate key on renewal when it matches the configured key type and parameters. Only valid for certificate keys. |
 
 `reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key.

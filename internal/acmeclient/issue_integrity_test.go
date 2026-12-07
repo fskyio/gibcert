@@ -240,7 +240,7 @@ func seedIssueState(t *testing.T, rotation string) (*storage.Store, *config.Cert
 	cert := &config.Certificate{
 		Name:    "example.com",
 		Names:   []string{"example.com", "*.example.com", "192.0.2.1"},
-		Key:     config.KeySpec{Type: "ecdsa", Reuse: true},
+		Key:     config.KeySpec{Type: "ecdsa", Curve: "p256", Reuse: true},
 		Account: "account",
 	}
 	paths := store.CertPaths(cert.Name)

@@ -630,7 +630,7 @@ func validateKey(k *KeySpec) error {
 	case "", "ecdsa":
 		curve := k.Curve
 		if curve == "" {
-			curve = "p256"
+			curve = "p384"
 		}
 		if curve != "p256" && curve != "p384" {
 			return fmt.Errorf("key: unsupported ecdsa curve %q", k.Curve)

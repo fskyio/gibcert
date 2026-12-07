@@ -273,7 +273,7 @@ func modePtr(mode os.FileMode) *os.FileMode {
 
 func makeCertPEM(t *testing.T, notBefore, notAfter time.Time) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

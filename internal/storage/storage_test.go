@@ -116,8 +116,18 @@ func TestWriteReadKeysAndGenerateKeyTypes(t *testing.T) {
 		want func(t *testing.T, key any)
 	}{
 		{
-			name: "default ecdsa p256",
+			name: "default ecdsa p384",
 			spec: config.KeySpec{},
+			want: func(t *testing.T, key any) {
+				k, ok := key.(*ecdsa.PrivateKey)
+				if !ok || k.Curve != elliptic.P384() {
+					t.Fatalf("got %T/%v, want P-384 ECDSA", key, keyCurve(key))
+				}
+			},
+		},
+		{
+			name: "ecdsa p256",
+			spec: config.KeySpec{Type: "ecdsa", Curve: "p256"},
 			want: func(t *testing.T, key any) {
 				k, ok := key.(*ecdsa.PrivateKey)
 				if !ok || k.Curve != elliptic.P256() {
@@ -126,12 +136,12 @@ func TestWriteReadKeysAndGenerateKeyTypes(t *testing.T) {
 			},
 		},
 		{
-			name: "ecdsa p384",
-			spec: config.KeySpec{Type: "ecdsa", Curve: "p384"},
+			name: "default rsa 3072",
+			spec: config.KeySpec{Type: "rsa"},
 			want: func(t *testing.T, key any) {
-				k, ok := key.(*ecdsa.PrivateKey)
-				if !ok || k.Curve != elliptic.P384() {
-					t.Fatalf("got %T/%v, want P-384 ECDSA", key, keyCurve(key))
+				k, ok := key.(*rsa.PrivateKey)
+				if !ok || k.N.BitLen() != 3072 {
+					t.Fatalf("got %T/%d bits, want 3072-bit RSA", key, rsaBits(key))
 				}
 			},
 		},

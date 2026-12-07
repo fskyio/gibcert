@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Require Go 1.27+.
+- Default ECDSA certificate and local CA keys to `p384` (was `p256`) and default
+  RSA keys to `3072` bits (was `2048`), matching Let's Encrypt's pre-MTC
+  recommendation. Existing certificates without an explicit `key` block will
+  rotate to `p384` on the next `apply`/`renew` (TLSA-managed certificates
+  pre-stage a `p384` next key first); set `curve p256` explicitly to stay on
+  P-256.
 - Include `hkdf-sha256/aes-256-gcm` first in the default ECH HPKE cipher suite
   list (ahead of `hkdf-sha256/aes-128-gcm` and `hkdf-sha256/chacha20-poly1305`).
 - Set `KeyUsageKeyEncipherment` on local CA leaf certificates only for RSA keys
