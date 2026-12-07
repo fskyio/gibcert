@@ -77,13 +77,18 @@ type Certificate struct {
 // anchors.  Clients can fetch these alternates and use their own
 // heuristics to decide which is optimal." §7.4.2
 func (c *Client) GetCertificateChain(ctx context.Context, account Account, certURL string) ([]Certificate, error) {
+	return c.getCertificateChain(ctx, account, certURL, true)
+}
+
+func (c *Client) getCertificateChain(ctx context.Context, account Account, certURL string, fetchARI bool) ([]Certificate, error) {
 	if err := c.provision(ctx); err != nil {
 		return nil, err
 	}
 
 	var chains []Certificate
+	var leafARI *RenewalInfo
 
-	addChain := func(certURL string) (*http.Response, error) {
+	addChain := func(certURL string, attachARI bool) (*http.Response, error) {
 		// can't pool this buffer; bytes escape scope
 		buf := new(bytes.Buffer)
 
@@ -110,21 +115,28 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 			Account:  account.Location,
 		}
 
-		// attach renewal information, if applicable (RFC 9773)
-		if c.dir.RenewalInfo != "" {
-			certDERBlock, _ := pem.Decode(chainPEM)
-			if certDERBlock != nil && certDERBlock.Type == "CERTIFICATE" {
-				leafCert, err := x509.ParseCertificate(certDERBlock.Bytes)
-				if err != nil {
-					return resp, fmt.Errorf("invalid first PEM block of chain: %v", err)
+		// attach renewal information once for the leaf certificate, if applicable (RFC 9773).
+		// Skip rel="up" issuer certs and avoid redundant lookups across alternates.
+		if fetchARI {
+			if attachARI && c.dir.RenewalInfo != "" {
+				certDERBlock, _ := pem.Decode(chainPEM)
+				if certDERBlock != nil && certDERBlock.Type == "CERTIFICATE" {
+					leafCert, err := x509.ParseCertificate(certDERBlock.Bytes)
+					if err != nil {
+						return resp, fmt.Errorf("invalid first PEM block of chain: %v", err)
+					}
+					ari, err := c.GetRenewalInfo(ctx, leafCert)
+					if err != nil {
+						if c.Logger != nil {
+							c.Logger.LogAttrs(ctx, slog.LevelError, "failed getting renewal information",
+								slog.Any("error", err))
+						}
+					} else {
+						leafARI = &ari
+					}
 				}
-				ari, err := c.GetRenewalInfo(ctx, leafCert)
-				if err != nil && c.Logger != nil {
-					c.Logger.LogAttrs(ctx, slog.LevelError, "failed getting renewal information",
-						slog.Any("error", err))
-				}
-				certChain.RenewalInfo = &ari
 			}
+			certChain.RenewalInfo = leafARI
 		}
 
 		chains = append(chains, certChain)
@@ -135,7 +147,7 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 		// as defined in TLS (see Section 4.4.2 of [RFC8446])." (end of §7.4.2)
 		allUp := extractLinks(resp, "up")
 		for _, upURL := range allUp {
-			upCerts, err := c.GetCertificateChain(ctx, account, upURL)
+			upCerts, err := c.getCertificateChain(ctx, account, upURL, false)
 			if err != nil {
 				return resp, fmt.Errorf("retrieving next certificate in chain: %s: %w", upURL, err)
 			}
@@ -148,7 +160,7 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 	}
 
 	// always add preferred/first certificate chain
-	resp, err := addChain(certURL)
+	resp, err := addChain(certURL, true)
 	if err != nil {
 		return chains, err
 	}
@@ -161,9 +173,15 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 	// heuristics to decide which is optimal." §7.4.2
 	alternates := extractLinks(resp, "alternate")
 	for _, altURL := range alternates {
-		_, err = addChain(altURL)
-		if err != nil {
-			return nil, fmt.Errorf("retrieving alternate certificate chain at %s: %w", altURL, err)
+		lenBefore := len(chains)
+		if _, err := addChain(altURL, false); err != nil {
+			chains = chains[:lenBefore]
+			if c.Logger != nil {
+				c.Logger.LogAttrs(ctx, slog.LevelWarn, "skipping unavailable alternate certificate chain",
+					slog.String("url", altURL),
+					slog.Any("error", err))
+			}
+			continue
 		}
 	}
 
@@ -183,6 +201,15 @@ func (c *Client) RevokeCertificate(ctx context.Context, account Account, cert *x
 	}{
 		Certificate: base64.RawURLEncoding.EncodeToString(cert.Raw),
 		Reason:      reason,
+	}
+
+	// The account key is the documented default. Without this the nil signer
+	// reaches jwsEncodeJSON, which calls key.Public() on it and panics.
+	if certKey == nil {
+		certKey = account.PrivateKey
+	}
+	if certKey == nil {
+		return fmt.Errorf("no key to sign the revocation request with: neither a certificate key nor an account key was provided")
 	}
 
 	// "Revocation requests are different from other ACME requests in that

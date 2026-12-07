@@ -30,6 +30,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -842,6 +843,197 @@ func TestTLSALPN01ChallengeCert(t *testing.T) {
 	}
 	if _, err := TLSALPN01ChallengeCert(Challenge{Identifier: Identifier{Type: "email", Value: "admin@example.com"}}); err == nil {
 		t.Fatal("TLSALPN01ChallengeCert accepted unsupported identifier")
+	}
+}
+
+func TestNewNonceDoesNotDuplicateOnStack(t *testing.T) {
+	var nonceCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dir":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/nonce","newAccount":"` + srv.URL + `/acct","newOrder":"` + srv.URL + `/order"}`))
+		case "/nonce":
+			nonceCalls++
+			w.Header().Set("Replay-Nonce", "nonce-"+strconvI(nonceCalls))
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	client := &Client{Directory: srv.URL + "/dir", HTTPClient: srv.Client()}
+	if err := client.provision(context.Background()); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	n1, err := client.nonce(context.Background())
+	if err != nil {
+		t.Fatalf("first nonce: %v", err)
+	}
+	n2, err := client.nonce(context.Background())
+	if err != nil {
+		t.Fatalf("second nonce: %v", err)
+	}
+	if n1 == n2 || nonceCalls != 2 {
+		t.Fatalf("expected distinct nonces from 2 HEAD calls, got n1=%q n2=%q calls=%d", n1, n2, nonceCalls)
+	}
+}
+
+func TestGetRenewalInfoRejectsMalformedWindow(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dir":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/nonce","newAccount":"` + srv.URL + `/acct","newOrder":"` + srv.URL + `/order","renewalInfo":"` + srv.URL + `/ari"}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			now := time.Now().UTC().Format(time.RFC3339)
+			_, _ = w.Write([]byte(`{"suggestedWindow":{"start":"` + now + `","end":"` + now + `"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := &Client{Directory: srv.URL + "/dir", HTTPClient: srv.Client()}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), AuthorityKeyId: []byte{1, 2, 3}}
+	if _, err := client.GetRenewalInfo(context.Background(), cert); err == nil {
+		t.Fatal("GetRenewalInfo returned nil error for malformed window")
+	}
+}
+
+func TestRevokeCertificateNilCertKeyUsesAccountKey(t *testing.T) {
+	var gotProtected map[string]any
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dir":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/nonce","newAccount":"` + srv.URL + `/acct","newOrder":"` + srv.URL + `/order","revokeCert":"` + srv.URL + `/revoke"}`))
+		case "/nonce":
+			w.Header().Set("Replay-Nonce", "n1")
+		case "/revoke":
+			w.Header().Set("Replay-Nonce", "n2")
+			raw, _ := io.ReadAll(r.Body)
+			j := parseJWS(t, raw)
+			gotProtected = decodeJSONPart(t, j.Protected)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{Directory: srv.URL + "/dir", HTTPClient: srv.Client()}
+	acct := Account{PrivateKey: key, Location: srv.URL + "/acct/1"}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), Raw: []byte{0x30, 0x00}}
+	if err := client.RevokeCertificate(context.Background(), acct, cert, nil, ReasonUnspecified); err != nil {
+		t.Fatalf("RevokeCertificate(nil): %v", err)
+	}
+	if gotProtected["kid"] != acct.Location {
+		t.Fatalf("expected kid=%q, got %v", acct.Location, gotProtected)
+	}
+	if err := client.RevokeCertificate(context.Background(), Account{}, cert, nil, ReasonUnspecified); err == nil {
+		t.Fatal("expected error when both certKey and account key are nil")
+	}
+}
+
+func TestUpdateAccountPreservesLocationWhenHeaderOmitted(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dir":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/nonce","newAccount":"` + srv.URL + `/acct","newOrder":"` + srv.URL + `/order"}`))
+		case "/nonce":
+			w.Header().Set("Replay-Nonce", "n1")
+		case "/acct/1":
+			w.Header().Set("Replay-Nonce", "n2")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"valid","contact":["mailto:new@example.com"]}`))
+		}
+	}))
+	defer srv.Close()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{Directory: srv.URL + "/dir", HTTPClient: srv.Client()}
+	acct := Account{PrivateKey: key, Location: srv.URL + "/acct/1", Contact: []string{"mailto:new@example.com"}}
+	updated, err := client.UpdateAccount(context.Background(), acct)
+	if err != nil {
+		t.Fatalf("UpdateAccount: %v", err)
+	}
+	if updated.Location != acct.Location {
+		t.Fatalf("Location = %q, want %q", updated.Location, acct.Location)
+	}
+}
+
+func TestGetCertificateChainSkipsUnavailableAlternateAndSingleARI(t *testing.T) {
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:   big.NewInt(42),
+		AuthorityKeyId: []byte{1, 2, 3, 4},
+		NotBefore:      time.Now().Add(-time.Hour),
+		NotAfter:       time.Now().Add(time.Hour),
+		DNSNames:       []string{"example.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &leafKey.PublicKey, leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	var ariCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/dir":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"newNonce":"` + srv.URL + `/nonce","newAccount":"` + srv.URL + `/acct","newOrder":"` + srv.URL + `/order","renewalInfo":"` + srv.URL + `/ari"}`))
+		case r.URL.Path == "/nonce":
+			w.Header().Set("Replay-Nonce", "n1")
+		case r.URL.Path == "/cert/1":
+			w.Header().Set("Replay-Nonce", "n2")
+			w.Header().Set("Content-Type", "application/pem-certificate-chain")
+			w.Header().Add("Link", `<`+srv.URL+`/cert/alt-ok>; rel="alternate"`)
+			w.Header().Add("Link", `<`+srv.URL+`/cert/alt-bad>; rel="alternate"`)
+			_, _ = w.Write(pemBytes)
+		case r.URL.Path == "/cert/alt-ok":
+			w.Header().Set("Replay-Nonce", "n3")
+			w.Header().Set("Content-Type", "application/pem-certificate-chain")
+			_, _ = w.Write(pemBytes)
+		case r.URL.Path == "/cert/alt-bad":
+			w.Header().Set("Replay-Nonce", "n4")
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasPrefix(r.URL.Path, "/ari/"):
+			ariCalls++
+			w.Header().Set("Content-Type", "application/json")
+			start := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			end := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+			_, _ = w.Write([]byte(`{"suggestedWindow":{"start":"` + start + `","end":"` + end + `"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := &Client{Directory: srv.URL + "/dir", HTTPClient: srv.Client()}
+	acct := Account{PrivateKey: leafKey, Location: srv.URL + "/acct/1"}
+	chains, err := client.GetCertificateChain(context.Background(), acct, srv.URL+"/cert/1")
+	if err != nil {
+		t.Fatalf("GetCertificateChain: %v", err)
+	}
+	if len(chains) != 2 {
+		t.Fatalf("got %d chains, want 2 (primary + alt-ok)", len(chains))
+	}
+	if ariCalls != 1 {
+		t.Fatalf("got %d ARI calls, want 1", ariCalls)
 	}
 }
 

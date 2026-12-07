@@ -258,7 +258,9 @@ func (c *Client) postAccount(ctx context.Context, endpoint string, account accou
 		return account.Account, err
 	}
 
-	account.Location = resp.Header.Get("Location")
+	if loc := resp.Header.Get("Location"); loc != "" {
+		account.Location = loc
+	}
 
 	return account.Account, nil
 }

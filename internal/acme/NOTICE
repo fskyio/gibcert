@@ -1,6 +1,6 @@
 This package is a vendored copy of the low-level ACME protocol client from
 github.com/mholt/acmez/v3 (the v3/acme subpackage), plus the TLSALPN01ChallengeCert
-helper from the top-level package, as of acmez v3.1.6.
+helper from the top-level package, as of acmez v3.1.7.
 
 Original work Copyright 2020 Matthew Holt, licensed under the Apache License,
 Version 2.0 (see LICENSE in this directory).
@@ -16,6 +16,13 @@ Local modifications:
   - tlsalpn01.go moved into package acme and the golang.org/x/net/idna dependency
     dropped (identifier values are used verbatim, consistent with the rest of
     gibcert's issuance path).
+  - Added Client.DeactivateAccount (RFC 8555 section 7.3.6) and preserved
+    Account.Location in postAccount when a server omits Location on update.
   - Added RFC 9799 (.onion) support: onion-csr-01 challenge fields (nonce,
     authKey), onionCAARequired problem type, inBandOnionCAARequired directory
     metadata, and optional onionCAA payload on order finalization.
+  - Added AccountURI on Challenge for dns-persist-01 and guarded keyAuthorization
+    generation against tokenless challenges.
+  - Avoided nil-pointer wrap on invalid orders without an error object, bounded
+    HTTP response body reads, and limited GetCertificateChain ARI lookup to the
+    primary leaf chain rather than alternates and rel="up" issuers.

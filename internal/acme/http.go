@@ -133,7 +133,11 @@ func (c *Client) httpReq(ctx context.Context, method, endpoint string, joseJSONP
 	// even if the caller doesn't specify an output, we still use a
 	// buffer to store possible error response (we reset it later)
 	buf := bufPool.Get().(*bytes.Buffer)
-	defer bufPool.Put(buf)
+	defer func() {
+		if buf.Cap() <= maxPooledBufBytes {
+			bufPool.Put(buf)
+		}
+	}()
 
 	var resp *http.Response
 	var err error
@@ -291,12 +295,19 @@ func (c *Client) doHTTPRequest(req *http.Request, buf *bytes.Buffer) (resp *http
 	//
 	// So basically, we need to remember the nonces we get
 	// and use them at the next opportunity.
-	c.nonces.push(resp.Header.Get(replayNonce))
+	//
+	// The exception is a newNonce request: Client.nonce() returns that response's
+	// nonce to its caller, so keeping a copy here would hand the same nonce to two
+	// callers, and the second one to use it gets a badNonce error. (x/crypto/acme
+	// draws the same line: its fetchNonce never adds to the pool.)
+	if req.Method != http.MethodHead || req.URL.String() != c.dir.NewNonce {
+		c.nonces.push(resp.Header.Get(replayNonce))
+	}
 
 	// drain the response body, even if we aren't keeping it
 	// (this allows us to reuse the connection and also read
-	// any error information)
-	_, err = io.Copy(buf, resp.Body)
+	// any error information), capped to prevent unbounded memory use.
+	n, err := io.Copy(buf, io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
 		// this is likely a network or I/O error, but is it worth retrying?
 		// technically the request has already completed, it was just our
@@ -309,6 +320,9 @@ func (c *Client) doHTTPRequest(req *http.Request, buf *bytes.Buffer) (resp *http
 		// anti-replay nonce, which obviously we can't reuse
 		retry = resp.StatusCode >= 400 && req.Body == nil
 		return resp, retry, fmt.Errorf("reading response body: %w", err)
+	}
+	if n > maxResponseBodyBytes {
+		return resp, false, fmt.Errorf("response body exceeds %d bytes", maxResponseBodyBytes)
 	}
 
 	return resp, false, nil
@@ -403,6 +417,11 @@ func retryAfterTime(resp *http.Response) (time.Time, error) {
 	}
 	return time.Parse(http.TimeFormat, raHeader)
 }
+
+const (
+	maxResponseBodyBytes = 10 << 20
+	maxPooledBufBytes    = 64 << 10
+)
 
 var bufPool = sync.Pool{
 	New: func() any {
