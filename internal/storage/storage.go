@@ -23,7 +23,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -320,7 +319,10 @@ func (s *Store) DeleteCA(name string) error {
 	return os.RemoveAll(s.CADir(name))
 }
 
-var accountKeyArchiveRE = regexp.MustCompile(`^account-\d{8}T\d{6}Z\.key$`)
+var (
+	accountKeyArchiveRE = regexp.MustCompile(`^account-\d{8}T\d{6}Z\.key$`)
+	privKeyArchiveRE    = regexp.MustCompile(`^privkey-\d{8}T\d{6}Z\.pem$`)
+)
 
 // ListAccountKeyArchives returns the file names of the archived account keys
 // of an account, oldest first. Only regular files named like the output of
@@ -446,7 +448,7 @@ func PrunePrivateKeyArchives(dir, keep string) error {
 	keepBase := filepath.Base(keep)
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == keepBase || !strings.HasPrefix(name, "privkey-") || !strings.HasSuffix(name, ".pem") {
+		if !e.Type().IsRegular() || name == keepBase || !privKeyArchiveRE.MatchString(name) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {

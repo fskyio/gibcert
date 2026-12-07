@@ -179,7 +179,7 @@ func pickTLSAKey(cert *config.Certificate, store *storage.Store, now time.Time) 
 		return TLSAKeyDecision{}, fmt.Errorf("read staged next key: %w", stagedErr)
 	}
 	stagedMature := false
-	if stagedKey != nil && meta != nil && meta.TLSA != nil && !meta.TLSA.NextPublishedAt.IsZero() {
+	if stagedKey != nil && storage.KeyMatchesSpec(stagedKey.Public(), cert.Key) && meta != nil && meta.TLSA != nil && !meta.TLSA.NextPublishedAt.IsZero() {
 		ttl := time.Duration(meta.TLSA.TTL) * time.Second
 		if ttl <= 0 {
 			ttl = time.Duration(cert.TLSA.TTL) * time.Second
@@ -196,11 +196,12 @@ func pickTLSAKey(cert *config.Certificate, store *storage.Store, now time.Time) 
 		return TLSAKeyDecision{}, fmt.Errorf("read existing cert key: %w", currentErr)
 	}
 	if current != nil {
+		stagedMatches := stagedKey != nil && storage.KeyMatchesSpec(stagedKey.Public(), cert.Key)
 		return TLSAKeyDecision{
 			Key:         current,
 			ReusedKey:   true,
-			NextNotYet:  stagedKey != nil && !stagedMature,
-			NextMissing: stagedKey == nil,
+			NextNotYet:  stagedMatches && !stagedMature,
+			NextMissing: !stagedMatches,
 		}, nil
 	}
 

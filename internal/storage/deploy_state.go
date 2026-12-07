@@ -173,5 +173,9 @@ func saveDeployStateFile(path string, st DeployState) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, b, 0o600)
+	// Deploy tracking state contains only paths, SHA-256 digests, timestamps,
+	// and error strings (no private keys or secrets). Mode 0644 lets a
+	// privilege-separated issuer process read deploy state written by a
+	// separate deployer account (for example, ECH deploy-before-DNS checks).
+	return writeFileAtomic(path, b, 0o644)
 }

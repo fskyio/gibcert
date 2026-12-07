@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"net/http"
 	"time"
 
 	"gitfield.org/fsky/gibcert/internal/acme"
@@ -45,7 +46,17 @@ type RenewalInfo struct {
 // unauthenticated GET. If the server does not support ARI, the returned error
 // wraps ErrARIUnsupported so callers can treat it as a benign fallback.
 func (c *Client) RenewalInfo(ctx context.Context, leaf *x509.Certificate) (RenewalInfo, error) {
-	ari, err := c.acme.GetRenewalInfo(ctx, leaf)
+	return renewalInfoFromClient(ctx, c.acme, leaf)
+}
+
+// FetchRenewalInfo fetches ACME Renewal Information directly from directoryURL
+// without requiring or registering a local ACME account.
+func FetchRenewalInfo(ctx context.Context, directoryURL string, leaf *x509.Certificate, httpClient *http.Client) (RenewalInfo, error) {
+	return renewalInfoFromClient(ctx, newACMEClient(directoryURL, httpClient), leaf)
+}
+
+func renewalInfoFromClient(ctx context.Context, client *acme.Client, leaf *x509.Certificate) (RenewalInfo, error) {
+	ari, err := client.GetRenewalInfo(ctx, leaf)
 	if err != nil {
 		if errors.Is(err, acme.ErrUnsupported) {
 			return RenewalInfo{}, ErrARIUnsupported

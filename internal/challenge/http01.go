@@ -32,15 +32,57 @@ type HTTP01Webroot struct {
 }
 
 func (h *HTTP01Webroot) Present(token, keyAuth string) (cleanup func(), err error) {
+	if err := validateHTTP01Token(token); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(h.Webroot, ".well-known", "acme-challenge")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create %s: %w", dir, err)
 	}
 	path := filepath.Join(dir, token)
-	if err := os.WriteFile(path, []byte(keyAuth), 0o644); err != nil {
+	if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to write challenge token through symlink %s", path)
+	}
+	tmp, err := os.CreateTemp(dir, ".gibcert-http01-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(keyAuth); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return nil, fmt.Errorf("write %s: %w", path, err)
 	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return nil, fmt.Errorf("chmod %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return nil, fmt.Errorf("close %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return nil, fmt.Errorf("install %s: %w", path, err)
+	}
 	return func() { _ = os.Remove(path) }, nil
+}
+
+// validateHTTP01Token enforces RFC 8555 section 8.1: tokens must be non-empty
+// base64url strings so a malicious CA cannot traverse out of the challenge dir.
+func validateHTTP01Token(token string) error {
+	if token == "" {
+		return fmt.Errorf("http-01 token is empty")
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return fmt.Errorf("http-01 token %q contains invalid character %q", token, c)
+		}
+	}
+	return nil
 }
 
 // HTTP01Standalone serves http-01 challenge responses from a built-in HTTP

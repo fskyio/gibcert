@@ -115,6 +115,21 @@ func TLSAReconcileReason(cert *config.Certificate, store *storage.Store) string 
 	if !maps.Equal(want, have) {
 		return "published TLSA owners differ from configuration"
 	}
+	wantUsage, wantSelector, wantMatching := cert.TLSA.Usage, cert.TLSA.Selector, cert.TLSA.MatchingType
+	if wantUsage == 0 && wantSelector == 0 && wantMatching == 0 {
+		wantUsage, wantSelector, wantMatching = 3, 1, 1
+	}
+	if (meta.TLSA.Usage != 0 && meta.TLSA.Usage != wantUsage) ||
+		(meta.TLSA.Selector != 0 && meta.TLSA.Selector != wantSelector) ||
+		(meta.TLSA.MatchingType != 0 && meta.TLSA.MatchingType != wantMatching) {
+		return "published TLSA parameters differ from configuration"
+	}
+	if cert.TLSA.TTL > 0 && meta.TLSA.TTL > 0 && meta.TLSA.TTL != cert.TLSA.TTL {
+		return "published TLSA TTL differs from configuration"
+	}
+	if hasStaleTLSARecords(cert, meta.TLSA) {
+		return "stale TLSA records pending removal"
+	}
 	if StoredKeyTLSAUnpublished(cert, store) {
 		return "stored key TLSA not published"
 	}
@@ -122,6 +137,22 @@ func TLSAReconcileReason(cert *config.Certificate, store *storage.Store) string 
 		return reason
 	}
 	return ""
+}
+
+func hasStaleTLSARecords(cert *config.Certificate, tm *storage.CertTLSAMeta) bool {
+	if tm == nil || tm.CurrentValue == "" {
+		return false
+	}
+	allowed := map[string]bool{tm.CurrentValue: true}
+	if tm.NextValue != "" {
+		allowed[tm.NextValue] = true
+	}
+	for _, rec := range tm.Published {
+		if !allowed[rec.RData] {
+			return true
+		}
+	}
+	return false
 }
 
 func stagedNextKeyTLSAUnready(cert *config.Certificate, store *storage.Store) string {

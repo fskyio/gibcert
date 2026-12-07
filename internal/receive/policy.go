@@ -96,6 +96,11 @@ func (p Policy) Check(req deployapply.Request) error {
 }
 
 func checkAllowedPath(dst string, allowedRoots []string) error {
+	for _, seg := range strings.FieldsFunc(dst, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("destination %s must not contain '..' segments", dst)
+		}
+	}
 	clean := filepath.Clean(dst)
 	if info, err := os.Lstat(clean); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {

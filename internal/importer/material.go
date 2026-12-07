@@ -54,8 +54,10 @@ func ImportCertMaterials(store *storage.Store, materials []CertMaterial, opts Ce
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	if err := store.Init(); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := store.Init(); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]Result, 0, len(materials))
 	for _, m := range materials {
@@ -91,7 +93,13 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		r.Detail = "key is required"
 		return r
 	}
-	if err := keyMatchesCert(m.KeyPEM, leaf); err != nil {
+	signer, err := parsePrivateKey(m.KeyPEM)
+	if err != nil {
+		r.Status = StatusFailed
+		r.Detail = fmt.Sprintf("key does not match cert: %v", err)
+		return r
+	}
+	if err := signerMatchesCert(signer, leaf); err != nil {
 		r.Status = StatusFailed
 		r.Detail = fmt.Sprintf("key does not match cert: %v", err)
 		return r
@@ -137,7 +145,8 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		}
 	}
 
-	fullchainPEM := append([]byte{}, m.CertPEM...)
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	fullchainPEM := append([]byte{}, leafPEM...)
 	if len(m.ChainPEM) > 0 {
 		if len(fullchainPEM) > 0 && fullchainPEM[len(fullchainPEM)-1] != '\n' {
 			fullchainPEM = append(fullchainPEM, '\n')
@@ -145,7 +154,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		fullchainPEM = append(fullchainPEM, m.ChainPEM...)
 	}
 
-	if err := storage.WriteFileAtomic(paths.Cert, m.CertPEM, 0o644); err != nil {
+	if err := storage.WriteFileAtomic(paths.Cert, leafPEM, 0o644); err != nil {
 		r.Status = StatusFailed
 		r.Detail = fmt.Sprintf("write cert: %v", err)
 		return r
@@ -166,7 +175,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		r.Detail = fmt.Sprintf("write fullchain: %v", err)
 		return r
 	}
-	if err := storage.WriteFileAtomic(paths.Key, m.KeyPEM, 0o600); err != nil {
+	if err := storage.WriteKey(paths.Key, signer); err != nil {
 		r.Status = StatusFailed
 		r.Detail = fmt.Sprintf("write key: %v", err)
 		return r
@@ -263,10 +272,22 @@ func parseCerts(pemBytes []byte) ([]*x509.Certificate, error) {
 	return out, nil
 }
 
-func keyMatchesCert(keyPEM []byte, cert *x509.Certificate) error {
-	block, _ := pem.Decode(keyPEM)
+func parsePrivateKey(keyPEM []byte) (crypto.Signer, error) {
+	var block *pem.Block
+	rest := keyPEM
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
+			block = b
+			break
+		}
+	}
 	if block == nil {
-		return errors.New("no PEM block in key")
+		return nil, errors.New("no PEM private key block in key")
 	}
 	var priv any
 	var err error
@@ -278,15 +299,19 @@ func keyMatchesCert(keyPEM []byte, cert *x509.Certificate) error {
 	case "PRIVATE KEY":
 		priv, err = x509.ParsePKCS8PrivateKey(block.Bytes)
 	default:
-		return fmt.Errorf("unsupported PEM key type %q", block.Type)
+		return nil, fmt.Errorf("unsupported PEM key type %q", block.Type)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	signer, ok := priv.(crypto.Signer)
 	if !ok {
-		return fmt.Errorf("unsupported private key type %T", priv)
+		return nil, fmt.Errorf("unsupported private key type %T", priv)
 	}
+	return signer, nil
+}
+
+func signerMatchesCert(signer crypto.Signer, cert *x509.Certificate) error {
 	pub, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
 	if !ok {
 		return fmt.Errorf("unsupported certificate public key type %T", cert.PublicKey)

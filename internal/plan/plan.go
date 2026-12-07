@@ -581,7 +581,7 @@ func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now tim
 		actions = append(actions, deployActs...)
 	}
 
-	if d.DNSReconcile {
+	if d.DNSReconcile && !echDNSHeldBackForNoDeploy(e, store, d, opts) {
 		verb := "reconcile"
 		switch {
 		case len(e.DNS) == 0:
@@ -598,6 +598,37 @@ func echActions(e *config.ECH, cfg *config.Config, store *storage.Store, now tim
 		})
 	}
 	return actions, nil
+}
+
+// echDNSHeldBackForNoDeploy mirrors ech.Reconcile's NoDeploy deploy-before-DNS
+// guard so `plan --no-deploy` does not predict DNS updates that `apply --no-deploy`
+// will hold back until deploy state confirms all targets hold the staged key.
+func echDNSHeldBackForNoDeploy(e *config.ECH, store *storage.Store, d ech.Decision, opts Options) bool {
+	if !opts.NoDeploy || len(e.Deploys) == 0 {
+		return false
+	}
+	if d.Bootstrap || d.Rotate {
+		return true
+	}
+	if !d.PendingStage {
+		return false
+	}
+	meta, err := store.LoadECHMeta(e.Name)
+	if err != nil || meta == nil || meta.Staged == nil {
+		return true
+	}
+	mat, err := ech.BuildDeployMaterial(e, store, meta, ech.BuildMaterialOptions{
+		DropRetiring:        d.PurgeRetire,
+		AllowMissingStandby: true,
+	})
+	if err != nil {
+		return true
+	}
+	deployState, err := store.LoadECHDeployState(e.Name)
+	if err != nil {
+		return true
+	}
+	return !deploy.ECHMaterialDeployed(e, deployState, mat)
 }
 
 func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d ech.Decision) ([]Action, error) {
@@ -628,7 +659,7 @@ func echDeployActions(e *config.ECH, cfg *config.Config, store *storage.Store, d
 			DropRetiring:        d.PurgeRetire,
 			AllowMissingStandby: true,
 		})
-		if matErr == nil && d.PurgeRetire && len(mat.Previous) == 0 {
+		if matErr == nil && e.UsesPreviousDeploy() && len(mat.Previous) == 0 {
 			previousWillChange = true
 		}
 	}

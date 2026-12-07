@@ -72,7 +72,7 @@ func (l *Logger) Close() error {
 
 func (l *Logger) Error(msg string, attrs ...any) {
 	if l == nil || l.logger == nil {
-		fmt.Fprintln(os.Stderr, "gibcert:", msg)
+		writeFallback(os.Stderr, "gibcert:", msg, attrs...)
 		return
 	}
 	l.logger.Error(msg, attrs...)
@@ -80,7 +80,7 @@ func (l *Logger) Error(msg string, attrs ...any) {
 
 func (l *Logger) Info(msg string, attrs ...any) {
 	if l == nil || l.logger == nil {
-		fmt.Fprintln(os.Stderr, msg)
+		writeFallback(os.Stderr, "", msg, attrs...)
 		return
 	}
 	l.logger.Info(msg, attrs...)
@@ -88,8 +88,24 @@ func (l *Logger) Info(msg string, attrs ...any) {
 
 func (l *Logger) Warn(msg string, attrs ...any) {
 	if l == nil || l.logger == nil {
-		fmt.Fprintln(os.Stderr, "gibcert:", msg)
+		writeFallback(os.Stderr, "gibcert:", msg, attrs...)
 		return
 	}
 	l.logger.Warn(msg, attrs...)
+}
+
+func writeFallback(w io.Writer, prefix, msg string, attrs ...any) {
+	if prefix != "" {
+		fmt.Fprintf(w, "%s %s", prefix, msg)
+	} else {
+		fmt.Fprint(w, msg)
+	}
+	for i := 0; i < len(attrs); i += 2 {
+		if i+1 < len(attrs) {
+			fmt.Fprintf(w, " %v=%v", attrs[i], attrs[i+1])
+		} else {
+			fmt.Fprintf(w, " %v", attrs[i])
+		}
+	}
+	fmt.Fprintln(w)
 }

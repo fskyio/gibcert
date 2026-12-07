@@ -63,17 +63,17 @@ func (c *DNSChecker) Wait(ctx context.Context, fqdn, expected string, timeout ti
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	target, nsAddrs, err := followCNAMEs(ctx, fqdn, lookupNS, lookupHost, lookupCNAMEAt)
+	target, nsGroups, err := followCNAMEs(ctx, fqdn, lookupNS, lookupHost, lookupCNAMEAt)
 	if err != nil {
 		return err
 	}
-	if len(nsAddrs) == 0 {
+	if len(nsGroups) == 0 {
 		return fmt.Errorf("no usable nameserver addresses for %s", target)
 	}
 
 	var lastErr error
 	for {
-		ok, err := allNSHaveTXT(ctx, target, expected, nsAddrs, lookupTXTAt)
+		ok, err := allNSHaveTXT(ctx, target, expected, nsGroups, lookupTXTAt)
 		if err != nil {
 			lastErr = err
 		} else if ok {
@@ -85,10 +85,23 @@ func (c *DNSChecker) Wait(ctx context.Context, fqdn, expected string, timeout ti
 			if lastErr != nil {
 				return fmt.Errorf("propagation timeout waiting for %s: %w", target, lastErr)
 			}
-			return fmt.Errorf("propagation timeout waiting for %s on %v", target, nsAddrs)
+			return fmt.Errorf("propagation timeout waiting for %s on %v", target, flattenNSGroups(nsGroups))
 		case <-time.After(interval):
 		}
 	}
+}
+
+type nsAddrGroup struct {
+	host  string
+	addrs []string
+}
+
+func flattenNSGroups(groups []nsAddrGroup) []string {
+	var out []string
+	for _, g := range groups {
+		out = append(out, g.addrs...)
+	}
+	return out
 }
 
 func followCNAMEs(
@@ -97,49 +110,80 @@ func followCNAMEs(
 	lookupNS func(ctx context.Context, domain string) ([]string, error),
 	lookupHost func(ctx context.Context, host string) ([]string, error),
 	lookupCNAMEAt func(ctx context.Context, nsAddr, fqdn string) (string, error),
-) (string, []string, error) {
+) (string, []nsAddrGroup, error) {
 	target := strings.TrimSuffix(fqdn, ".")
 	for hops := 0; hops < cnameChaseMaxHops; hops++ {
 		_, nsHosts, err := findZoneNS(ctx, target, lookupNS)
 		if err != nil {
 			return "", nil, fmt.Errorf("find authoritative nameservers for %s: %w", target, err)
 		}
-		nsAddrs, err := resolveNS(ctx, nsHosts, lookupHost)
+		nsGroups, err := resolveNSGroups(ctx, nsHosts, lookupHost)
 		if err != nil {
 			return "", nil, fmt.Errorf("resolve nameservers for %s: %w", target, err)
 		}
-		if len(nsAddrs) == 0 {
+		if len(nsGroups) == 0 {
 			return "", nil, fmt.Errorf("no usable nameserver addresses for %s", target)
 		}
-		cname, err := lookupCNAMEAt(ctx, nsAddrs[0], target)
-		if err != nil {
-			return "", nil, fmt.Errorf("CNAME lookup for %s: %w", target, err)
+		var cname string
+		var cnameErr error
+		resolvedCNAME := false
+		for _, g := range nsGroups {
+			for _, addr := range g.addrs {
+				c, err := lookupCNAMEAt(ctx, addr, target)
+				if err == nil {
+					cname = c
+					resolvedCNAME = true
+					break
+				}
+				cnameErr = err
+			}
+			if resolvedCNAME {
+				break
+			}
+		}
+		if !resolvedCNAME {
+			return "", nil, fmt.Errorf("CNAME lookup for %s: %w", target, cnameErr)
 		}
 		if cname == "" || strings.EqualFold(cname, target) {
-			return target, nsAddrs, nil
+			return target, nsGroups, nil
 		}
 		target = cname
 	}
 	return "", nil, fmt.Errorf("CNAME chain starting at %s exceeded %d hops", fqdn, cnameChaseMaxHops)
 }
 
-func allNSHaveTXT(ctx context.Context, fqdn, expected string, nsAddrs []string, lookup func(ctx context.Context, nsAddr, fqdn string) ([]string, error)) (bool, error) {
+// allNSHaveTXT verifies that every authoritative nameserver host has the
+// expected TXT record. A dual-stack nameserver may have both IPv4 and IPv6
+// addresses; on single-stack hosts one address family fails to dial, so a
+// nameserver succeeds as soon as one of its addresses responds with the
+// expected TXT, while any successful response missing the TXT fails the check.
+func allNSHaveTXT(ctx context.Context, fqdn, expected string, nsGroups []nsAddrGroup, lookup func(ctx context.Context, nsAddr, fqdn string) ([]string, error)) (bool, error) {
 	var lastErr error
-	for _, addr := range nsAddrs {
-		txts, err := lookup(ctx, addr, fqdn)
-		if err != nil {
-			lastErr = fmt.Errorf("query %s: %w", addr, err)
-			return false, lastErr
-		}
-		found := false
-		for _, t := range txts {
-			if t == expected {
-				found = true
-				break
+	for _, g := range nsGroups {
+		responded := false
+		var groupErr error
+		for _, addr := range g.addrs {
+			txts, err := lookup(ctx, addr, fqdn)
+			if err != nil {
+				groupErr = fmt.Errorf("query %s: %w", addr, err)
+				continue
 			}
+			responded = true
+			found := false
+			for _, t := range txts {
+				if t == expected {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false, nil
+			}
+			break
 		}
-		if !found {
-			return false, nil
+		if !responded {
+			lastErr = groupErr
+			return false, lastErr
 		}
 	}
 	return true, lastErr
@@ -163,18 +207,20 @@ func findZoneNS(ctx context.Context, fqdn string, lookupNS func(ctx context.Cont
 	}
 }
 
-func resolveNS(ctx context.Context, hosts []string, lookupHost func(ctx context.Context, host string) ([]string, error)) ([]string, error) {
-	seen := make(map[string]struct{})
-	var addrs []string
+func resolveNSGroups(ctx context.Context, hosts []string, lookupHost func(ctx context.Context, host string) ([]string, error)) ([]nsAddrGroup, error) {
+	var groups []nsAddrGroup
 	var firstErr error
 	for _, h := range hosts {
-		ips, err := lookupHost(ctx, strings.TrimSuffix(h, "."))
+		cleanHost := strings.TrimSuffix(h, ".")
+		ips, err := lookupHost(ctx, cleanHost)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
+		seen := make(map[string]struct{}, len(ips))
+		var addrs []string
 		for _, ip := range ips {
 			addr := net.JoinHostPort(ip, "53")
 			if _, ok := seen[addr]; ok {
@@ -183,15 +229,25 @@ func resolveNS(ctx context.Context, hosts []string, lookupHost func(ctx context.
 			seen[addr] = struct{}{}
 			addrs = append(addrs, addr)
 		}
+		if len(addrs) > 0 {
+			groups = append(groups, nsAddrGroup{host: cleanHost, addrs: addrs})
+		}
 	}
-	if len(addrs) == 0 && firstErr != nil {
+	if len(groups) == 0 && firstErr != nil {
 		return nil, firstErr
 	}
-	return addrs, nil
+	return groups, nil
+}
+
+func rootDNSName(name string) string {
+	if name == "" || strings.HasSuffix(name, ".") {
+		return name
+	}
+	return name + "."
 }
 
 func defaultLookupNS(ctx context.Context, domain string) ([]string, error) {
-	ns, err := net.DefaultResolver.LookupNS(ctx, domain)
+	ns, err := net.DefaultResolver.LookupNS(ctx, rootDNSName(domain))
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.Err == "no such host") {
@@ -207,7 +263,7 @@ func defaultLookupNS(ctx context.Context, domain string) ([]string, error) {
 }
 
 func defaultLookupHost(ctx context.Context, host string) ([]string, error) {
-	return net.DefaultResolver.LookupHost(ctx, host)
+	return net.DefaultResolver.LookupHost(ctx, rootDNSName(host))
 }
 
 func defaultLookupCNAMEAt(ctx context.Context, nsAddr, fqdn string) (string, error) {
@@ -218,7 +274,7 @@ func defaultLookupCNAMEAt(ctx context.Context, nsAddr, fqdn string) (string, err
 			return d.DialContext(ctx, network, nsAddr)
 		},
 	}
-	cname, err := r.LookupCNAME(ctx, fqdn)
+	cname, err := r.LookupCNAME(ctx, rootDNSName(fqdn))
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.Err == "no such host") {
@@ -241,7 +297,7 @@ func defaultLookupTXTAt(ctx context.Context, nsAddr, fqdn string) ([]string, err
 			return d.DialContext(ctx, network, nsAddr)
 		},
 	}
-	txts, err := r.LookupTXT(ctx, fqdn)
+	txts, err := r.LookupTXT(ctx, rootDNSName(fqdn))
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.Err == "no such host") {

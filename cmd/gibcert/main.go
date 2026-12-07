@@ -205,12 +205,8 @@ func run() int {
 	}
 
 	switch args[0] {
-	case "help":
-		return cmdHelp(args[1:])
-	case "version":
-		return cmdVersion(args[1:])
 	case "check":
-		return cmdCheck(p)
+		return cmdCheck(p, args[1:])
 	case "plan":
 		return cmdPlan(p, args[1:])
 	case "apply":
@@ -667,16 +663,16 @@ func cmdDNSPersistInstall(cfg *config.Config, store *storage.Store, args []strin
 		return 1
 	}
 
-	wildcardDomains := map[string]bool{}
+	wildcardRecords := map[string]bool{}
 	for _, name := range cert.Names {
 		if strings.HasPrefix(name, "*.") {
-			wildcardDomains[dnsPersistRecordDomain(cert, name)] = true
+			wildcardRecords[dnsPersistRecordName(cert, name)] = true
 		}
 	}
 	seen := map[string]bool{}
 	for _, name := range cert.Names {
-		recordDomain := dnsPersistRecordDomain(cert, name)
-		if !strings.HasPrefix(name, "*.") && wildcardDomains[recordDomain] {
+		recordName := dnsPersistRecordName(cert, name)
+		if !strings.HasPrefix(name, "*.") && wildcardRecords[recordName] {
 			continue
 		}
 		policy := ""
@@ -684,7 +680,6 @@ func cmdDNSPersistInstall(cfg *config.Config, store *storage.Store, args []strin
 			policy = "wildcard"
 		}
 		value := challenge.DNSPersistRecordValue(ca.PersistIdentifier, accountURI, policy, "")
-		recordName := challenge.DNSPersistRecordName(recordDomain)
 		seenKey := recordName + "\x00" + value
 		if seen[seenKey] {
 			continue
@@ -713,15 +708,15 @@ func cmdDNSPersistInstall(cfg *config.Config, store *storage.Store, args []strin
 	return 0
 }
 
-func dnsPersistRecordDomain(cert *config.Certificate, name string) string {
+func dnsPersistRecordName(cert *config.Certificate, name string) string {
 	base := strings.TrimPrefix(name, "*.")
 	if cert.Challenge.AliasFQDN != "" {
-		return strings.TrimPrefix(strings.TrimSuffix(cert.Challenge.AliasFQDN, "."), "_validation-persist.")
+		return strings.TrimSuffix(cert.Challenge.AliasFQDN, ".")
 	}
 	if cert.Challenge.AliasDomain != "" {
-		return base + "." + strings.TrimSuffix(cert.Challenge.AliasDomain, ".")
+		return challenge.DNSPersistRecordName(base + "." + strings.TrimSuffix(cert.Challenge.AliasDomain, "."))
 	}
-	return base
+	return challenge.DNSPersistRecordName(base)
 }
 
 func printErr(err error) int {
@@ -785,8 +780,8 @@ func cmdDNSPersistCheck(cfg *config.Config, store *storage.Store, args []string)
 	defer cancel()
 	failed := 0
 	for _, name := range cert.Names {
-		recordDomain := dnsPersistRecordDomain(cert, name)
-		res, err := challenge.VerifyDNSPersistRecordWithOptions(ctx, recordDomain, challenge.DNSPersistVerifyOptions{
+		recordName := dnsPersistRecordName(cert, name)
+		res, err := challenge.VerifyDNSPersistFQDNWithOptions(ctx, recordName, challenge.DNSPersistVerifyOptions{
 			IssuerDomainNames: []string{ca.PersistIdentifier},
 			AccountURI:        accountURI,
 			RequireWildcard:   strings.HasPrefix(name, "*."),
@@ -1060,6 +1055,7 @@ func findACMEAccount(cfg *config.Config, name string) (*config.Account, error) {
 		Name:      config.ImplicitACMEAccountName(ca.Name),
 		CA:        ca.Name,
 		Directory: ca.Directory,
+		Proxy:     ca.Proxy,
 	}, nil
 }
 
@@ -1070,7 +1066,20 @@ func findCA(cfg *config.Config, name string) (*config.CA, error) {
 	return nil, fmt.Errorf("ca %q not in config", name)
 }
 
-func cmdCheck(p *paths.Paths) int {
+func cmdCheck(p *paths.Paths, args []string) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert check") }
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return 2
+	}
 	cfg, err := loadCfg(p)
 	if err != nil {
 		logError(err)
@@ -1223,20 +1232,33 @@ func cmdApply(p *paths.Paths, args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	clients := map[string]*acmeClientEntry{}
+	failoverPrimaries := map[string]bool{}
+	for _, cert := range cfg.Certificates {
+		if len(cert.Failover) > 0 {
+			if acc, err := config.ACMEAccountForCertificate(cfg, cert); err == nil {
+				failoverPrimaries[acc.Name] = true
+			}
+		}
+	}
+	failed := false
 	for _, account := range cfg.Accounts {
+		if failoverPrimaries[account.Name] {
+			continue
+		}
 		if _, err := loadRenewClient(ctx, store, account, clients); err != nil {
 			logError(err)
-			return 1
+			failed = true
 		}
 	}
 	for _, cert := range cfg.Certificates {
-		if cert.Account != "" || cert.CA == "" {
+		if cert.Account != "" || cert.CA == "" || len(cert.Failover) > 0 {
 			continue
 		}
 		ca, _, err := config.LocalCAForCertificate(cfg, cert)
 		if err != nil {
 			logError(err)
-			return 1
+			failed = true
+			continue
 		}
 		if ca == nil || ca.Type != "acme" {
 			continue
@@ -1244,11 +1266,12 @@ func cmdApply(p *paths.Paths, args []string) int {
 		account, err := config.ACMEAccountForCertificate(cfg, cert)
 		if err != nil {
 			logError(err)
-			return 1
+			failed = true
+			continue
 		}
 		if _, err := loadRenewClient(ctx, store, account, clients); err != nil {
 			logError(err)
-			return 1
+			failed = true
 		}
 	}
 	ordered, err := config.OrderCertificates(cfg.Certificates)
@@ -1258,7 +1281,6 @@ func cmdApply(p *paths.Paths, args []string) int {
 	}
 	outcomes := map[string]runOutcome{}
 	reloads := newReloadQueue()
-	failed := false
 	for _, cert := range ordered {
 		if reason := gateReason(cert, outcomes); reason != "" {
 			fmt.Printf("%s: skipped (%s)\n", cert.Name, reason)
@@ -1925,6 +1947,10 @@ func issueWithFailover(out io.Writer, certName string, issuers []*config.Account
 			}
 			return nil
 		}
+		var postErr *acmeclient.PostIssueError
+		if errors.As(err, &postErr) {
+			return fmt.Errorf("%s: %w", account.Name, err)
+		}
 		errs = append(errs, fmt.Errorf("%s: %w", account.Name, err))
 		if i < len(issuers)-1 {
 			fmt.Fprintf(out, "%s: issuer %s failed: %v; trying failover %s\n", certName, account.Name, err, issuers[i+1].Name)
@@ -1939,7 +1965,7 @@ func issueWithFailover(out io.Writer, certName string, issuers []*config.Account
 // without ARI support or a transient network error never blocks renewal. The
 // refreshed state is read later by renew.ShouldRenew without further network
 // access, keeping the locked decision phase fast.
-func refreshARI(ctx context.Context, cfg *config.Config, store *storage.Store, clients map[string]*acmeClientEntry, verbose bool) {
+func refreshARI(ctx context.Context, cfg *config.Config, store *storage.Store, _ map[string]*acmeClientEntry, verbose bool) {
 	now := time.Now()
 	for _, cert := range cfg.Certificates {
 		if _, ok, _ := config.LocalCAForCertificate(cfg, cert); ok {
@@ -1953,32 +1979,51 @@ func refreshARI(ctx context.Context, cfg *config.Config, store *storage.Store, c
 			continue
 		}
 		serial := leaf.SerialNumber.String()
-		if meta, err := store.LoadCertMeta(cert.Name); err == nil && ariFresh(meta.ARI, serial, now) {
-			continue // still within the server's Retry-After window
-		}
-		account, err := config.ACMEAccountForCertificate(cfg, cert)
+		meta, err := store.LoadCertMeta(cert.Name)
 		if err != nil {
 			continue
 		}
-		client, err := loadRenewClient(ctx, store, account, clients)
+		if ariFresh(meta.ARI, serial, now) {
+			continue // still within the server's Retry-After window
+		}
+		directoryURL := meta.Directory
+		accountName := meta.Account
+		if directoryURL == "" || strings.HasPrefix(directoryURL, "local:") {
+			account, aerr := config.ACMEAccountForCertificate(cfg, cert)
+			if aerr != nil {
+				continue
+			}
+			directoryURL = account.Directory
+			accountName = account.Name
+		}
+		proxyURL := proxyForAccount(cfg, accountName, directoryURL)
+		httpClient, err := acmeHTTPClient(proxyURL)
 		if err != nil {
 			if verbose {
 				fmt.Printf("%s: ari: %v\n", cert.Name, err)
 			}
 			continue
 		}
-		info, err := client.RenewalInfo(ctx, leaf)
+		info, err := acmeclient.FetchRenewalInfo(ctx, directoryURL, leaf, httpClient)
 		if err != nil {
 			if verbose && !errors.Is(err, acmeclient.ErrARIUnsupported) {
 				fmt.Printf("%s: ari: %v\n", cert.Name, err)
 			}
 			continue
 		}
-		meta, err := store.LoadCertMeta(cert.Name)
+		lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
 		if err != nil {
+			if verbose {
+				fmt.Printf("%s: ari: %v\n", cert.Name, err)
+			}
 			continue
 		}
-		meta.ARI = &storage.CertARI{
+		curMeta, lerr := store.LoadCertMeta(cert.Name)
+		if lerr != nil || curMeta.SerialNumber != serial {
+			_ = lk.Release()
+			continue
+		}
+		curMeta.ARI = &storage.CertARI{
 			Serial:         serial,
 			WindowStart:    info.WindowStart,
 			WindowEnd:      info.WindowEnd,
@@ -1987,9 +2032,11 @@ func refreshARI(ctx context.Context, cfg *config.Config, store *storage.Store, c
 			ExplanationURL: info.ExplanationURL,
 			FetchedAt:      now,
 		}
-		if err := store.SaveCertMeta(cert.Name, *meta); err != nil {
+		serr := store.SaveCertMeta(cert.Name, *curMeta)
+		_ = lk.Release()
+		if serr != nil {
 			if verbose {
-				fmt.Printf("%s: ari: %v\n", cert.Name, err)
+				fmt.Printf("%s: ari: %v\n", cert.Name, serr)
 			}
 			continue
 		}
@@ -2225,6 +2272,16 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 			logError(err)
 			return 1
 		}
+		if err := store.InitDeployState(); err != nil {
+			logError(err)
+			return 1
+		}
+		dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		defer dlk.Release()
 		clients := map[string]*acmeClientEntry{}
 		if err := issueConfiguredCert(ctx, store, cfg, cert, clients, acmeclient.IssueOptions{NewKey: true}); err != nil {
 			logError(err)
@@ -2232,8 +2289,16 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		}
 		results, err := deploy.Deploy(cert, store, os.Stdout, deployOptions(cfg)...)
 		printDeployResults(results, true)
+		reloads := newReloadQueue()
+		if anyChanged(results) {
+			reloads.add(cert)
+		}
 		if err != nil {
+			_ = reloads.flush(true)
 			logError(withRemoteHint(err))
+			return 1
+		}
+		if rerrs := reloads.flush(true); len(rerrs) > 0 {
 			return 1
 		}
 	}
@@ -2602,7 +2667,7 @@ func cmdShow(p *paths.Paths, args []string) int {
 			fmt.Printf("provider:    %s\n", cert.Challenge.Provider)
 		}
 		webroot := cert.Challenge.Webroot
-		if webroot == "" && cfg.GlobalChallenge != nil {
+		if chType == "http-01" && webroot == "" && cert.Challenge.Listen == "" && cfg.GlobalChallenge != nil {
 			webroot = cfg.GlobalChallenge.Webroot
 		}
 		if webroot != "" {
@@ -2669,6 +2734,7 @@ func cmdShow(p *paths.Paths, args []string) int {
 			}
 			for _, it := range []struct{ kind, path string }{
 				{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"key", d.Key},
+				{"cert-der", d.CertDER}, {"key-der", d.KeyDER},
 			} {
 				if it.path != "" {
 					printDeployPathStatus(it.kind, it.path, deployDetails[deployStatusKey(d.Name, host, it.kind, it.path)])
@@ -2798,12 +2864,6 @@ type deployPathStatus struct {
 
 func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPathStatus {
 	paths := store.CertPaths(cert.Name)
-	sources := map[string]string{
-		"cert":      paths.Cert,
-		"chain":     paths.Chain,
-		"fullchain": paths.Fullchain,
-		"key":       paths.Key,
-	}
 	deployState, _ := store.LoadCertDeployState(cert.Name)
 	var statuses []deployPathStatus
 	for _, d := range cert.Deploys {
@@ -2815,6 +2875,8 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 			{"chain", d.Chain},
 			{"fullchain", d.Fullchain},
 			{"key", d.Key},
+			{"cert-der", d.CertDER},
+			{"key-der", d.KeyDER},
 		}
 		for _, host := range deploy.Hosts(d) {
 			for _, it := range items {
@@ -2833,10 +2895,10 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 					st.At = rec.At
 				}
 				if host != "" {
-					statuses = append(statuses, remoteDeployStatus(st, rec, findDeployFailure(deployState, d.Name, host), sources[it.kind]))
+					statuses = append(statuses, remoteDeployStatus(st, rec, findDeployFailure(deployState, d.Name, host), it.kind, paths))
 					continue
 				}
-				src, err := os.ReadFile(sources[it.kind])
+				src, err := readDeploySource(it.kind, paths)
 				if err != nil {
 					st.Status = "no-source"
 					st.Detail = err.Error()
@@ -2871,16 +2933,43 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 	return statuses
 }
 
+func readDeploySource(kind string, paths storage.CertPaths) ([]byte, error) {
+	switch kind {
+	case "cert":
+		return os.ReadFile(paths.Cert)
+	case "chain":
+		return os.ReadFile(paths.Chain)
+	case "fullchain":
+		return os.ReadFile(paths.Fullchain)
+	case "key":
+		return os.ReadFile(paths.Key)
+	case "cert-der":
+		raw, err := os.ReadFile(paths.Cert)
+		if err != nil {
+			return nil, err
+		}
+		return deploy.CertPEMToDER(raw)
+	case "key-der":
+		raw, err := os.ReadFile(paths.Key)
+		if err != nil {
+			return nil, err
+		}
+		return deploy.KeyPEMToDER(raw)
+	default:
+		return nil, fmt.Errorf("unknown deploy kind %q", kind)
+	}
+}
+
 // remoteDeployStatus fills in the status of one kind installed on a remote
 // host. The remote filesystem is never inspected; the state comes from what
 // gibcert recorded when it last installed the material.
-func remoteDeployStatus(st deployPathStatus, rec *storage.CertDeployMeta, failure *storage.CertDeployFailure, sourcePath string) deployPathStatus {
+func remoteDeployStatus(st deployPathStatus, rec *storage.CertDeployMeta, failure *storage.CertDeployFailure, kind string, paths storage.CertPaths) deployPathStatus {
 	if failure != nil {
 		st.Status = "failed"
 		st.Detail = fmt.Sprintf("since %s: %s", formatInstant(failure.Since), failure.Error)
 		return st
 	}
-	src, err := os.ReadFile(sourcePath)
+	src, err := readDeploySource(kind, paths)
 	if err != nil {
 		st.Status = "no-source"
 		st.Detail = err.Error()
@@ -3104,8 +3193,16 @@ func cmdDeploy(p *paths.Paths, args []string) int {
 		}
 		results, err := deploy.Deploy(cert, store, os.Stdout, opts...)
 		printDeployResults(results, true)
+		reloads := newReloadQueue()
+		if anyChanged(results) {
+			reloads.add(cert)
+		}
 		if err != nil {
+			_ = reloads.flush(verbose)
 			logError(withRemoteHint(err))
+			return 1
+		}
+		if rerrs := reloads.flush(verbose); len(rerrs) > 0 {
 			return 1
 		}
 		return 0

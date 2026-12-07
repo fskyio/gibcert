@@ -82,6 +82,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from account; and __fish_seen_sub
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a list -d 'list CA profiles'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a show -d 'show CA details'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a export -d 'export CA certificate'
+complete -c gibcert -n '__fish_seen_subcommand_from ca; and __fish_seen_subcommand_from export' -l der -d 'output DER instead of PEM'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and __fish_seen_subcommand_from show export' -a '(__gibcert_cas)'
 
 # dns-persist subcommands and cert arg

@@ -81,11 +81,12 @@ type ECHKeyRecord struct {
 
 // ECHDNSRecord records one HTTPS or SVCB record published by gibcert.
 type ECHDNSRecord struct {
-	Owner string `json:"owner"`
-	Type  string `json:"type"`
-	Mode  string `json:"mode"`
-	RData string `json:"rdata"`
-	TTL   int    `json:"ttl"`
+	Owner        string `json:"owner"`
+	Type         string `json:"type"`
+	Mode         string `json:"mode"`
+	RData        string `json:"rdata"`
+	TTL          int    `json:"ttl"`
+	RequestedTTL int    `json:"requested_ttl,omitempty"`
 }
 
 // ECHDNSMeta tracks the last published DNS state for one ech dns block.
@@ -101,14 +102,15 @@ type ECHDNSMeta struct {
 
 // ECHMeta is the persisted metadata of one ECH block in ech/<name>/meta.json.
 type ECHMeta struct {
-	Name           string              `json:"name"`
-	Staged         *ECHKeyRecord       `json:"staged,omitempty"`
-	Active         *ECHKeyRecord       `json:"active,omitempty"`
-	Retiring       *ECHKeyRecord       `json:"retiring,omitempty"`
-	Standby        *ECHKeyRecord       `json:"standby,omitempty"`
-	DNS            []ECHDNSMeta        `json:"dns,omitempty"`
-	Deploys        []CertDeployMeta    `json:"deploys,omitempty"`
-	DeployFailures []CertDeployFailure `json:"deploy_failures,omitempty"`
+	Name                string              `json:"name"`
+	Staged              *ECHKeyRecord       `json:"staged,omitempty"`
+	StagedPurgeRetiring bool                `json:"staged_purge_retiring,omitempty"`
+	Active              *ECHKeyRecord       `json:"active,omitempty"`
+	Retiring            *ECHKeyRecord       `json:"retiring,omitempty"`
+	Standby             *ECHKeyRecord       `json:"standby,omitempty"`
+	DNS                 []ECHDNSMeta        `json:"dns,omitempty"`
+	Deploys             []CertDeployMeta    `json:"deploys,omitempty"`
+	DeployFailures      []CertDeployFailure `json:"deploy_failures,omitempty"`
 }
 
 func (s *Store) SaveECHMeta(name string, meta ECHMeta) error {

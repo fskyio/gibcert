@@ -44,7 +44,7 @@ var dehydratedCAs = map[string]string{
 	"buypass-test":     "https://api.test4.buypass.no/acme/directory",
 	"zerossl":          "https://acme.zerossl.com/v2/DV90/directory",
 	"google":           "https://dv.acme-v02.api.pki.goog/directory",
-	"google-test":      "https://dv.acme-v02.api.pki.goog/directory",
+	"google-test":      "https://dv.acme-v02.test-api.pki.goog/directory",
 }
 
 func ImportDehydrated(store *storage.Store, opts DehydratedOptions) ([]Result, error) {
@@ -111,8 +111,10 @@ func ImportDehydrated(store *storage.Store, opts DehydratedOptions) ([]Result, e
 		return nil, fmt.Errorf("import dehydrated: --name requires exactly one certificate candidate")
 	}
 
-	if err := store.Init(); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := store.Init(); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Result, 0, len(candidates))

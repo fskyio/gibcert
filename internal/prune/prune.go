@@ -345,8 +345,8 @@ func scanCerts(store *storage.Store, configured map[string]bool, now time.Time, 
 		if eligible {
 			decide(&it, opts.Certs, except)
 		}
-		if it.Remove && meta != nil {
-			it.Warnings = certWarnings(meta, now)
+		if it.Remove {
+			it.Warnings = certWarnings(store, name, meta, now)
 		}
 		items = append(items, it)
 	}
@@ -355,13 +355,17 @@ func scanCerts(store *storage.Store, configured map[string]bool, now time.Time, 
 
 // certWarnings lists artifacts of a certificate that removing its local state
 // leaves behind.
-func certWarnings(meta *storage.CertMeta, now time.Time) []string {
+func certWarnings(store *storage.Store, name string, meta *storage.CertMeta, now time.Time) []string {
 	var warnings []string
-	if meta.TLSA != nil && len(meta.TLSA.Published) > 0 {
+	if meta != nil && meta.TLSA != nil && len(meta.TLSA.Published) > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d published TLSA record(s) stay in DNS", len(meta.TLSA.Published)))
 	}
-	warnings = append(warnings, deployWarnings(meta.Deploys)...)
-	if meta.RevokedAt == nil && meta.IssuerType != "local" && meta.NotAfter.After(now) {
+	if state, err := store.LoadCertDeployState(name); err == nil && state != nil {
+		warnings = append(warnings, deployWarnings(state.Deploys)...)
+	} else if meta != nil {
+		warnings = append(warnings, deployWarnings(meta.Deploys)...)
+	}
+	if meta != nil && meta.RevokedAt == nil && meta.IssuerType != "local" && meta.NotAfter.After(now) {
 		warnings = append(warnings, "certificate is still valid and is not revoked at the CA")
 	}
 	return warnings
@@ -388,24 +392,30 @@ func scanECHs(store *storage.Store, configured map[string]bool, opts Options, ex
 			it.Reason = "not in config; no active ECH key"
 		}
 		decide(&it, opts.ECH, except)
-		if it.Remove && meta != nil {
-			it.Warnings = echWarnings(meta)
+		if it.Remove {
+			it.Warnings = echWarnings(store, name, meta)
 		}
 		items = append(items, it)
 	}
 	return items, nil
 }
 
-func echWarnings(meta *storage.ECHMeta) []string {
+func echWarnings(store *storage.Store, name string, meta *storage.ECHMeta) []string {
 	var warnings []string
-	published := 0
-	for _, d := range meta.DNS {
-		published += len(d.Published)
+	if meta != nil {
+		published := 0
+		for _, d := range meta.DNS {
+			published += len(d.Published)
+		}
+		if published > 0 {
+			warnings = append(warnings, fmt.Sprintf("%d published ECH DNS record(s) stay in DNS", published))
+		}
 	}
-	if published > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d published ECH DNS record(s) stay in DNS", published))
+	if state, err := store.LoadECHDeployState(name); err == nil && state != nil {
+		warnings = append(warnings, deployWarnings(state.Deploys)...)
+	} else if meta != nil {
+		warnings = append(warnings, deployWarnings(meta.Deploys)...)
 	}
-	warnings = append(warnings, deployWarnings(meta.Deploys)...)
 	return warnings
 }
 

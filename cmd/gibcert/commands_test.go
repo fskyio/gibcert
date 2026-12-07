@@ -63,7 +63,7 @@ func TestHelpVersionAndSubcommandUsage(t *testing.T) {
 func TestCheckPlanListShowAndCACommands(t *testing.T) {
 	p := localConfigPaths(t)
 
-	out, errOut, code := captureCommand(t, func() int { return cmdCheck(p) })
+	out, errOut, code := captureCommand(t, func() int { return cmdCheck(p, nil) })
 	if code != 0 || !strings.Contains(out, "ok:") || !strings.Contains(out, "1 certificate") {
 		t.Fatalf("cmdCheck got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}

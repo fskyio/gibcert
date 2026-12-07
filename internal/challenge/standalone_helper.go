@@ -377,7 +377,6 @@ func (p *standaloneProcess) shutdown(timeout time.Duration) error {
 	p.closed = true
 	if b, err := json.Marshal(standaloneCommand{Op: "shutdown"}); err == nil {
 		_, _ = p.stdin.Write(append(b, '\n'))
-		_, _ = p.readReply()
 	}
 	_ = p.stdin.Close()
 	p.mu.Unlock()

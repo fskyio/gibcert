@@ -20,6 +20,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -111,4 +113,33 @@ func getOnceStatus(t *testing.T, url string) int {
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+func TestHTTP01WebrootRejectsInvalidTokenAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	h := &HTTP01Webroot{Webroot: dir}
+
+	for _, bad := range []string{"", "../escape", "a/b", "a\\b", ".", "..", "tok.bad"} {
+		if _, err := h.Present(bad, "keyauth"); err == nil {
+			t.Errorf("Present(%q) succeeded, want error", bad)
+		}
+	}
+
+	chalDir := filepath.Join(dir, ".well-known", "acme-challenge")
+	if err := os.MkdirAll(chalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "victim")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(chalDir, "good_token-1")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := h.Present("good_token-1", "overwrite"); err == nil {
+		t.Fatal("Present wrote through symlink")
+	}
+	if got, _ := os.ReadFile(target); string(got) != "original" {
+		t.Fatalf("symlink target modified: %q", got)
+	}
 }

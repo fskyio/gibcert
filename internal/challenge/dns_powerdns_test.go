@@ -488,3 +488,26 @@ func TestDNSPowerDNSGetAndReplaceRRSet(t *testing.T) {
 		t.Fatalf("after delete = %+v, err=%v", after, err)
 	}
 }
+
+func TestPowerDNSPickZoneCaseInsensitiveAndPreservesTTL(t *testing.T) {
+	if got := powerDNSPickZone([]string{"Example.COM."}, "_acme-challenge.sub.example.com"); got != "Example.COM." {
+		t.Fatalf("powerDNSPickZone = %q, want Example.COM.", got)
+	}
+	plan := &powerDNSRRsetPlan{
+		name:       "_443._tcp.example.com.",
+		recordType: "TLSA",
+		ops: []EditOp{
+			{Remove: true, EditRequest: EditRequest{RData: "3 1 1 old"}},
+		},
+	}
+	rr := plan.rrset(powerDNSExistingRRset{
+		TTL: 3600,
+		Records: []powerDNSRecord{
+			{Content: "3 1 1 old"},
+			{Content: "3 1 1 cur"},
+		},
+	}, 60)
+	if rr.TTL != 3600 {
+		t.Fatalf("rr.TTL = %d, want preserved 3600", rr.TTL)
+	}
+}

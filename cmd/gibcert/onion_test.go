@@ -95,7 +95,7 @@ certificate my-onion {
 	}
 	p := &paths.Paths{Config: cfgPath, State: filepath.Join(tmp, "state")}
 
-	out, errOut, code := captureCommand(t, func() int { return cmdCheck(p) })
+	out, errOut, code := captureCommand(t, func() int { return cmdCheck(p, nil) })
 	if code != 0 || !strings.Contains(out, "ok:") {
 		t.Fatalf("cmdCheck code=%d stdout=%q stderr=%q", code, out, errOut)
 	}

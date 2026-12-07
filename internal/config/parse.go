@@ -882,14 +882,10 @@ func parseDeploy(d *scfg.Directive) (*Deploy, error) {
 				err = perr
 				break
 			}
-			n, perr := strconv.ParseUint(s, 0, 32)
+			m, perr := parseOctalMode(s)
 			if perr != nil {
 				return nil, fmt.Errorf("deploy %q: mode %q: %w", name, s, perr)
 			}
-			if n > 0o777 {
-				return nil, fmt.Errorf("deploy %q: mode %q: must be <= 0777", name, s)
-			}
-			m := fs.FileMode(n)
 			dep.Mode = &m
 		case "before":
 			dep.Before, err = singleParam(c)
@@ -979,6 +975,21 @@ func parseGlobalChallenge(d *scfg.Directive) (*GlobalChallenge, error) {
 		}
 	}
 	return gc, nil
+}
+
+func parseOctalMode(s string) (fs.FileMode, error) {
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(s, "0o"), "0O")
+	if trimmed == "" {
+		return 0, fmt.Errorf("invalid octal mode")
+	}
+	n, err := strconv.ParseUint(trimmed, 8, 32)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0o777 {
+		return 0, fmt.Errorf("must be <= 0777")
+	}
+	return fs.FileMode(n), nil
 }
 
 func singleParam(d *scfg.Directive) (string, error) {

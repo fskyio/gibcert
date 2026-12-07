@@ -196,8 +196,8 @@ func planPowerDNSEdits(zones []string, server string, ops []EditOp) ([]*powerDNS
 
 // rrset applies the planned ops, in order, to the members read from the zone.
 // It deletes the RRset when no member is left.
-func (p *powerDNSRRsetPlan) rrset(existing []powerDNSRecord, defaultTTL int) powerDNSRRset {
-	records := slices.Clone(existing)
+func (p *powerDNSRRsetPlan) rrset(existing powerDNSExistingRRset, defaultTTL int) powerDNSRRset {
+	records := slices.Clone(existing.Records)
 	for _, op := range p.ops {
 		if op.Remove {
 			records = slices.DeleteFunc(records, func(r powerDNSRecord) bool { return r.Content == op.RData })
@@ -208,6 +208,8 @@ func (p *powerDNSRRsetPlan) rrset(existing []powerDNSRecord, defaultTTL int) pow
 	ttl := defaultTTL
 	if p.ttl > 0 {
 		ttl = p.ttl
+	} else if existing.TTL > 0 {
+		ttl = existing.TTL
 	}
 	rrset := powerDNSRRset{Name: p.name, Type: p.recordType, TTL: ttl}
 	if len(records) == 0 {
@@ -400,7 +402,7 @@ func (a *powerDNSAPI) patchZone(ctx context.Context, plan *powerDNSZonePlan) err
 	}
 	rrsets := make([]powerDNSRRset, 0, len(plan.rrsets))
 	for _, p := range plan.rrsets {
-		rrsets = append(rrsets, p.rrset(existing[p.key].Records, a.ttl))
+		rrsets = append(rrsets, p.rrset(existing[p.key], a.ttl))
 	}
 	return a.sendPatch(ctx, plan.zone, zoneURL, rrsets)
 }
@@ -473,11 +475,12 @@ func powerDNSListZones(ctx context.Context, client *http.Client, apiURL, server,
 }
 
 func powerDNSPickZone(zones []string, fqdn string) string {
-	name := ensureDot(fqdn)
+	name := strings.ToLower(ensureDot(fqdn))
 	var best string
 	for _, z := range zones {
 		zd := ensureDot(z)
-		if name == zd || strings.HasSuffix(name, "."+zd) {
+		zdLower := strings.ToLower(zd)
+		if name == zdLower || strings.HasSuffix(name, "."+zdLower) {
 			if len(zd) > len(best) {
 				best = zd
 			}

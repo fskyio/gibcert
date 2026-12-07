@@ -405,14 +405,10 @@ func parseECHDeploy(d *scfg.Directive) (*ECHDeploy, error) {
 				err = perr
 				break
 			}
-			n, perr := strconv.ParseUint(s, 0, 32)
+			m, perr := parseOctalMode(s)
 			if perr != nil {
 				return nil, fmt.Errorf("deploy %q: mode %q: %w", name, s, perr)
 			}
-			if n > 0o777 {
-				return nil, fmt.Errorf("deploy %q: mode %q: must be <= 0777", name, s)
-			}
-			m := fs.FileMode(n)
 			dep.Mode = &m
 		case "before":
 			dep.Before, err = singleParam(c)

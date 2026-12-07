@@ -18,6 +18,7 @@ package deploy
 import (
 	"encoding/pem"
 	"fmt"
+	"strings"
 )
 
 // CertPEMToDER concatenates the binary DER bodies of every CERTIFICATE block in
@@ -43,12 +44,17 @@ func CertPEMToDER(p []byte) ([]byte, error) {
 }
 
 // KeyPEMToDER returns the binary DER body of the first private-key PEM block.
-// The on-disk key encoding (PKCS#8, PKCS#1, SEC1) is preserved as-is; only the
-// PEM armor is removed.
+// Leading non-key blocks (such as OpenSSL EC PARAMETERS) are skipped.
 func KeyPEMToDER(p []byte) ([]byte, error) {
-	block, _ := pem.Decode(p)
-	if block == nil {
-		return nil, fmt.Errorf("no PEM block found to convert to der")
+	for {
+		var block *pem.Block
+		block, p = pem.Decode(p)
+		if block == nil {
+			break
+		}
+		if strings.HasSuffix(block.Type, "PRIVATE KEY") {
+			return block.Bytes, nil
+		}
 	}
-	return block.Bytes, nil
+	return nil, fmt.Errorf("no private key PEM block found to convert to der")
 }

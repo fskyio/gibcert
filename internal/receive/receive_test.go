@@ -253,6 +253,15 @@ func TestServeEnforcesPolicyAllowDirsAndHooks(t *testing.T) {
 			op:     OpApply,
 			req:    func() deployapply.Request { return request(escapeLink) },
 		},
+		"symlink dot-dot escape": {
+			policy: policy,
+			op:     OpApply,
+			req: func() deployapply.Request {
+				r := request(allowed)
+				r.Files[0].Path = escapeLink + "/../pwned.pem"
+				return r
+			},
+		},
 		"exact allowed dir as file": {
 			policy: policy,
 			op:     OpApply,

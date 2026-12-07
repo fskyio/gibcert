@@ -192,6 +192,9 @@ func (c *Client) call(host *config.Host, env receive.Envelope) (*receive.Respons
 	runErr := cmd.Run()
 
 	if resp := parseResponse(stdout.buf.Bytes()); resp != nil {
+		if resp.OK && runErr != nil {
+			return nil, "", unreachable(host, runErr, stderr.buf.String())
+		}
 		return resp, stderr.buf.String(), nil
 	}
 	return nil, "", unreachable(host, runErr, stderr.buf.String())
@@ -257,6 +260,19 @@ func parseResponse(stdout []byte) *receive.Response {
 	for i := len(lines) - 1; i >= 0; i-- {
 		var resp receive.Response
 		if err := json.Unmarshal(bytes.TrimSpace(lines[i]), &resp); err == nil && resp.Protocol != 0 {
+			if resp.Protocol != receive.ProtocolVersion {
+				if !resp.OK && resp.Error != nil && resp.Error.Code == receive.CodeProtocol {
+					return &resp
+				}
+				return &receive.Response{
+					Protocol: resp.Protocol,
+					OK:       false,
+					Error: &receive.Error{
+						Code:    receive.CodeProtocol,
+						Message: fmt.Sprintf("receiver spoke protocol %d, want %d; install a matching gibcert-receive on this host", resp.Protocol, receive.ProtocolVersion),
+					},
+				}
+			}
 			return &resp
 		}
 	}

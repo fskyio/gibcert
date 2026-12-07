@@ -397,3 +397,12 @@ func (ln *gatedTLSALPNListener) Close() error {
 	ln.once.Do(func() { close(ln.closed) })
 	return err
 }
+
+func TestReverseDNSNameAndLookup(t *testing.T) {
+	if got, want := reverseDNSName(net.ParseIP("192.0.2.10")), "10.2.0.192.in-addr.arpa"; got != want {
+		t.Fatalf("IPv4 reverse = %q, want %q", got, want)
+	}
+	if got, want := reverseDNSName(net.ParseIP("2001:db8::1")), "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"; got != want {
+		t.Fatalf("IPv6 reverse = %q, want %q", got, want)
+	}
+}

@@ -106,7 +106,13 @@ _gibcert() {
     ca)
         case $cword in
         2) COMPREPLY=($(compgen -W "list show export" -- "$cur")) ;;
-        3) [[ ${words[2]} != "list" ]] && COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur")) ;;
+        *)
+            if [[ ${words[2]} == "export" && $cur == -* ]]; then
+                COMPREPLY=($(compgen -W "--der" -- "$cur"))
+            elif [[ ${words[2]} != "list" ]]; then
+                COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+            fi
+            ;;
         esac
         ;;
     dns-persist)
@@ -269,7 +275,7 @@ _gibcert() {
 			;;
         revoke)
             _arguments \
-                '--reason[revocation reason]:reason:(unspecified keycompromise cacompromise affiliationchanged superseded cessationofoperation certificatehold removefromcrl privilegewithdrawn aacompromise)' \
+                '--reason[revocation reason]:reason:(unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise)' \
                 '--reissue[issue and deploy a replacement]' \
                 '--yes[approve revocation]' \
                 '1: :_gibcert_certs'
@@ -278,7 +284,7 @@ _gibcert() {
             _arguments \
                 '--undeploy[remove last deployed files when content still matches]' \
                 '--revoke[revoke before deleting local state]' \
-                '--reason[revocation reason]:reason:(unspecified keycompromise cacompromise affiliationchanged superseded cessationofoperation certificatehold removefromcrl privilegewithdrawn aacompromise)' \
+                '--reason[revocation reason]:reason:(unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise)' \
                 '--yes[approve deletion]' \
                 '1: :_gibcert_certs'
             ;;
@@ -305,8 +311,11 @@ _gibcert() {
             case $state in
             caargs)
                 case $words[1] in
-                show|export)
+                show)
                     _arguments '1: :_gibcert_cas'
+                    ;;
+                export)
+                    _arguments '--der[output DER instead of PEM]' '1: :_gibcert_cas'
                     ;;
                 esac
                 ;;
@@ -635,6 +644,7 @@ complete -c gibcert -n '__fish_seen_subcommand_from account; and __fish_seen_sub
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a list -d 'list CA profiles'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a show -d 'show CA details'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a export -d 'export CA certificate'
+complete -c gibcert -n '__fish_seen_subcommand_from ca; and __fish_seen_subcommand_from export' -l der -d 'output DER instead of PEM'
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and __fish_seen_subcommand_from show export' -a '(__gibcert_cas)'
 
 # dns-persist subcommands and cert arg

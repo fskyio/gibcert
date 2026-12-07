@@ -784,10 +784,12 @@ func formatSVCBParam(p SVCBParam) string {
 			first = false
 			for _, c := range p.Value[off : off+n] {
 				switch {
-				case c == ',' || c == '\\':
-					// Comma-list escape inside DNS quoted string needs \\, or \\\\.
-					b.WriteString(`\\`)
-					b.WriteByte(c)
+				case c == ',':
+					// Comma-list escape inside DNS quoted string needs \\,.
+					b.WriteString(`\\,`)
+				case c == '\\':
+					// Backslash inside comma-list inside DNS quoted string needs \\\\.
+					b.WriteString(`\\\\`)
 				case c == '"':
 					b.WriteString(`\"`)
 				case c < 0x20 || c >= 0x7f:

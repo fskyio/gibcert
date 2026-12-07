@@ -220,3 +220,40 @@ func TestDNSCheckerReportsNoZoneFound(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestDNSCheckerDualStackNSAllowsUnreachableFamily(t *testing.T) {
+	c := &DNSChecker{
+		Interval: time.Millisecond,
+		lookupNS: func(ctx context.Context, domain string) ([]string, error) {
+			if domain == "example.com" {
+				return []string{"ns1.example.com.", "ns2.example.com."}, nil
+			}
+			return nil, nil
+		},
+		lookupHost: func(ctx context.Context, host string) ([]string, error) {
+			switch host {
+			case "ns1.example.com":
+				return []string{"2001:db8::1", "192.0.2.1"}, nil
+			case "ns2.example.com":
+				return []string{"2001:db8::2", "192.0.2.2"}, nil
+			default:
+				return nil, errors.New("unknown host")
+			}
+		},
+		lookupCNAMEAt: func(ctx context.Context, nsAddr, fqdn string) (string, error) {
+			if strings.HasPrefix(nsAddr, "[") {
+				return "", errors.New("network is unreachable")
+			}
+			return "", nil
+		},
+		lookupTXTAt: func(ctx context.Context, nsAddr, fqdn string) ([]string, error) {
+			if strings.HasPrefix(nsAddr, "[") {
+				return nil, errors.New("network is unreachable")
+			}
+			return []string{"expected-token"}, nil
+		},
+	}
+	if err := c.Wait(context.Background(), "_acme-challenge.example.com", "expected-token", time.Second); err != nil {
+		t.Fatalf("Wait failed on single-stack host against dual-stack NS: %v", err)
+	}
+}

@@ -96,8 +96,10 @@ func ImportLego(store *storage.Store, opts LegoOptions) ([]Result, error) {
 		return nil, fmt.Errorf("import lego: --name requires exactly one certificate candidate")
 	}
 
-	if err := store.Init(); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := store.Init(); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Result, 0, len(candidates))
@@ -166,7 +168,14 @@ func materialForLegoCandidate(c legoCandidate, opts LegoOptions) (CertMaterial, 
 			return CertMaterial{}, r
 		}
 		leafPEM = first
-		chainPEM = append(rest, issuerPEM...)
+		// Standard lego writes fullchain (leaf + intermediates) to <domain>.crt
+		// and a copy of the issuer chain to <domain>.issuer.crt. Only use
+		// issuerPEM when <domain>.crt contains just the leaf.
+		if len(rest) > 0 {
+			chainPEM = rest
+		} else {
+			chainPEM = issuerPEM
+		}
 	} else {
 		leafPEM, chainPEM, err = SplitFullchainPEM(crtPEM)
 		if err != nil {

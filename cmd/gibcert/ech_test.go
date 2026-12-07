@@ -81,14 +81,14 @@ ech edge {
 func TestECHCheckPlanApplyListShowRotateDeployExport(t *testing.T) {
 	// Missing public-name certificate triggers a non-fatal preflight warning.
 	pWarn, _ := echTestFixture(t, false)
-	out, errOut, code := captureCommand(t, func() int { return cmdCheck(pWarn) })
+	out, errOut, code := captureCommand(t, func() int { return cmdCheck(pWarn, nil) })
 	if code != 0 || !strings.Contains(out, "1 ech(s)") || !strings.Contains(errOut, "public-name") {
 		t.Fatalf("cmdCheck warn got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 
 	// Covered public-name certificate passes cleanly without warning.
 	p, deployDir := echTestFixture(t, true)
-	out, errOut, code = captureCommand(t, func() int { return cmdCheck(p) })
+	out, errOut, code = captureCommand(t, func() int { return cmdCheck(p, nil) })
 	if code != 0 || !strings.Contains(out, "1 certificate(s), 1 ech(s)") || strings.Contains(errOut, "public-name") {
 		t.Fatalf("cmdCheck clean got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}

@@ -67,9 +67,13 @@ func (s *stagedDeploy) prepare(req Request, out io.Writer) error {
 	s.files = make([]stagedFile, len(FileKinds))
 	for i, k := range FileKinds {
 		f := req.FileByKind(k.Name)
+		dst := f.Path
+		if dst != "" {
+			dst = filepath.Clean(dst)
+		}
 		s.files[i] = stagedFile{
 			kind:        k.Name,
-			dst:         f.Path,
+			dst:         dst,
 			data:        f.Data,
 			sha256:      f.SHA256,
 			defaultMode: k.DefaultMode,

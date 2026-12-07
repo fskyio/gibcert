@@ -373,7 +373,7 @@ func TestPickTLSAKey(t *testing.T) {
 	now := time.Date(2026, 5, 22, 12, 0, 0, 0, time.UTC)
 	cert := &config.Certificate{
 		Name: "example.com",
-		Key:  config.KeySpec{Type: "ecdsa"},
+		Key:  config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		TLSA: &config.TLSASpec{TTL: 60},
 	}
 
@@ -405,6 +405,21 @@ func TestPickTLSAKey(t *testing.T) {
 	}
 	if !decision.StagedKey || decision.ReusedKey || decision.Bootstrap {
 		t.Fatalf("mature staged decision got %#v", decision)
+	}
+
+	// Changing configured key spec (e.g. p256 -> p384) must not promote a
+	// mature staged key of the old algorithm/curve.
+	driftedCert := &config.Certificate{
+		Name: cert.Name,
+		Key:  config.KeySpec{Type: "ecdsa", Curve: "p384"},
+		TLSA: cert.TLSA,
+	}
+	decision, err = pickTLSAKey(driftedCert, store, now)
+	if err != nil {
+		t.Fatalf("pickTLSAKey drifted spec: %v", err)
+	}
+	if decision.StagedKey || !decision.ReusedKey || !decision.NextMissing {
+		t.Fatalf("drifted staged decision got %#v, want reused+nextMissing", decision)
 	}
 
 	if err := store.SaveCertMeta(cert.Name, storage.CertMeta{

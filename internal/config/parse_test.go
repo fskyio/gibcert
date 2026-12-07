@@ -1475,3 +1475,55 @@ certificate svc {
 		})
 	}
 }
+
+func TestParseDeployModeAlwaysOctal(t *testing.T) {
+	src := `
+ca dev {
+  type local
+}
+certificate svc {
+  ca dev
+  names svc.example
+  deploy web {
+    key /tmp/privkey.pem
+    mode 400
+  }
+}
+ech edge {
+  public-name edge.example
+  deploy nginx {
+    current /tmp/current.ech
+    mode 400
+  }
+}
+`
+	cfg, err := Read(strings.NewReader(src))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if got := *cfg.Certificates[0].Deploys[0].Mode; got != 0o400 {
+		t.Fatalf("cert deploy mode = %#o, want 0400", got)
+	}
+	if got := *cfg.ECHs[0].Deploys[0].Mode; got != 0o400 {
+		t.Fatalf("ech deploy mode = %#o, want 0400", got)
+	}
+	bad := `
+ca dev {
+  type local
+}
+certificate svc {
+  ca dev
+  names svc.example
+  deploy web {
+    key /tmp/privkey.pem
+    mode 800
+  }
+}
+`
+	if _, err := Read(strings.NewReader(bad)); err == nil {
+		t.Fatal("Read accepted non-octal mode 800")
+	}
+}

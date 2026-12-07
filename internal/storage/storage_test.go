@@ -414,6 +414,10 @@ func TestArchivePrivateKeyAndPrune(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	nextKey := filepath.Join(dir, "privkey-next.pem")
+	if err := os.WriteFile(nextKey, []byte("staged-next"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := PrunePrivateKeyArchives(dir, keep); err != nil {
 		t.Fatalf("PrunePrivateKeyArchives: %v", err)
 	}
@@ -423,6 +427,7 @@ func TestArchivePrivateKeyAndPrune(t *testing.T) {
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("kept archive missing: %v", err)
 	}
+	assertFileContent(t, nextKey, "staged-next")
 
 	missingDir := filepath.Join(dir, "missing")
 	if err := PrunePrivateKeyArchives(missingDir, ""); err != nil {

@@ -88,7 +88,19 @@ func VerifyDNSPersistRecordWithOptions(
 	domain string,
 	opts DNSPersistVerifyOptions,
 ) (DNSPersistVerifyResult, error) {
-	return verifyDNSPersistRecord(ctx, domain, opts, net.DefaultResolver.LookupTXT)
+	return VerifyDNSPersistFQDNWithOptions(ctx, DNSPersistRecordName(domain), opts)
+}
+
+// VerifyDNSPersistFQDNWithOptions verifies a dns-persist-01 standing TXT
+// record at an explicit record FQDN (for example, when alias-fqdn is set).
+func VerifyDNSPersistFQDNWithOptions(
+	ctx context.Context,
+	recordName string,
+	opts DNSPersistVerifyOptions,
+) (DNSPersistVerifyResult, error) {
+	return verifyDNSPersistFQDN(ctx, recordName, opts, func(ctx context.Context, name string) ([]string, error) {
+		return net.DefaultResolver.LookupTXT(ctx, rootDNSName(name))
+	})
 }
 
 func verifyDNSPersistRecord(
@@ -97,7 +109,16 @@ func verifyDNSPersistRecord(
 	opts DNSPersistVerifyOptions,
 	lookupTXT func(ctx context.Context, name string) ([]string, error),
 ) (DNSPersistVerifyResult, error) {
-	res := DNSPersistVerifyResult{RecordName: DNSPersistRecordName(domain)}
+	return verifyDNSPersistFQDN(ctx, DNSPersistRecordName(domain), opts, lookupTXT)
+}
+
+func verifyDNSPersistFQDN(
+	ctx context.Context,
+	recordName string,
+	opts DNSPersistVerifyOptions,
+	lookupTXT func(ctx context.Context, name string) ([]string, error),
+) (DNSPersistVerifyResult, error) {
+	res := DNSPersistVerifyResult{RecordName: strings.TrimSuffix(recordName, ".")}
 	txts, err := lookupTXT(ctx, res.RecordName)
 	if err != nil {
 		var dnsErr *net.DNSError

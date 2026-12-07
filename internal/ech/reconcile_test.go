@@ -466,3 +466,67 @@ func TestReconcileEmergencyPurgeDropsCompromisedKeyImmediately(t *testing.T) {
 		t.Fatalf("previous.ech still holds compromised key or invalid PEM: %+v, %v", prevKP, err)
 	}
 }
+
+func TestReconcileEmergencyPurgePersistsAcrossRetry(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.New(dir)
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	curPath := filepath.Join(dir, "current.ech")
+	prevPath := filepath.Join(dir, "previous.ech")
+	cfg := &config.Config{
+		ECHs: []*config.ECH{{
+			Name:          "edge",
+			PublicName:    "public.example.com",
+			MaxNameLength: 64,
+			Key:           config.ECHKeySpec{KEM: "x25519"},
+			Rotate:        config.ECHRotateSpec{Every: 24 * time.Hour, GracePeriod: 24 * time.Hour},
+			Deploys:       []*config.ECHDeploy{{Name: "nginx", Current: curPath, Previous: prevPath}},
+		}},
+	}
+	e := cfg.ECHs[0]
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	if _, err := Reconcile(context.Background(), cfg, store, e, ReconcileOptions{Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	meta1, _ := store.LoadECHMeta("edge")
+	k1ID := meta1.Active.ID
+
+	// Simulate an emergency rotate whose first pass fails after staging (NoDeploy holds promotion).
+	if _, err := Reconcile(context.Background(), cfg, store, e, ReconcileOptions{
+		Now:           t0.Add(time.Minute),
+		ForceRotate:   true,
+		PurgeRetiring: true,
+		NoDeploy:      true,
+	}); err != nil {
+		t.Fatalf("staged emergency rotate: %v", err)
+	}
+	stagedMeta, _ := store.LoadECHMeta("edge")
+	if stagedMeta.Staged == nil || !stagedMeta.StagedPurgeRetiring {
+		t.Fatalf("expected persisted StagedPurgeRetiring on staged meta, got %+v", stagedMeta)
+	}
+
+	// Follow-up plain Reconcile (without PurgeRetiring flag) must still purge K1.
+	res, err := Reconcile(context.Background(), cfg, store, e, ReconcileOptions{
+		Now: t0.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("retry reconcile: %v", err)
+	}
+	if !res.Rotated || !res.PurgedKey {
+		t.Fatalf("res = %+v, want rotated+purged", res)
+	}
+	meta2, _ := store.LoadECHMeta("edge")
+	if meta2.Retiring != nil || meta2.StagedPurgeRetiring {
+		t.Fatalf("meta2 = %+v, want no retiring key and cleared purge flag", meta2)
+	}
+	if _, _, err := store.ReadECHKeyFiles("edge", k1ID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("compromised K1 still on disk: %v", err)
+	}
+	prevRaw, _ := os.ReadFile(prevPath)
+	prevKP, err := ParsePEM(prevRaw)
+	if err != nil || prevKP.ConfigID == meta1.Active.ConfigID {
+		t.Fatalf("previous.ech re-deployed compromised key: %+v, %v", prevKP, err)
+	}
+}

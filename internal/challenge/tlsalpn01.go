@@ -164,10 +164,34 @@ func (t *TLSALPN01Standalone) getCertificate(hello *tls.ClientHelloInfo) (*tls.C
 // key. IP addresses are canonicalized so a lookup matches regardless of the
 // textual form the CA used in the order.
 func challengeKey(name string) string {
-	if ip := net.ParseIP(name); ip != nil {
+	trimmed := strings.TrimSuffix(name, ".")
+	if ip := net.ParseIP(trimmed); ip != nil {
 		return ip.String()
 	}
-	return strings.ToLower(name)
+	return strings.ToLower(trimmed)
+}
+
+// reverseDNSName returns the RFC 8738 section 6 in-addr.arpa / ip6.arpa SNI
+// value an ACME server sends when validating an IP identifier via tls-alpn-01.
+func reverseDNSName(ip net.IP) string {
+	if ip4 := ip.To4(); ip4 != nil {
+		return fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa", ip4[3], ip4[2], ip4[1], ip4[0])
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return ""
+	}
+	const hexDigits = "0123456789abcdef"
+	var b strings.Builder
+	b.Grow(len(ip16)*4 + len("ip6.arpa"))
+	for i := len(ip16) - 1; i >= 0; i-- {
+		b.WriteByte(hexDigits[ip16[i]&0x0f])
+		b.WriteByte('.')
+		b.WriteByte(hexDigits[ip16[i]>>4])
+		b.WriteByte('.')
+	}
+	b.WriteString("ip6.arpa")
+	return b.String()
 }
 
 func (t *TLSALPN01Standalone) Present(domain string, cert tls.Certificate) (func(), error) {
@@ -175,12 +199,22 @@ func (t *TLSALPN01Standalone) Present(domain string, cert tls.Certificate) (func
 		return nil, fmt.Errorf("TLSALPN01Standalone.Start was not called")
 	}
 	key := challengeKey(domain)
+	var reverseKey string
+	if ip := net.ParseIP(strings.TrimSuffix(domain, ".")); ip != nil {
+		reverseKey = reverseDNSName(ip)
+	}
 	t.mu.Lock()
 	t.certs[key] = &cert
+	if reverseKey != "" {
+		t.certs[reverseKey] = &cert
+	}
 	t.mu.Unlock()
 	return func() {
 		t.mu.Lock()
 		delete(t.certs, key)
+		if reverseKey != "" {
+			delete(t.certs, reverseKey)
+		}
 		t.mu.Unlock()
 	}, nil
 }

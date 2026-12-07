@@ -82,19 +82,32 @@ func DNSReconcileReason(e *config.ECH, meta *storage.ECHMeta, targetConfigListB6
 				return fmt.Sprintf("ECH DNS target %q invalid: %v", d.Name, err)
 			}
 			for _, rec := range prev.Published {
-				if rec.RData != wantRData || (d.TTL > 0 && rec.TTL != d.TTL) {
+				if rec.RData != wantRData || !echDNSTTLMatches(rec, d.TTL) {
 					return fmt.Sprintf("ECH DNS target %q parameters differ from configuration", d.Name)
 				}
 			}
 		} else if d.TTL > 0 {
 			for _, rec := range prev.Published {
-				if rec.TTL != d.TTL {
+				if !echDNSTTLMatches(rec, d.TTL) {
 					return fmt.Sprintf("ECH DNS target %q TTL differs from configuration", d.Name)
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// echDNSTTLMatches compares the configured TTL against the recorded TTL,
+// preferring RequestedTTL when recorded so a provider-clamped effective TTL
+// does not cause endless reconciliation loops.
+func echDNSTTLMatches(rec storage.ECHDNSRecord, wantTTL int) bool {
+	if wantTTL <= 0 {
+		return true
+	}
+	if rec.RequestedTTL > 0 {
+		return rec.RequestedTTL == wantTTL
+	}
+	return rec.TTL == wantTTL
 }
 
 func hasStaleReplaceDNS(e *config.ECH, meta *storage.ECHMeta) bool {
@@ -248,11 +261,12 @@ func reconcileDNS(
 						e.Name, d.Name, effTTL, owner, e.Rotate.GracePeriod)
 				}
 				published = append(published, storage.ECHDNSRecord{
-					Owner: owner,
-					Type:  recType,
-					Mode:  "replace",
-					RData: rdata,
-					TTL:   effTTL,
+					Owner:        owner,
+					Type:         recType,
+					Mode:         "replace",
+					RData:        rdata,
+					TTL:          effTTL,
+					RequestedTTL: d.TTL,
 				})
 			}
 			_ = stale
@@ -291,7 +305,7 @@ func reconcileDNS(
 		currentTargets[d.Name] = d
 	}
 	for _, oldMeta := range prevMeta {
-		if cur, ok := currentTargets[oldMeta.Target]; ok && cur.Provider == oldMeta.Provider {
+		if cur, ok := currentTargets[oldMeta.Target]; ok && cur.Provider == oldMeta.Provider && cur.Mode == "replace" {
 			continue
 		}
 		var stale []storage.ECHDNSRecord
@@ -411,11 +425,12 @@ func patchOwnerECH(
 				e.Name, d.Name, effTTL, owner, e.Rotate.GracePeriod)
 		}
 		return storage.ECHDNSRecord{
-			Owner: owner,
-			Type:  recType,
-			Mode:  "patch",
-			RData: strings.Join(patched, "\n"),
-			TTL:   effTTL,
+			Owner:        owner,
+			Type:         recType,
+			Mode:         "patch",
+			RData:        strings.Join(patched, "\n"),
+			TTL:          effTTL,
+			RequestedTTL: d.TTL,
 		}, nil
 	}
 	return storage.ECHDNSRecord{}, fmt.Errorf("ech %q dns %q: patch %s %s conflicted %d times", e.Name, d.Name, owner, recType, echPatchConflictAttempts)

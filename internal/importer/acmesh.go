@@ -95,8 +95,10 @@ func ImportACMESh(store *storage.Store, opts ACMEShOptions) ([]Result, error) {
 		return nil, fmt.Errorf("import: --name requires exactly one certificate candidate")
 	}
 
-	if err := store.Init(); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := store.Init(); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Result, 0, len(candidates))

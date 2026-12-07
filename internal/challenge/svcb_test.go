@@ -145,3 +145,21 @@ func TestSVCBValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestSVCBALPNBackslashAndCommaRoundTrip(t *testing.T) {
+	built, err := BuildSVCBRecord(SVCBBuildSpec{
+		Priority: 1,
+		Target:   ".",
+		ALPN:     []string{`a\b`, `c,d`, `trail\`},
+	})
+	if err != nil {
+		t.Fatalf("BuildSVCBRecord: %v", err)
+	}
+	parsed, err := ParseSVCB(built)
+	if err != nil {
+		t.Fatalf("ParseSVCB(%s): %v", built, err)
+	}
+	if got := parsed.String(); got != built {
+		t.Fatalf("round-trip mismatch:\n got: %s\nwant: %s", got, built)
+	}
+}

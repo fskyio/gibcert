@@ -201,7 +201,7 @@ func ensureCA(ca *config.CA, store *storage.Store, out io.Writer, now time.Time)
 	if certErr == nil && keyErr == nil && cert.NotAfter.After(now) {
 		return cert, key, nil
 	}
-	if keyErr != nil || !certReusable(cert, now) {
+	if keyErr != nil || !storage.KeyMatchesSpec(key.Public(), ca.Key) {
 		var err error
 		key, err = storage.GenerateKey(ca.Key)
 		if err != nil {
@@ -288,9 +288,6 @@ func createLeaf(cert *config.Certificate, caCert *x509.Certificate, caKey crypto
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName: cert.Names[0],
-		},
 		DNSNames:     dnsNames,
 		IPAddresses:  ipAddresses,
 		NotBefore:    notBefore,
@@ -298,6 +295,9 @@ func createLeaf(cert *config.Certificate, caCert *x509.Certificate, caKey crypto
 		KeyUsage:     keyUsage,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		SubjectKeyId: nil,
+	}
+	if len(cert.Names) > 0 && len(cert.Names[0]) <= 64 {
+		tmpl.Subject = pkix.Name{CommonName: cert.Names[0]}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, certKey.Public(), caKey)
 	if err != nil {
@@ -336,6 +336,10 @@ func readCert(path string) (*x509.Certificate, error) {
 }
 
 func randomSerial() (*big.Int, error) {
-	limit := new(big.Int).Lsh(big.NewInt(1), 128)
-	return rand.Int(rand.Reader, limit)
+	limit := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	n, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return nil, err
+	}
+	return n.Add(n, big.NewInt(1)), nil
 }

@@ -40,7 +40,17 @@ import (
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
-const challengeDNSPersist01 = "dns-persist-01"
+const challengeDNSPersist01 = acme.ChallengeTypeDNSPersist01
+
+// PostIssueError wraps an error that occurred after a certificate was already
+// issued and written to canonical storage (for example, TLSA DNS publication).
+// Callers such as CA failover must not retry issuance at another CA for it.
+type PostIssueError struct {
+	Err error
+}
+
+func (e *PostIssueError) Error() string { return e.Err.Error() }
+func (e *PostIssueError) Unwrap() error { return e.Err }
 
 type IssueOptions struct {
 	Out         io.Writer
@@ -163,8 +173,8 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 
 	var cleanups []func()
 	defer func() {
-		for _, cleanup := range cleanups {
-			cleanup()
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
 		}
 	}()
 
@@ -197,7 +207,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 
 	persistCAIdentifier := ""
 	persistAccountURI := ""
-	if chType == challengeDNSPersist01 {
+	if chType == acme.ChallengeTypeDNSPersist01 {
 		caName := opts.CAName
 		if caName == "" {
 			caName = cert.CA
@@ -285,19 +295,19 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 				}
 			}
 
-		case challengeDNSPersist01:
+		case acme.ChallengeTypeDNSPersist01:
 			base := strings.TrimPrefix(authz.Identifier.Value, "*.")
-			verifyDomain := base
+			recordName := challenge.DNSPersistRecordName(base)
 			if cert.Challenge.AliasFQDN != "" {
-				verifyDomain = strings.TrimPrefix(strings.TrimSuffix(cert.Challenge.AliasFQDN, "."), "_validation-persist.")
+				recordName = strings.TrimSuffix(cert.Challenge.AliasFQDN, ".")
 			} else if cert.Challenge.AliasDomain != "" {
-				verifyDomain = base + "." + strings.TrimSuffix(cert.Challenge.AliasDomain, ".")
+				recordName = challenge.DNSPersistRecordName(base + "." + strings.TrimSuffix(cert.Challenge.AliasDomain, "."))
 			}
 			issuerDomainNames, accountURI, err := dnsPersistChallengeExpectations(chal, persistCAIdentifier, persistAccountURI)
 			if err != nil {
 				return err
 			}
-			res, err := challenge.VerifyDNSPersistRecordWithOptions(ctx, verifyDomain, challenge.DNSPersistVerifyOptions{
+			res, err := challenge.VerifyDNSPersistFQDNWithOptions(ctx, recordName, challenge.DNSPersistVerifyOptions{
 				IssuerDomainNames: issuerDomainNames,
 				AccountURI:        accountURI,
 				RequireWildcard:   authz.Wildcard,
@@ -463,16 +473,19 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		meta.TLSA = existing.TLSA
 	}
 
+	if err := store.SaveCertMeta(cert.Name, meta); err != nil {
+		return fmt.Errorf("write cert metadata: %w", err)
+	}
+
 	if cert.TLSA != nil {
 		tlsaMeta, err := reconcileTLSA(ctx, store, cfg, cert, certKey, out)
 		if err != nil {
-			return fmt.Errorf("tlsa reconcile: %w", err)
+			return &PostIssueError{Err: fmt.Errorf("tlsa reconcile: %w", err)}
 		}
 		meta.TLSA = tlsaMeta
-	}
-
-	if err := store.SaveCertMeta(cert.Name, meta); err != nil {
-		return fmt.Errorf("write cert metadata: %w", err)
+		if err := store.SaveCertMeta(cert.Name, meta); err != nil {
+			return &PostIssueError{Err: fmt.Errorf("write cert metadata: %w", err)}
+		}
 	}
 
 	fmt.Fprintf(out, "stored:\n  %s\n  %s\n  %s\n  %s\n", paths.Cert, paths.Chain, paths.Fullchain, paths.Key)

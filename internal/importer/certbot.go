@@ -100,8 +100,10 @@ func ImportCertbot(store *storage.Store, opts CertbotOptions) ([]Result, error) 
 		return nil, fmt.Errorf("import certbot: --name requires exactly one certificate candidate")
 	}
 
-	if err := store.Init(); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := store.Init(); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Result, 0, len(candidates))

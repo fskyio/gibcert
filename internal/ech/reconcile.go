@@ -188,8 +188,8 @@ func Reconcile(ctx context.Context, cfg *config.Config, store *storage.Store, e 
 		return res, fmt.Errorf("load ech metadata: %w", decision.MetaError)
 	}
 
-	emergencyPurge := opts.PurgeRetiring && opts.ForceRotate
-	purgeRetiring := meta.Retiring != nil && (opts.PurgeRetiring || decision.PurgeRetire)
+	emergencyPurge := (opts.PurgeRetiring && opts.ForceRotate) || (meta.Staged != nil && meta.StagedPurgeRetiring)
+	purgeRetiring := meta.Retiring != nil && (opts.PurgeRetiring || emergencyPurge || decision.PurgeRetire)
 	var deleteAfterDeploy []string
 
 	needNewStaged := decision.Bootstrap || decision.Rotate || opts.ForceRotate
@@ -204,8 +204,16 @@ func Reconcile(ctx context.Context, cfg *config.Config, store *storage.Store, e 
 		}
 		_ = kp
 		meta.Staged = rec
+		meta.StagedPurgeRetiring = emergencyPurge
 		if err := store.SaveECHMeta(e.Name, *meta); err != nil {
 			return res, fmt.Errorf("save staged ech metadata: %w", err)
+		}
+	} else if opts.PurgeRetiring && meta.Staged != nil && !meta.StagedPurgeRetiring {
+		emergencyPurge = true
+		purgeRetiring = meta.Retiring != nil
+		meta.StagedPurgeRetiring = true
+		if err := store.SaveECHMeta(e.Name, *meta); err != nil {
+			return res, fmt.Errorf("save staged ech purge metadata: %w", err)
 		}
 	}
 
@@ -344,6 +352,7 @@ func Reconcile(ctx context.Context, cfg *config.Config, store *storage.Store, e 
 		promoted.PublishedAt = now
 		meta.Active = promoted
 		meta.Staged = nil
+		meta.StagedPurgeRetiring = false
 		if oldActive != nil {
 			if emergencyPurge {
 				if meta.Retiring != nil {
@@ -428,21 +437,23 @@ func BuildDeployMaterial(e *config.ECH, store *storage.Store, meta *storage.ECHM
 
 	// Select the previous slot key (for nginx/OpenSSL previous.ech) and the
 	// retiring keys for JSON bundles.
+	dropActive := opts.DropActive || (meta.Staged != nil && meta.StagedPurgeRetiring)
+	dropRetiring := opts.DropRetiring || (meta.Staged != nil && meta.StagedPurgeRetiring)
 	var prevRec *storage.ECHKeyRecord
 	var jsonRetiring []*KeyPair
 	if meta.Staged != nil {
-		if meta.Active != nil && !opts.DropActive {
+		if meta.Active != nil && !dropActive {
 			prevRec = meta.Active
 			if activeKP, err := loadKeyPair(store, e.Name, meta.Active); err == nil {
 				jsonRetiring = append(jsonRetiring, activeKP)
 			}
 		}
-		if meta.Retiring != nil && !opts.DropRetiring {
+		if meta.Retiring != nil && !dropRetiring {
 			if retKP, err := loadKeyPair(store, e.Name, meta.Retiring); err == nil {
 				jsonRetiring = append(jsonRetiring, retKP)
 			}
 		}
-	} else if meta.Retiring != nil && !opts.DropRetiring {
+	} else if meta.Retiring != nil && !dropRetiring {
 		prevRec = meta.Retiring
 		if retKP, err := loadKeyPair(store, e.Name, meta.Retiring); err == nil {
 			jsonRetiring = append(jsonRetiring, retKP)

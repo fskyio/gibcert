@@ -63,7 +63,13 @@ _gibcert() {
     ca)
         case $cword in
         2) COMPREPLY=($(compgen -W "list show export" -- "$cur")) ;;
-        3) [[ ${words[2]} != "list" ]] && COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur")) ;;
+        *)
+            if [[ ${words[2]} == "export" && $cur == -* ]]; then
+                COMPREPLY=($(compgen -W "--der" -- "$cur"))
+            elif [[ ${words[2]} != "list" ]]; then
+                COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+            fi
+            ;;
         esac
         ;;
     dns-persist)

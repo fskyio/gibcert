@@ -119,10 +119,14 @@ func TestSSHArgsRejectUnquotablePath(t *testing.T) {
 }
 
 func TestParseResponseSkipsLoginNoise(t *testing.T) {
-	out := []byte("Welcome to web1\nlast login: never\n{\"protocol\":1,\"ok\":true,\"changed\":[\"key\"]}\n")
+	out := []byte("Welcome to web1\nlast login: never\n{\"protocol\":3,\"ok\":true,\"changed\":[\"key\"]}\n")
 	resp := parseResponse(out)
 	if resp == nil || !resp.OK || len(resp.Changed) != 1 {
 		t.Fatalf("parseResponse = %+v", resp)
+	}
+	mismatch := parseResponse([]byte("{\"protocol\":1,\"ok\":true}\n"))
+	if mismatch == nil || mismatch.OK || mismatch.Error == nil || mismatch.Error.Code != receive.CodeProtocol {
+		t.Fatalf("protocol mismatch = %+v, want protocol error", mismatch)
 	}
 	if parseResponse([]byte("no json here\n")) != nil {
 		t.Fatal("parseResponse found a response in noise")
@@ -191,7 +195,7 @@ func TestApplyDryRunChangesNothing(t *testing.T) {
 }
 
 func TestRemoteTextIsSanitized(t *testing.T) {
-	resp := `{"protocol":1,"ok":false,"changed":["key","shadow"],"warnings":["warning: \u001b[2Jcleared"],"error":{"code":"failed","message":"bad\u001b]0;title\u0007\nnext\u202eline"}}`
+	resp := `{"protocol":3,"ok":false,"changed":["key","shadow"],"warnings":["warning: \u001b[2Jcleared"],"error":{"code":"failed","message":"bad\u001b]0;title\u0007\nnext\u202eline"}}`
 	ssh, _ := fakeSSH(t, "printf 'hook \\033[31mred\\r\\n' >&2; printf '%s\\n' '"+resp+"'")
 	var out, hooks bytes.Buffer
 	res, err := (&Client{SSH: ssh, HookOutput: &hooks}).Apply(testHost(), testRequest(t.TempDir()), &out)

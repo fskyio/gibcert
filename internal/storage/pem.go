@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/config"
 )
@@ -111,23 +112,36 @@ func ReadKey(path string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, fmt.Errorf("no PEM block in %s", path)
-	}
-	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		k2, err2 := x509.ParseECPrivateKey(block.Bytes)
-		if err2 == nil {
-			return k2, nil
+	var block *pem.Block
+	rest := raw
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
 		}
-		return nil, err
+		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
+			block = b
+			break
+		}
 	}
-	signer, ok := k.(crypto.Signer)
-	if !ok {
-		return nil, errors.New("key does not implement crypto.Signer")
+	if block == nil {
+		return nil, fmt.Errorf("no PEM private key block in %s", path)
 	}
-	return signer, nil
+	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		signer, ok := k.(crypto.Signer)
+		if !ok {
+			return nil, errors.New("key does not implement crypto.Signer")
+		}
+		return signer, nil
+	}
+	if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+		return k, nil
+	}
+	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return k, nil
+	}
+	return nil, fmt.Errorf("parse private key in %s: unsupported key encoding", path)
 }
 
 func WriteCertChainDER(path string, chain [][]byte, mode os.FileMode) error {
