@@ -324,10 +324,10 @@ func tlsaEditOps(records []storage.TLSARecord, ttl int, remove bool) []challenge
 
 func loadOrGenerateNextKey(paths storage.CertPaths, spec config.KeySpec) (crypto.Signer, bool, error) {
 	k, err := storage.ReadKey(paths.KeyNext)
-	if err == nil {
+	if err == nil && storage.KeyMatchesSpec(k.Public(), spec) {
 		return k, true, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, false, fmt.Errorf("read staged next key: %w", err)
 	}
 	fresh, err := storage.GenerateKey(spec)

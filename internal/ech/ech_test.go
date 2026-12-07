@@ -81,27 +81,42 @@ func TestGenerateAndPEMRoundTrip(t *testing.T) {
 	}
 }
 
-func TestGenerateMLKEM768X25519JSON(t *testing.T) {
-	kp, err := Generate(GenerateParams{
-		PublicName: "public.example.com",
-		KEM:        "mlkem768-x25519",
-	})
-	if err != nil {
-		t.Fatalf("Generate mlkem768-x25519: %v", err)
-	}
-	if _, err := MarshalPEM(kp); err == nil {
-		t.Fatal("expected MarshalPEM to reject mlkem768-x25519")
-	}
-	rawJSON, err := MarshalJSONBundle(kp)
-	if err != nil {
-		t.Fatalf("MarshalJSONBundle: %v", err)
-	}
-	var entries []JSONKeyEntry
-	if err := json.Unmarshal(rawJSON, &entries); err != nil {
-		t.Fatalf("unmarshal JSON: %v", err)
-	}
-	if len(entries) != 1 || !entries[0].SendAsRetry || entries[0].KEM != "mlkem768-x25519" {
-		t.Fatalf("entries = %+v", entries)
+func TestGeneratePostQuantumKEMsJSON(t *testing.T) {
+	for _, kem := range []string{"mlkem768-x25519", "mlkem768-p256", "mlkem1024-p384", "mlkem768", "mlkem1024"} {
+		t.Run(kem, func(t *testing.T) {
+			kp, err := Generate(GenerateParams{
+				PublicName: "public.example.com",
+				KEM:        kem,
+			})
+			if err != nil {
+				t.Fatalf("Generate %s: %v", kem, err)
+			}
+			if _, err := MarshalPEM(kp); err == nil {
+				t.Fatalf("expected MarshalPEM to reject %s", kem)
+			}
+			gotName, err := KEMNameByID(kp.KEMID)
+			if err != nil || gotName != kem {
+				t.Fatalf("KEMNameByID(0x%04x) = (%q, %v), want %q", kp.KEMID, gotName, err, kem)
+			}
+			cfg, err := ParseConfig(kp.Config)
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			if len(cfg.CipherSuites) != 3 || FormatCipherSuite(cfg.CipherSuites[0]) != "hkdf-sha256/aes-256-gcm" {
+				t.Fatalf("default cipher suites = %+v, want aes-256-gcm first", cfg.CipherSuites)
+			}
+			rawJSON, err := MarshalJSONBundle(kp)
+			if err != nil {
+				t.Fatalf("MarshalJSONBundle: %v", err)
+			}
+			var entries []JSONKeyEntry
+			if err := json.Unmarshal(rawJSON, &entries); err != nil {
+				t.Fatalf("unmarshal JSON: %v", err)
+			}
+			if len(entries) != 1 || !entries[0].SendAsRetry || entries[0].KEM != kem {
+				t.Fatalf("entries = %+v", entries)
+			}
+		})
 	}
 }
 

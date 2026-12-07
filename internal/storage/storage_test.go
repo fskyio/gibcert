@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -144,6 +145,36 @@ func TestWriteReadKeysAndGenerateKeyTypes(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "mldsa44",
+			spec: config.KeySpec{Type: "mldsa44"},
+			want: func(t *testing.T, key any) {
+				k, ok := key.(*mldsa.PrivateKey)
+				if !ok || k.PublicKey().Parameters() != mldsa.MLDSA44() {
+					t.Fatalf("got %T, want ML-DSA-44", key)
+				}
+			},
+		},
+		{
+			name: "mldsa65",
+			spec: config.KeySpec{Type: "mldsa65"},
+			want: func(t *testing.T, key any) {
+				k, ok := key.(*mldsa.PrivateKey)
+				if !ok || k.PublicKey().Parameters() != mldsa.MLDSA65() {
+					t.Fatalf("got %T, want ML-DSA-65", key)
+				}
+			},
+		},
+		{
+			name: "mldsa87",
+			spec: config.KeySpec{Type: "mldsa87"},
+			want: func(t *testing.T, key any) {
+				k, ok := key.(*mldsa.PrivateKey)
+				if !ok || k.PublicKey().Parameters() != mldsa.MLDSA87() {
+					t.Fatalf("got %T, want ML-DSA-87", key)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, err := GenerateKey(tc.spec)
@@ -151,6 +182,9 @@ func TestWriteReadKeysAndGenerateKeyTypes(t *testing.T) {
 				t.Fatalf("GenerateKey: %v", err)
 			}
 			tc.want(t, key)
+			if !KeyMatchesSpec(key.Public(), tc.spec) {
+				t.Fatalf("KeyMatchesSpec returned false for generated %s key", tc.name)
+			}
 
 			path := filepath.Join(t.TempDir(), "privkey.pem")
 			if err := WriteKey(path, key); err != nil {
@@ -163,6 +197,17 @@ func TestWriteReadKeysAndGenerateKeyTypes(t *testing.T) {
 			}
 			tc.want(t, read)
 		})
+	}
+
+	mldsaKey, err := GenerateKey(config.KeySpec{Type: "mldsa65"})
+	if err != nil {
+		t.Fatalf("GenerateKey(mldsa65): %v", err)
+	}
+	if KeyMatchesSpec(mldsaKey.Public(), config.KeySpec{Type: "mldsa44"}) {
+		t.Fatal("mldsa65 key matched mldsa44 spec")
+	}
+	if KeyMatchesSpec(mldsaKey.Public(), config.KeySpec{}) {
+		t.Fatal("mldsa65 key matched default ecdsa spec")
 	}
 
 	if _, err := GenerateKey(config.KeySpec{Type: "dsa"}); err == nil {

@@ -686,7 +686,7 @@ func TestComputePlansECHRemoteRetryAndPendingStage(t *testing.T) {
 		Staged: &storage.ECHKeyRecord{
 			ID: "k1", ConfigID: kp.ConfigID, KEM: kp.KEM, KEMID: kp.KEMID,
 			PublicName: kp.PublicName, MaxNameLength: 64,
-			CipherSuites:  []string{"hkdf-sha256/aes-128-gcm", "hkdf-sha256/chacha20-poly1305"},
+			CipherSuites:  []string{"hkdf-sha256/aes-256-gcm", "hkdf-sha256/aes-128-gcm", "hkdf-sha256/chacha20-poly1305"},
 			CreatedAt:     t0,
 			ConfigListB64: b64,
 		},

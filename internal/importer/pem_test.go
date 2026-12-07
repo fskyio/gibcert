@@ -16,6 +16,12 @@
 package importer
 
 import (
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -232,4 +238,77 @@ func importCertFixture(store *storage.Store, name string, fc fakeCert) error {
 		return err
 	}
 	return nil
+}
+
+func TestImportPEMMLDSA(t *testing.T) {
+	store := storage.New(t.TempDir())
+	src := t.TempDir()
+
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "pqc.example"},
+		DNSNames:     []string{"pqc.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(30 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKeyDER, err := x509.MarshalPKCS8PrivateKey(otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(src, "cert.pem")
+	keyPath := filepath.Join(src, "privkey.pem")
+	otherKeyPath := filepath.Join(src, "other.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherKeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherKeyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ImportPEM(store, PEMOptions{
+		Name:     "pqc.example",
+		CertPath: certPath,
+		KeyPath:  otherKeyPath,
+		Now:      time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("ImportPEM mismatch: %v", err)
+	}
+	if len(res) != 1 || res[0].Status != StatusFailed {
+		t.Fatalf("mismatch results=%+v, want failed", res)
+	}
+
+	res, err = ImportPEM(store, PEMOptions{
+		Name:     "pqc.example",
+		CertPath: certPath,
+		KeyPath:  keyPath,
+		Now:      time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("ImportPEM ML-DSA: %v", err)
+	}
+	if len(res) != 1 || res[0].Status != StatusImported {
+		t.Fatalf("results=%+v, want imported", res)
+	}
 }

@@ -18,8 +18,13 @@ package acmeclient
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -656,5 +661,99 @@ func TestReconcileTLSAFailedStaleBatchKeepsOnlyFailingRecords(t *testing.T) {
 	}
 	if got := out.String(); !strings.Contains(got, "retrying individually") || !strings.Contains(got, "remove stale tlsa _25._tcp.old.unknown.test.") {
 		t.Fatalf("output missing removal warnings:\n%s", got)
+	}
+}
+
+func TestMLDSACSRChainValidationAndTLSANextKeyMigration(t *testing.T) {
+	store := storage.New(t.TempDir())
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	paths := store.CertPaths("pqc.example")
+	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify CSR creation and validateIssuedChain work end-to-end with ML-DSA.
+	caKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := storage.GenerateKey(config.KeySpec{Type: "mldsa65"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrDER, err := makeCSR(leafKey, []string{"pqc.example"})
+	if err != nil {
+		t.Fatalf("makeCSR(mldsa65): %v", err)
+	}
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		t.Fatalf("ParseCertificateRequest: %v", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		t.Fatalf("CSR CheckSignature: %v", err)
+	}
+
+	now := time.Now().UTC()
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test mldsa CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "pqc.example"},
+		DNSNames:     []string{"pqc.example"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, leafKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateIssuedChain([][]byte{leafDER, caDER}, leafKey, []string{"pqc.example"}, now); err != nil {
+		t.Fatalf("validateIssuedChain(mldsa): %v", err)
+	}
+
+	// Verify TLSA SPKI hash works for ML-DSA and loadOrGenerateNextKey replaces
+	// a staged key when the configured key type changes.
+	oldNext, err := storage.GenerateKey(config.KeySpec{Type: "ecdsa", Curve: "p256"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(paths.KeyNext, oldNext); err != nil {
+		t.Fatal(err)
+	}
+	nextKey, existed, err := loadOrGenerateNextKey(paths, config.KeySpec{Type: "mldsa65"})
+	if err != nil {
+		t.Fatalf("loadOrGenerateNextKey: %v", err)
+	}
+	if existed {
+		t.Fatal("loadOrGenerateNextKey reused mismatched P-256 staged key")
+	}
+	if !storage.KeyMatchesSpec(nextKey.Public(), config.KeySpec{Type: "mldsa65"}) {
+		t.Fatalf("regenerated next key has type %T, want ML-DSA-65", nextKey.Public())
+	}
+	rdata, err := tlsaValue(&config.TLSASpec{Usage: 3, Selector: 1, MatchingType: 1}, nextKey.Public())
+	if err != nil {
+		t.Fatalf("tlsaValue(mldsa65): %v", err)
+	}
+	if !strings.HasPrefix(rdata, "3 1 1 ") {
+		t.Fatalf("tlsaValue = %q, want 3 1 1 ...", rdata)
 	}
 }

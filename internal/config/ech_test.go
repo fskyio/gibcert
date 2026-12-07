@@ -201,6 +201,34 @@ ech a {
 			want: "cannot be deployed as RFC 9934 PEM",
 		},
 		{
+			name: "mlkem1024-p384 rejects PEM deploy",
+			cfg: base + `
+ech a {
+	public-name pub.example.com
+	key {
+		kem mlkem1024-p384
+	}
+	deploy nginx {
+		current /etc/nginx/ech/current.ech
+	}
+}`,
+			want: "cannot be deployed as RFC 9934 PEM",
+		},
+		{
+			name: "mlkem768 rejects PEM deploy",
+			cfg: base + `
+ech a {
+	public-name pub.example.com
+	key {
+		kem mlkem768
+	}
+	deploy nginx {
+		previous /etc/nginx/ech/previous.ech
+	}
+}`,
+			want: "cannot be deployed as RFC 9934 PEM",
+		},
+		{
 			name: "private deploy rejects world-readable mode",
 			cfg: base + `
 ech a {

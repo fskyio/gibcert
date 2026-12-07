@@ -1427,3 +1427,51 @@ func TestDeployBeforeRequiresRecoveryHook(t *testing.T) {
 		t.Fatalf("Validate = %v, want missing recovery hook error", err)
 	}
 }
+
+func TestValidateMLDSAKeys(t *testing.T) {
+	for _, typ := range []string{"mldsa44", "mldsa65", "mldsa87"} {
+		src := `
+ca dev {
+  type local
+  key {
+    type ` + typ + `
+  }
+}
+certificate svc {
+  ca dev
+  names svc.example
+  key {
+    type ` + typ + `
+  }
+}
+`
+		cfg, err := Read(strings.NewReader(src))
+		if err != nil {
+			t.Fatalf("Read(%s): %v", typ, err)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate(%s): %v", typ, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		key  KeySpec
+		want string
+	}{
+		{name: "mldsa rejects curve", key: KeySpec{Type: "mldsa65", Curve: "p256"}, want: "curve is only valid for ecdsa"},
+		{name: "mldsa rejects bits", key: KeySpec{Type: "mldsa44", Bits: 2048}, want: "bits is only valid for rsa"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{
+				CAs: []*CA{{Name: "dev", Type: "local"}},
+				Certificates: []*Certificate{{
+					Name: "svc", CA: "dev", Names: []string{"svc.example"}, Key: tc.key,
+				}},
+			}
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

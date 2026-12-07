@@ -88,11 +88,14 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		certKey, reusedKey, stagedRotation = d.Key, d.ReusedKey, d.StagedKey
 	}
 	if certKey == nil && cert.Key.Reuse && !opts.NewKey {
-		certKey, err = storage.ReadKey(store.CertPaths(cert.Name).Key)
+		existing, err := storage.ReadKey(store.CertPaths(cert.Name).Key)
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("read existing cert key: %w", err)
 		}
-		reusedKey = certKey != nil
+		if existing != nil && storage.KeyMatchesSpec(existing.Public(), cert.Key) {
+			certKey = existing
+			reusedKey = true
+		}
 	}
 	if certKey == nil {
 		certKey, err = storage.GenerateKey(cert.Key)

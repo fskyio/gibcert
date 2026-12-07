@@ -302,8 +302,11 @@ Tor hidden service identity keys and optional in-band CAA records for ACME
 .B renew { before-expiry \fIDURATION\fR }
 Renewal window. If unset, gibcert uses one third of the current certificate
 lifetime, capped at 30 days.
-Configured name or known issuer changes make a leaf due immediately, regardless
-of this window. Names are compared as sets with the names recorded as requested
+Configured name, known issuer, or configured key algorithm/size changes make a
+leaf due immediately, regardless of this window (leaving \fBkey\fR at its
+implicit default does not replace an imported certificate, and TLSA-managed
+certificates with published records wait for a matching staged next key to
+mature in DNS first). Names are compared as sets with the names recorded as requested
 for the stored leaf; order, DNS case, and IP spellings are ignored, and
 wildcards are exact. The leaf must list every configured name; extra SANs
 added by the CA are ignored. Without a matching issuance record, the actual
@@ -396,8 +399,9 @@ and
 and the graph must be acyclic.
 .SH KEY
 .TP
-.B type ecdsa|rsa
-Key type. Default is ecdsa.
+.B type ecdsa|rsa|mldsa44|mldsa65|mldsa87
+Key type. Default is ecdsa. mldsa44, mldsa65, and mldsa87 generate FIPS 204
+post\-quantum ML\-DSA keys.
 .TP
 .B curve p256|p384
 ECDSA curve. Default is p256.
@@ -406,8 +410,8 @@ ECDSA curve. Default is p256.
 RSA key size.
 .TP
 .B reuse
-Reuse an existing certificate key on renewal. Only valid for certificate
-keys.
+Reuse an existing certificate key on renewal when it matches the configured
+key type and parameters. Only valid for certificate keys.
 .SH CERTIFICATE CHALLENGE
 .TP
 .B challenge http-01 { webroot \fIPATH\fR }
@@ -669,9 +673,12 @@ configured certificate covers this hostname.
 Maximum inner SNI padding length in 1..255. Default is 64.
 .TP
 .B key { ... }
-Optional HPKE key settings: \fBkem\fR (x25519 default, p256, p384, or
-mlkem768\-x25519) and repeatable \fBcipher\-suite\fR \fIKDF\fR \fIAEAD\fR.
-mlkem768\-x25519 cannot be deployed as RFC 9934 PEM (current/previous).
+Optional HPKE key settings: \fBkem\fR (x25519 default, p256, p384,
+mlkem768\-x25519, mlkem768\-p256, mlkem1024\-p384, mlkem768, or mlkem1024) and
+repeatable \fBcipher\-suite\fR \fIKDF\fR \fIAEAD\fR (defaulting to
+hkdf\-sha256/aes\-256\-gcm, hkdf\-sha256/aes\-128\-gcm, and
+hkdf\-sha256/chacha20\-poly1305). ML\-KEM and hybrid KEMs cannot be deployed as
+RFC 9934 PEM (current/previous).
 .TP
 .B rotate { ... }
 Optional rotation schedule: \fBevery\fR \fIDURATION\fR (default 24h, minimum

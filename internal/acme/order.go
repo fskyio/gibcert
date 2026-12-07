@@ -290,7 +290,10 @@ func orderIsFinished(order Order) (bool, error) {
 	case StatusInvalid:
 		// "invalid": The certificate will not be issued.  Consider this
 		//      order process abandoned.
-		return true, fmt.Errorf("final order is invalid: %w", order.Error)
+		if order.Error == nil {
+			return true, errors.New("final order is invalid")
+		}
+		return true, fmt.Errorf("final order is invalid: %w", *order.Error)
 
 	case StatusPending:
 		// "pending": The server does not believe that the client has

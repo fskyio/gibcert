@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -48,8 +49,52 @@ func GenerateKey(spec config.KeySpec) (crypto.Signer, error) {
 			bits = 2048
 		}
 		return rsa.GenerateKey(rand.Reader, bits)
+	case "mldsa44":
+		return mldsa.GenerateKey(mldsa.MLDSA44())
+	case "mldsa65":
+		return mldsa.GenerateKey(mldsa.MLDSA65())
+	case "mldsa87":
+		return mldsa.GenerateKey(mldsa.MLDSA87())
 	}
 	return nil, fmt.Errorf("unsupported key type %q", spec.Type)
+}
+
+// KeyMatchesSpec reports whether pub matches the algorithm and parameters
+// requested by spec.
+func KeyMatchesSpec(pub crypto.PublicKey, spec config.KeySpec) bool {
+	switch spec.Type {
+	case "", "ecdsa":
+		k, ok := pub.(*ecdsa.PublicKey)
+		if !ok {
+			return false
+		}
+		want := elliptic.P256()
+		if spec.Curve == "p384" {
+			want = elliptic.P384()
+		}
+		return k.Curve == want
+	case "rsa":
+		k, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return false
+		}
+		want := spec.Bits
+		if want == 0 {
+			want = 2048
+		}
+		return k.N.BitLen() == want
+	case "mldsa44":
+		k, ok := pub.(*mldsa.PublicKey)
+		return ok && k.Parameters() == mldsa.MLDSA44()
+	case "mldsa65":
+		k, ok := pub.(*mldsa.PublicKey)
+		return ok && k.Parameters() == mldsa.MLDSA65()
+	case "mldsa87":
+		k, ok := pub.(*mldsa.PublicKey)
+		return ok && k.Parameters() == mldsa.MLDSA87()
+	default:
+		return false
+	}
 }
 
 func WriteKey(path string, key crypto.Signer) error {

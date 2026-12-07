@@ -18,6 +18,7 @@ package localca
 import (
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -94,11 +95,14 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 	reusedKey := certKey != nil && opts.ReusedKey
 	paths := store.CertPaths(cert.Name)
 	if certKey == nil && cert.Key.Reuse && !opts.NewKey {
-		certKey, err = storage.ReadKey(paths.Key)
+		existing, err := storage.ReadKey(paths.Key)
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("read existing cert key: %w", err)
 		}
-		reusedKey = certKey != nil
+		if existing != nil && storage.KeyMatchesSpec(existing.Public(), cert.Key) {
+			certKey = existing
+			reusedKey = true
+		}
 	}
 	if certKey == nil {
 		certKey, err = storage.GenerateKey(cert.Key)
@@ -278,6 +282,10 @@ func createLeaf(cert *config.Certificate, caCert *x509.Certificate, caKey crypto
 		return nil, nil, fmt.Errorf("generate certificate serial: %w", err)
 	}
 	dnsNames, ipAddresses := splitNames(cert.Names)
+	keyUsage := x509.KeyUsageDigitalSignature
+	if _, isRSA := certKey.Public().(*rsa.PublicKey); isRSA {
+		keyUsage |= x509.KeyUsageKeyEncipherment
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -287,7 +295,7 @@ func createLeaf(cert *config.Certificate, caCert *x509.Certificate, caKey crypto
 		IPAddresses:  ipAddresses,
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:     keyUsage,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		SubjectKeyId: nil,
 	}

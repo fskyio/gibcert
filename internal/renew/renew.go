@@ -58,6 +58,10 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		d.Due, d.Reason = true, "certificate issuer differs from configuration"
 		return d
 	}
+	if keyChanged(cert, meta, c, store, now) {
+		d.Due, d.Reason = true, "certificate key differs from configuration"
+		return d
+	}
 
 	before := RenewalWindow(cert, c.NotBefore, c.NotAfter)
 	if !c.NotAfter.After(now) {
@@ -113,6 +117,26 @@ func TLSAReconcileReason(cert *config.Certificate, store *storage.Store) string 
 	}
 	if StoredKeyTLSAUnpublished(cert, store) {
 		return "stored key TLSA not published"
+	}
+	if reason := stagedNextKeyTLSAUnready(cert, store); reason != "" {
+		return reason
+	}
+	return ""
+}
+
+func stagedNextKeyTLSAUnready(cert *config.Certificate, store *storage.Store) string {
+	paths := store.CertPaths(cert.Name)
+	nextKey, err := storage.ReadKey(paths.KeyNext)
+	if err == nil {
+		if !storage.KeyMatchesSpec(nextKey.Public(), cert.Key) {
+			return "staged next key differs from configuration"
+		}
+		return ""
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if leaf, lerr := readLeaf(paths.Cert); lerr == nil && !storage.KeyMatchesSpec(leaf.PublicKey, cert.Key) {
+			return "staged next key missing for configured key type"
+		}
 	}
 	return ""
 }
@@ -265,6 +289,37 @@ func issuerChanged(cfg *config.Config, cert *config.Certificate, meta *storage.C
 		if meta.Account == account.Name || (i > 0 && meta.Account == issuers[0].Name) {
 			return false
 		}
+	}
+	return true
+}
+
+func keyChanged(cert *config.Certificate, meta *storage.CertMeta, leaf *x509.Certificate, store *storage.Store, now time.Time) bool {
+	if storage.KeyMatchesSpec(leaf.PublicKey, cert.Key) {
+		return false
+	}
+	// Do not replace an imported certificate merely because the config leaves
+	// key settings at their implicit default; an explicit key setting still
+	// triggers replacement.
+	explicitKey := cert.Key.Type != "" || cert.Key.Curve != "" || cert.Key.Bits != 0
+	if !explicitKey && meta != nil && meta.IssuerType == "imported" {
+		return false
+	}
+	// For TLSA-managed certificates with published records, wait until a
+	// staged next key matching the new key spec has matured in DNS before
+	// rotating the certificate to it.
+	if cert.TLSA != nil && meta != nil && meta.TLSA != nil && len(meta.TLSA.Published) > 0 {
+		stagedKey, err := storage.ReadKey(store.CertPaths(cert.Name).KeyNext)
+		if err != nil || !storage.KeyMatchesSpec(stagedKey.Public(), cert.Key) {
+			return false
+		}
+		if meta.TLSA.NextPublishedAt.IsZero() {
+			return false
+		}
+		ttl := time.Duration(meta.TLSA.TTL) * time.Second
+		if ttl <= 0 {
+			ttl = time.Duration(cert.TLSA.TTL) * time.Second
+		}
+		return now.Sub(meta.TLSA.NextPublishedAt) >= ttl
 	}
 	return true
 }

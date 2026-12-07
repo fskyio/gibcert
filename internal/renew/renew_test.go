@@ -605,3 +605,150 @@ func TestTLSAReconcileReasonStoredKey(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldRenewKeyDrift(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	ca := &config.CA{Name: "dev", Type: "local"}
+	cfg := &config.Config{CAs: []*config.CA{ca}}
+	store := storage.New(t.TempDir())
+	cert := &config.Certificate{
+		Name:  "example.com",
+		CA:    ca.Name,
+		Names: []string{"example.com"},
+		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
+	}
+	if err := localca.Issue(cert, ca, store, localca.IssueOptions{Out: io.Discard, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	if d := ShouldRenew(cfg, cert, store, now); d.Due {
+		t.Fatalf("matching key reported due: %s", d.Reason)
+	}
+
+	// Explicit key change makes a valid leaf due immediately.
+	for _, spec := range []config.KeySpec{
+		{Type: "ecdsa", Curve: "p384"},
+		{Type: "rsa", Bits: 2048},
+		{Type: "mldsa65"},
+	} {
+		changed := *cert
+		changed.Key = spec
+		d := ShouldRenew(cfg, &changed, store, now)
+		if !d.Due || d.Reason != "certificate key differs from configuration" {
+			t.Fatalf("key %+v: got due=%v reason=%q, want key drift", spec, d.Due, d.Reason)
+		}
+	}
+
+	// Imported certificate with non-default key is kept when config leaves key
+	// at its implicit default, but replaced when config sets key explicitly.
+	mldsaCert := &config.Certificate{
+		Name:  "imported-pqc",
+		CA:    ca.Name,
+		Names: []string{"imported-pqc.example"},
+		Key:   config.KeySpec{Type: "mldsa65"},
+	}
+	if err := localca.Issue(mldsaCert, ca, store, localca.IssueOptions{Out: io.Discard, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	impMeta, err := store.LoadCertMeta(mldsaCert.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impMeta.IssuerType = "imported"
+	if err := store.SaveCertMeta(mldsaCert.Name, *impMeta); err != nil {
+		t.Fatal(err)
+	}
+	implicitCfg := &config.Certificate{Name: mldsaCert.Name, CA: ca.Name, Names: mldsaCert.Names}
+	if d := ShouldRenew(cfg, implicitCfg, store, now); d.Due {
+		t.Fatalf("imported cert with implicit default key reported due: %s", d.Reason)
+	}
+	explicitCfg := &config.Certificate{Name: mldsaCert.Name, CA: ca.Name, Names: mldsaCert.Names, Key: config.KeySpec{Type: "ecdsa", Curve: "p256"}}
+	if d := ShouldRenew(cfg, explicitCfg, store, now); !d.Due {
+		t.Fatal("imported cert with explicit differing key was not marked due")
+	}
+}
+
+func TestShouldRenewKeyDriftWaitsForTLSAStagedKey(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	ca := &config.CA{Name: "dev", Type: "local"}
+	cfg := &config.Config{CAs: []*config.CA{ca}}
+	store := storage.New(t.TempDir())
+	cert := &config.Certificate{
+		Name:  "dane.example",
+		CA:    ca.Name,
+		Names: []string{"dane.example"},
+		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
+		TLSA: &config.TLSASpec{
+			Ports:        []config.TLSAPort{{Port: 443, Protocol: "tcp"}},
+			TTL:          600,
+			Usage:        3,
+			Selector:     1,
+			MatchingType: 1,
+		},
+	}
+	if err := localca.Issue(cert, ca, store, localca.IssueOptions{Out: io.Discard, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	paths := store.CertPaths(cert.Name)
+	liveKey, err := storage.ReadKey(paths.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveHash, err := challenge.SPKIHash(liveKey.Public(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveRData := challenge.TLSARData(3, 1, 1, liveHash)
+
+	oldNext, err := storage.GenerateKey(config.KeySpec{Type: "ecdsa", Curve: "p256"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(paths.KeyNext, oldNext); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := store.LoadCertMeta(cert.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.TLSA = &storage.CertTLSAMeta{
+		Usage: 3, Selector: 1, MatchingType: 1, TTL: 600,
+		NextPublishedAt: now.Add(-time.Hour),
+		Published:       []storage.TLSARecord{{Owner: "_443._tcp.dane.example.", RData: liveRData}},
+	}
+	if err := store.SaveCertMeta(cert.Name, *meta); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch config to ML-DSA-65: staged next key is still P-256, so TLSA
+	// reconciliation must stage the new key first and ShouldRenew must wait.
+	cert.Key = config.KeySpec{Type: "mldsa65"}
+	if got := TLSAReconcileReason(cert, store); got != "staged next key differs from configuration" {
+		t.Fatalf("TLSAReconcileReason = %q, want staged next key drift", got)
+	}
+	if d := ShouldRenew(cfg, cert, store, now); d.Due {
+		t.Fatalf("ShouldRenew became due before ML-DSA next key was staged: %s", d.Reason)
+	}
+
+	// Stage a matching ML-DSA-65 next key published just now (not yet mature).
+	newNext, err := storage.GenerateKey(config.KeySpec{Type: "mldsa65"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(paths.KeyNext, newNext); err != nil {
+		t.Fatal(err)
+	}
+	meta.TLSA.NextPublishedAt = now
+	if err := store.SaveCertMeta(cert.Name, *meta); err != nil {
+		t.Fatal(err)
+	}
+	if got := TLSAReconcileReason(cert, store); got != "" {
+		t.Fatalf("TLSAReconcileReason after staging matching key = %q, want empty", got)
+	}
+	if d := ShouldRenew(cfg, cert, store, now.Add(5*time.Minute)); d.Due {
+		t.Fatalf("ShouldRenew became due before TTL elapsed: %s", d.Reason)
+	}
+	if d := ShouldRenew(cfg, cert, store, now.Add(10*time.Minute)); !d.Due {
+		t.Fatal("ShouldRenew did not become due once ML-DSA staged key matured")
+	}
+}

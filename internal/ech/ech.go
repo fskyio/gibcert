@@ -44,6 +44,7 @@ type CipherSuite struct {
 
 // DefaultCipherSuites are the default HPKE cipher suites advertised in ECHConfig.
 var DefaultCipherSuites = []CipherSuite{
+	{KDF: 0x0001, AEAD: 0x0002}, // HKDF-SHA256, AES-256-GCM
 	{KDF: 0x0001, AEAD: 0x0001}, // HKDF-SHA256, AES-128-GCM
 	{KDF: 0x0001, AEAD: 0x0003}, // HKDF-SHA256, ChaCha20Poly1305
 }
@@ -111,8 +112,16 @@ func KEMByName(name string) (hpke.KEM, string, error) {
 		return hpke.DHKEM(ecdh.P384()), "p384", nil
 	case "mlkem768-x25519":
 		return hpke.MLKEM768X25519(), "mlkem768-x25519", nil
+	case "mlkem768-p256":
+		return hpke.MLKEM768P256(), "mlkem768-p256", nil
+	case "mlkem1024-p384":
+		return hpke.MLKEM1024P384(), "mlkem1024-p384", nil
+	case "mlkem768":
+		return hpke.MLKEM768(), "mlkem768", nil
+	case "mlkem1024":
+		return hpke.MLKEM1024(), "mlkem1024", nil
 	default:
-		return nil, "", fmt.Errorf("unsupported ECH KEM %q (supported: x25519, p256, p384, mlkem768-x25519)", name)
+		return nil, "", fmt.Errorf("unsupported ECH KEM %q (supported: x25519, p256, p384, mlkem768-x25519, mlkem768-p256, mlkem1024-p384, mlkem768, mlkem1024)", name)
 	}
 }
 
@@ -138,6 +147,14 @@ func KEMNameByID(id uint16) (string, error) {
 		return "p384", nil
 	case hpke.MLKEM768X25519().ID():
 		return "mlkem768-x25519", nil
+	case hpke.MLKEM768P256().ID():
+		return "mlkem768-p256", nil
+	case hpke.MLKEM1024P384().ID():
+		return "mlkem1024-p384", nil
+	case hpke.MLKEM768().ID():
+		return "mlkem768", nil
+	case hpke.MLKEM1024().ID():
+		return "mlkem1024", nil
 	default:
 		return "", fmt.Errorf("unsupported HPKE KEM ID 0x%04x", id)
 	}

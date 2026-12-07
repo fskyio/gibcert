@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -238,4 +239,64 @@ func readPEMCert(t *testing.T, path string) *x509.Certificate {
 		t.Fatal(err)
 	}
 	return cert
+}
+
+func TestIssueMLDSALocalCAAndKeyChangeIgnoresReuse(t *testing.T) {
+	store := storage.New(t.TempDir())
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	ca := &config.CA{
+		Name:       "pqc",
+		Type:       "local",
+		CommonName: "pqc local CA",
+		ValidFor:   365 * 24 * time.Hour,
+		Key:        config.KeySpec{Type: "mldsa87"},
+	}
+	cert := &config.Certificate{
+		Name:     "svc",
+		CA:       "pqc",
+		Names:    []string{"svc.internal.example"},
+		ValidFor: 30 * 24 * time.Hour,
+		Key:      config.KeySpec{Type: "mldsa65", Reuse: true},
+	}
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	if err := Issue(cert, ca, store, IssueOptions{Out: io.Discard, Now: now}); err != nil {
+		t.Fatalf("Issue ML-DSA: %v", err)
+	}
+
+	caCert := readPEMCert(t, store.CAPaths("pqc").Cert)
+	caPub, ok := caCert.PublicKey.(*mldsa.PublicKey)
+	if !ok || caPub.Parameters() != mldsa.MLDSA87() {
+		t.Fatalf("CA pubkey got %T, want ML-DSA-87", caCert.PublicKey)
+	}
+	leaf := readPEMCert(t, store.CertPaths("svc").Cert)
+	leafPub, ok := leaf.PublicKey.(*mldsa.PublicKey)
+	if !ok || leafPub.Parameters() != mldsa.MLDSA65() {
+		t.Fatalf("leaf pubkey got %T, want ML-DSA-65", leaf.PublicKey)
+	}
+	if leaf.KeyUsage&x509.KeyUsageKeyEncipherment != 0 {
+		t.Fatalf("ML-DSA leaf unexpectedly set KeyUsageKeyEncipherment: %v", leaf.KeyUsage)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:     "svc.internal.example",
+		Roots:       roots,
+		CurrentTime: now,
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		t.Fatalf("Verify ML-DSA chain: %v", err)
+	}
+
+	// Changing key type must generate a fresh key even when reuse is enabled.
+	cert.Key = config.KeySpec{Type: "mldsa44", Reuse: true}
+	if err := Issue(cert, ca, store, IssueOptions{Out: io.Discard, Now: now.Add(time.Hour)}); err != nil {
+		t.Fatalf("Reissue ML-DSA-44: %v", err)
+	}
+	reissued := readPEMCert(t, store.CertPaths("svc").Cert)
+	reissuedPub, ok := reissued.PublicKey.(*mldsa.PublicKey)
+	if !ok || reissuedPub.Parameters() != mldsa.MLDSA44() {
+		t.Fatalf("reissued leaf pubkey got %T, want ML-DSA-44", reissued.PublicKey)
+	}
 }

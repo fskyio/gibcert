@@ -16,9 +16,7 @@
 package importer
 
 import (
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -285,33 +283,16 @@ func keyMatchesCert(keyPEM []byte, cert *x509.Certificate) error {
 	if err != nil {
 		return err
 	}
-	switch p := priv.(type) {
-	case *rsa.PrivateKey:
-		pub, ok := cert.PublicKey.(*rsa.PublicKey)
-		if !ok {
-			return errors.New("cert public key is not RSA")
-		}
-		if p.N.Cmp(pub.N) != 0 || p.E != pub.E {
-			return errors.New("RSA public key mismatch")
-		}
-	case *ecdsa.PrivateKey:
-		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-		if !ok {
-			return errors.New("cert public key is not ECDSA")
-		}
-		if p.X.Cmp(pub.X) != 0 || p.Y.Cmp(pub.Y) != 0 {
-			return errors.New("ECDSA public key mismatch")
-		}
-	case ed25519.PrivateKey:
-		pub, ok := cert.PublicKey.(ed25519.PublicKey)
-		if !ok {
-			return errors.New("cert public key is not Ed25519")
-		}
-		if string(p.Public().(ed25519.PublicKey)) != string(pub) {
-			return errors.New("Ed25519 public key mismatch")
-		}
-	default:
+	signer, ok := priv.(crypto.Signer)
+	if !ok {
 		return fmt.Errorf("unsupported private key type %T", priv)
+	}
+	pub, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok {
+		return fmt.Errorf("unsupported certificate public key type %T", cert.PublicKey)
+	}
+	if !pub.Equal(signer.Public()) {
+		return errors.New("public key mismatch")
 	}
 	return nil
 }

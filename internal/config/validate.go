@@ -645,6 +645,13 @@ func validateKey(k *KeySpec) error {
 		if k.Bits != 0 && k.Bits != 2048 && k.Bits != 3072 && k.Bits != 4096 {
 			return fmt.Errorf("key: unsupported rsa bits %d", k.Bits)
 		}
+	case "mldsa44", "mldsa65", "mldsa87":
+		if k.Curve != "" {
+			return fmt.Errorf("key: curve is only valid for ecdsa")
+		}
+		if k.Bits != 0 {
+			return fmt.Errorf("key: bits is only valid for rsa")
+		}
 	default:
 		return fmt.Errorf("key: unsupported type %q", k.Type)
 	}

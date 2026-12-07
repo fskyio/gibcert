@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Post-quantum FIPS 204 ML-DSA key support (`mldsa44`, `mldsa65`, `mldsa87`)
+  for certificate and local CA `key` blocks, PKCS#8 key storage, CSR signing,
+  PEM import, and DANE TLSA SPKI hashing (using Go 1.27's `crypto/mldsa`
+  standard library).
+- Key-algorithm/size drift detection in `plan`, `apply`, `renew`, `list`, and
+  `show`, with `key { reuse }` generating a fresh key when the configured key
+  spec changes and TLSA-managed certificates pre-publishing and maturing a
+  matching staged next key before rotating.
+- Additional post-quantum and hybrid ECH HPKE KEMs: `mlkem768-p256`,
+  `mlkem1024-p384`, `mlkem768`, and `mlkem1024` (JSON/config outputs).
+
+### Changed
+- Require Go 1.27+.
+- Include `hkdf-sha256/aes-256-gcm` first in the default ECH HPKE cipher suite
+  list (ahead of `hkdf-sha256/aes-128-gcm` and `hkdf-sha256/chacha20-poly1305`).
+- Set `KeyUsageKeyEncipherment` on local CA leaf certificates only for RSA keys
+  (leaving `KeyUsageDigitalSignature` for signature-only ECDSA and ML-DSA keys).
+
 ## [0.3.0-rc.2] - 2026-12-06
 
 Upgrading from 0.3.0-rc.1 with remote deploy hosts: install the standalone

@@ -434,11 +434,20 @@ func parseECHDeploy(d *scfg.Directive) (*ECHDeploy, error) {
 }
 
 var (
-	supportedECHKEMs      = []string{"x25519", "p256", "p384", "mlkem768-x25519"}
+	supportedECHKEMs      = []string{"x25519", "p256", "p384", "mlkem768-x25519", "mlkem768-p256", "mlkem1024-p384", "mlkem768", "mlkem1024"}
 	supportedECHKDFs      = []string{"hkdf-sha256", "hkdf-sha384", "hkdf-sha512"}
 	supportedECHAEADs     = []string{"aes-128-gcm", "aes-256-gcm", "chacha20-poly1305"}
 	echPatchEditorDrivers = []string{"exec", "pdns", "powerdns"}
 )
+
+func echKEMSupportsPEM(kem string) bool {
+	switch kem {
+	case "", "x25519", "p256", "p384":
+		return true
+	default:
+		return false
+	}
+}
 
 func validateECHPublicName(name string) error {
 	if name == "" {
@@ -523,7 +532,7 @@ func validateECH(e *ECH, providers map[string]*Provider, cfg *Config, dnsOwners 
 			bad("key: unsupported kem %q (supported: %s)", e.Key.KEM, strings.Join(supportedECHKEMs, ", "))
 		}
 	}
-	if e.Key.KEM == "mlkem768-x25519" && e.UsesPEMDeploy() {
+	if slices.Contains(supportedECHKEMs, e.Key.KEM) && !echKEMSupportsPEM(e.Key.KEM) && e.UsesPEMDeploy() {
 		bad("key: kem %q cannot be deployed as RFC 9934 PEM (current/previous); use json/config* outputs or a DHKEM curve", e.Key.KEM)
 	}
 	seenSuite := map[string]bool{}

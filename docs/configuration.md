@@ -573,10 +573,10 @@ Directives:
 
 | Directive | Description |
 | --- | --- |
-| `type ecdsa|rsa` | Key type. Default is `ecdsa`. |
+| `type ecdsa|rsa|mldsa44|mldsa65|mldsa87` | Key type. Default is `ecdsa`. `mldsa44`, `mldsa65`, and `mldsa87` generate FIPS 204 post-quantum ML-DSA keys. |
 | `curve p256|p384` | ECDSA curve. Default is `p256`. Only valid for ECDSA. |
 | `bits 2048|3072|4096` | RSA size. Default is `2048` when omitted. Only valid for RSA. |
-| `reuse` | Reuse an existing certificate key on renewal. Only valid for certificate keys. |
+| `reuse` | Reuse an existing certificate key on renewal when it matches the configured key type and parameters. Only valid for certificate keys. |
 
 `reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key.
 
@@ -744,7 +744,7 @@ Directives:
 
 The default renewal window is based on the stored leaf certificate's actual `notBefore` and `notAfter` values, so short-lived ACME profiles automatically renew on a shorter cadence. Set `before-expiry` to use an exact fixed window instead.
 
-The renewal window does not delay configuration changes: added or removed SANs and a changed known issuer identity make a stored leaf due immediately. Configured names are compared as sets with the names recorded as requested when the stored leaf was issued (order, DNS case, and IP spellings are ignored; wildcards must match exactly), and the leaf must list each configured name; SANs the CA added on its own are ignored. Without such a record (imported certificates record their actual SANs; missing or stale metadata), the leaf's SAN set must equal the configured names. Known issuer identity includes type, account, CA, and directory. A configured failover issuer is also accepted, preventing repeated replacement after successful failover issuance; records written by v0.1.0 or v0.2.0 that name the primary account with a configured failover's CA and directory are accepted as that failover. Imported certificates and incomplete legacy metadata are not assumed to belong to the configured issuer; their SANs and validity are still checked. A configured local CA that is missing or unready also makes its certificate due. These rules are shared by `plan`, `apply`, `renew`, `list`, and `show`.
+The renewal window does not delay configuration changes: added or removed SANs, a changed known issuer identity, or a changed configured key algorithm/size make a stored leaf due immediately. (For imported certificates, leaving `key` at its implicit default does not trigger immediate replacement; setting `key` explicitly does. For TLSA-managed certificates with published records, key-algorithm changes first stage and pre-publish a matching next key in DNS and wait for its TTL before rotating the certificate.) Configured names are compared as sets with the names recorded as requested when the stored leaf was issued (order, DNS case, and IP spellings are ignored; wildcards must match exactly), and the leaf must list each configured name; SANs the CA added on its own are ignored. Without such a record (imported certificates record their actual SANs; missing or stale metadata), the leaf's SAN set must equal the configured names. Known issuer identity includes type, account, CA, and directory. A configured failover issuer is also accepted, preventing repeated replacement after successful failover issuance; records written by v0.1.0 or v0.2.0 that name the primary account with a configured failover's CA and directory are accepted as that failover. Imported certificates and incomplete legacy metadata are not assumed to belong to the configured issuer; their SANs and validity are still checked. A configured local CA that is missing or unready also makes its certificate due. These rules are shared by `plan`, `apply`, `renew`, `list`, and `show`.
 
 ## `deploy`
 
@@ -969,7 +969,7 @@ Top-level directives inside `ech NAME { ... }`:
 | --- | --- |
 | `public-name HOSTNAME` | Required. Outer SNI hostname encoded in the `ECHConfig` and presented during ECH `retry_configs` fallback. Wildcards and IP addresses are rejected. `gibcert check` warns if no configured `certificate` covers this hostname. |
 | `max-name-length N` | Maximum inner SNI padding length in `1..255`. Default is `64`. |
-| `key { ... }` | Optional HPKE key parameters. `kem` selects `x25519` (default), `p256`, `p384`, or `mlkem768-x25519`. `cipher-suite KDF AEAD` is repeatable (`hkdf-sha256`, `hkdf-sha384`, `hkdf-sha512` with `aes-128-gcm`, `aes-256-gcm`, `chacha20-poly1305`); defaults to `hkdf-sha256/aes-128-gcm` and `hkdf-sha256/chacha20-poly1305`. `mlkem768-x25519` cannot be deployed as RFC 9934 PEM (`current`/`previous`); use `json` or `config*` outputs. |
+| `key { ... }` | Optional HPKE key parameters. `kem` selects `x25519` (default), `p256`, `p384`, `mlkem768-x25519`, `mlkem768-p256`, `mlkem1024-p384`, `mlkem768`, or `mlkem1024`. `cipher-suite KDF AEAD` is repeatable (`hkdf-sha256`, `hkdf-sha384`, `hkdf-sha512` with `aes-128-gcm`, `aes-256-gcm`, `chacha20-poly1305`); defaults to `hkdf-sha256/aes-256-gcm`, `hkdf-sha256/aes-128-gcm`, and `hkdf-sha256/chacha20-poly1305`. Post-quantum and hybrid ML-KEM keys cannot be deployed as RFC 9934 PEM (`current`/`previous`); use `json` or `config*` outputs. |
 | `rotate { ... }` | Optional rotation schedule. `every DURATION` sets the rotation interval (default `24h`, minimum `1m`). `grace-period DURATION` sets how long a retired key stays deployed for decryption after DNS flips (default equal to `every`, minimum `1m`). |
 | `dns NAME { ... }` | Optional, repeatable. Publishes the active `ECHConfigList` to DNS `HTTPS` or `SVCB` records. Omit all `dns` blocks for deploy-only management with `gibcert ech export`. |
 | `deploy NAME { ... }` | Optional, repeatable. Installs rendered ECH files locally or on remote `host` entries. |
