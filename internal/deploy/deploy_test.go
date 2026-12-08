@@ -416,6 +416,9 @@ func TestDeployPrivateKeyModes(t *testing.T) {
 		} {
 			t.Run(tc.name+map[bool]string{false: " PEM", true: " DER"}[der], func(t *testing.T) {
 				root := t.TempDir()
+				if err := os.Chmod(root, 0o755); err != nil {
+					t.Fatal(err)
+				}
 				store := storage.New(filepath.Join(root, "state"))
 				writeCanonical(t, store, "service")
 				key, err := storage.GenerateKey(config.KeySpec{})

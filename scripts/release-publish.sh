@@ -48,7 +48,7 @@ fi
 
 API_BASE="${GITEA_URL}/api/v1/repos/${GITEA_REPO}"
 
-# Extract matching release notes from CHANGELOG.md (mirrors site/releases.go).
+# Extract matching release notes and compare link from CHANGELOG.md (mirrors site/releases.go).
 RELEASE_BODY="$(python3 - "$ROOT_DIR/CHANGELOG.md" "$VERSION" <<'PY'
 import re, sys
 
@@ -59,27 +59,38 @@ except FileNotFoundError:
     sys.exit(0)
 
 heading_re = re.compile(r'^##\s+\[?v?([^\]\s]+)\]?')
-ref_re = re.compile(r'^\[[^\]]+\]:\s+\S+')
+ref_re = re.compile(r'^\[([^\]]+)\]:\s+(\S+)')
 
 out = []
+compare_url = ""
 in_section = False
 for line in text.splitlines():
+    m_ref = ref_re.match(line)
+    if m_ref:
+        ref_ver = m_ref.group(1).strip().lstrip("v")
+        if ref_ver == version and "/compare/" in m_ref.group(2):
+            compare_url = m_ref.group(2).strip()
+        continue
     if line.startswith("## "):
         if in_section:
-            break
+            in_section = False
+            continue
         m = heading_re.match(line)
         if m and m.group(1).lstrip("v") == version:
             in_section = True
         continue
-    if not in_section:
-        continue
-    if ref_re.match(line):
-        continue
-    out.append(line)
+    if in_section:
+        out.append(line)
 
-print("\n".join(out).strip())
+body = "\n".join(out).strip()
+if body and compare_url:
+    body = f"{body}\n\n**Full Changelog**: {compare_url}"
+print(body)
 PY
 )"
+if [ -z "$RELEASE_BODY" ]; then
+  echo "warning: no CHANGELOG.md section found for version ${VERSION}; publishing empty release notes" >&2
+fi
 
 PAYLOAD="$(python3 - "$TAG" "$RELEASE_NAME" "$RELEASE_BODY" "$PRERELEASE" <<'PY'
 import json, sys

@@ -53,6 +53,9 @@ func TestDeployPreservesOwnershipOnReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			if err := os.Chmod(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			// The previous files belong to the directory's owner, so a key
 			// may inherit their ownership.
 			if err := os.Chown(root, 12345, 12346); err != nil {
