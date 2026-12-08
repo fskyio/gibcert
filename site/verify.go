@@ -23,6 +23,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 var (
@@ -31,12 +35,13 @@ var (
 )
 
 // verifySite checks that every relative href across all generated HTML pages
-// points to an existing output file and that every #fragment matches an id on
-// the target page.
-func verifySite(outDir string) error {
+// points to an existing output file, that every #fragment matches an id on the
+// target page, and that llms.txt and emitted Markdown files have valid links.
+func verifySite(outDir, baseURL string) error {
 	idsByPage := make(map[string]map[string]struct{})
 	hrefsByPage := make(map[string][]string)
 	files := make(map[string]struct{})
+	var mdFiles []string
 
 	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -52,6 +57,10 @@ func verifySite(outDir string) error {
 		rel = filepath.ToSlash(rel)
 		files[rel] = struct{}{}
 
+		if strings.HasSuffix(rel, ".md") {
+			mdFiles = append(mdFiles, rel)
+			return nil
+		}
 		if !strings.HasSuffix(rel, ".html") {
 			return nil
 		}
@@ -129,8 +138,112 @@ func verifySite(outDir string) error {
 		}
 	}
 
+	problems = append(problems, verifyLLMSAndMarkdown(outDir, strings.TrimRight(baseURL, "/"), files, mdFiles)...)
+
 	if len(problems) > 0 {
 		return fmt.Errorf("site verification failed:\n  %s", strings.Join(problems, "\n  "))
 	}
 	return nil
+}
+
+func verifyLLMSAndMarkdown(outDir, baseURL string, files map[string]struct{}, mdFiles []string) []string {
+	var problems []string
+	mdEngine := newMarkdownEngine()
+
+	for _, req := range []string{llmsIndexOut, llmsFullOut} {
+		if _, ok := files[req]; !ok {
+			problems = append(problems, fmt.Sprintf("missing required output %s", req))
+		}
+	}
+
+	if _, ok := files[llmsIndexOut]; ok {
+		raw, err := os.ReadFile(filepath.Join(outDir, llmsIndexOut))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("read %s: %v", llmsIndexOut, err))
+		} else {
+			if !strings.HasPrefix(string(raw), "# ") {
+				problems = append(problems, fmt.Sprintf("%s must start with an H1 heading", llmsIndexOut))
+			}
+			for _, dest := range extractMarkdownLinks(mdEngine, raw) {
+				if p := checkSiteLink(llmsIndexOut, dest, baseURL, files); p != "" {
+					problems = append(problems, p)
+				}
+			}
+		}
+	}
+
+	for _, mdRel := range mdFiles {
+		raw, err := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(mdRel)))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("read %s: %v", mdRel, err))
+			continue
+		}
+		for _, dest := range extractMarkdownLinks(mdEngine, raw) {
+			if p := checkSiteLink(mdRel, dest, baseURL, files); p != "" {
+				problems = append(problems, p)
+			}
+		}
+	}
+
+	return problems
+}
+
+func extractMarkdownLinks(md goldmark.Markdown, source []byte) []string {
+	doc := md.Parser().Parse(text.NewReader(source))
+	var links []string
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if link, ok := n.(*ast.Link); ok {
+			links = append(links, string(link.Destination))
+		}
+		return ast.WalkContinue, nil
+	})
+	return links
+}
+
+func checkSiteLink(sourceRel, dest, baseURL string, files map[string]struct{}) string {
+	if dest == "" || strings.HasPrefix(dest, "#") ||
+		strings.HasPrefix(dest, "mailto:") || strings.HasPrefix(dest, "xmpp:") {
+		return ""
+	}
+
+	var relLink string
+	fromDir := path.Dir(sourceRel)
+	switch {
+	case baseURL != "" && strings.HasPrefix(dest, baseURL+"/"):
+		relLink = strings.TrimPrefix(dest, baseURL+"/")
+		fromDir = "."
+	case baseURL != "" && dest == baseURL:
+		relLink = "index.html"
+		fromDir = "."
+	case strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://"):
+		return ""
+	default:
+		relLink = dest
+	}
+
+	linkPath, _, _ := strings.Cut(relLink, "#")
+	if linkPath == "" {
+		return ""
+	}
+
+	var target string
+	if strings.HasSuffix(linkPath, "/") {
+		target = path.Clean(path.Join(fromDir, linkPath, "index.html"))
+	} else {
+		target = path.Clean(path.Join(fromDir, linkPath))
+	}
+
+	if strings.HasPrefix(target, "../") || target == ".." {
+		return fmt.Sprintf("%s: link %q escapes site root", sourceRel, dest)
+	}
+	if _, ok := files[target]; ok {
+		return ""
+	}
+	if _, ok := files[path.Join(target, "index.html")]; ok {
+		return ""
+	}
+	return fmt.Sprintf("%s: broken link %q (missing %s)", sourceRel, dest, target)
 }

@@ -193,14 +193,26 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 		"favicon.png",
 		"robots.txt",
 		"sitemap.xml",
+		"llms.txt",
+		"llms-full.txt",
+		"examples.md",
+		"changelog.md",
+		"security.md",
 		"docs/index.html",
 		"docs/usage/index.html",
+		"docs/usage.md",
 		"docs/comparison/index.html",
+		"docs/comparison.md",
 		"docs/configuration/index.html",
+		"docs/configuration.md",
 		"docs/cli-reference/index.html",
+		"docs/cli-reference.md",
 		"docs/remote-deploy/index.html",
+		"docs/remote-deploy.md",
 		"docs/exec-dns-providers/index.html",
+		"docs/exec-dns-providers.md",
 		"docs/systemd/index.html",
+		"docs/systemd.md",
 	}
 	for _, rel := range expected {
 		p := filepath.Join(outDir, filepath.FromSlash(rel))
@@ -221,6 +233,7 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	}
 	cliStr := string(cliHTML)
 	for _, wanted := range []string{
+		`<link rel="alternate" type="text/markdown" href="../cli-reference.md">`,
 		`href="../remote-deploy/#gibcert-receive"`,
 		`class="docs-sidebar"`,
 		`class="docs-toc"`,
@@ -250,7 +263,10 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	homeStr := string(homeHTML)
 	for _, wanted := range []string{
 		`<link rel="canonical" href="https://gibcert.fsky.io/">`,
+		`<link rel="alternate" type="text/markdown" href="llms.txt">`,
 		`href="favicon.ico"`,
+		`href="llms.txt"`,
+		`href="llms-full.txt"`,
 		`href="https://fsky.io"`,
 		`href="https://github.com/fskyio/gibcert"`,
 		`href="https://open-git.com/fsky/gibcert"`,
@@ -260,6 +276,9 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 		if !strings.Contains(homeStr, wanted) {
 			t.Errorf("index.html missing expected %q", wanted)
 		}
+	}
+	if _, footer, ok := strings.Cut(homeStr, `<footer class="site-footer">`); ok && strings.Contains(footer, "llms.txt") {
+		t.Errorf("site footer should not include llms.txt")
 	}
 	if strings.Contains(homeStr, `id="documentation"`) {
 		t.Errorf("index.html should no longer render the inline documentation listing")
@@ -299,6 +318,9 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(string(exHTML), `class="docs-layout toc-only"`) {
 		t.Errorf("examples/index.html missing sidebar layout")
+	}
+	if !strings.Contains(string(exHTML), `<link rel="alternate" type="text/markdown" href="../examples.md">`) {
+		t.Errorf("examples/index.html missing alternate markdown link")
 	}
 
 	// Verify downloads page renders both release channels, direct links, SHA-256, and changelogs.
@@ -351,5 +373,99 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 		if !strings.Contains(clStr, wanted) {
 			t.Errorf("changelog/index.html missing expected %q", wanted)
 		}
+	}
+
+	// Verify llms.txt structure, sections, and Markdown URLs.
+	llmsRaw, err := os.ReadFile(filepath.Join(outDir, "llms.txt"))
+	if err != nil {
+		t.Fatalf("read llms.txt: %v", err)
+	}
+	llmsStr := string(llmsRaw)
+	if !strings.HasPrefix(llmsStr, "# gibcert\n\n> ") {
+		t.Errorf("llms.txt should start with H1 and blockquote, got:\n%s", llmsStr[:min(len(llmsStr), 120)])
+	}
+	for _, wanted := range []string{
+		"## Getting Started",
+		"## Reference",
+		"## Operations",
+		"## Examples",
+		"## Optional",
+		"[Usage Guide](https://gibcert.fsky.io/docs/usage.md):",
+		"[Configuration Reference](https://gibcert.fsky.io/docs/configuration.md):",
+		"[CLI Reference](https://gibcert.fsky.io/docs/cli-reference.md):",
+		"[Configuration Examples](https://gibcert.fsky.io/examples.md):",
+		"[Security](https://gibcert.fsky.io/security.md):",
+		"[Changelog](https://gibcert.fsky.io/changelog.md):",
+		"[Full Documentation Bundle](https://gibcert.fsky.io/llms-full.txt):",
+	} {
+		if !strings.Contains(llmsStr, wanted) {
+			t.Errorf("llms.txt missing expected %q", wanted)
+		}
+	}
+
+	// Verify llms-full.txt bundles core docs, examples, and security, without changelog noise.
+	llmsFullRaw, err := os.ReadFile(filepath.Join(outDir, "llms-full.txt"))
+	if err != nil {
+		t.Fatalf("read llms-full.txt: %v", err)
+	}
+	llmsFullStr := string(llmsFullRaw)
+	for _, wanted := range []string{
+		"Source: https://gibcert.fsky.io/docs/usage.md",
+		"Source: https://gibcert.fsky.io/docs/configuration.md",
+		"Source: https://gibcert.fsky.io/examples.md",
+		"Source: https://gibcert.fsky.io/security.md",
+	} {
+		if !strings.Contains(llmsFullStr, wanted) {
+			t.Errorf("llms-full.txt missing expected %q", wanted)
+		}
+	}
+	if strings.Contains(llmsFullStr, "Source: https://gibcert.fsky.io/changelog.md") {
+		t.Errorf("llms-full.txt should not include changelog.md")
+	}
+
+	// Verify changelog.md applies the same preprocessing as changelog/index.html.
+	clMD, err := os.ReadFile(filepath.Join(outDir, "changelog.md"))
+	if err != nil {
+		t.Fatalf("read changelog.md: %v", err)
+	}
+	if strings.Contains(string(clMD), "Unreleased") {
+		t.Errorf("changelog.md unexpectedly contains Unreleased section")
+	}
+
+	// Verify examples.md contains curated examples and links to Markdown docs.
+	exMD, err := os.ReadFile(filepath.Join(outDir, "examples.md"))
+	if err != nil {
+		t.Fatalf("read examples.md: %v", err)
+	}
+	for _, wanted := range []string{
+		"# Configuration Examples",
+		"## HTTP-01 (Webroot)",
+		"(docs/usage.md#first-configuration)",
+		"```scfg",
+		"## More Examples",
+	} {
+		if !strings.Contains(string(exMD), wanted) {
+			t.Errorf("examples.md missing expected %q", wanted)
+		}
+	}
+}
+
+func TestBuildSiteWithoutBaseURL(t *testing.T) {
+	outDir := filepath.Join(t.TempDir(), "site")
+	err := buildSite(buildOptions{
+		RepoDir:     "..",
+		OutDir:      outDir,
+		BaseURL:     "",
+		ReleasesAPI: "",
+	})
+	if err != nil {
+		t.Fatalf("buildSite without baseURL failed: %v", err)
+	}
+	llmsRaw, err := os.ReadFile(filepath.Join(outDir, "llms.txt"))
+	if err != nil {
+		t.Fatalf("read llms.txt: %v", err)
+	}
+	if !strings.Contains(string(llmsRaw), "[Usage Guide](docs/usage.md):") {
+		t.Errorf("expected relative links in llms.txt when baseURL is empty, got:\n%s", string(llmsRaw))
 	}
 }

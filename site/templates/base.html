@@ -10,6 +10,9 @@
 {{- if .Canonical}}
   <link rel="canonical" href="{{.Canonical}}">
 {{- end}}
+{{- if .MarkdownHref}}
+  <link rel="alternate" type="text/markdown" href="{{.MarkdownHref}}">
+{{- end}}
   <link rel="icon" href="{{.Root}}favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="64x64" href="{{.Root}}favicon.png">
   <link rel="stylesheet" href="{{.Root}}style.css">

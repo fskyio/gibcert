@@ -51,18 +51,19 @@ type navItem struct {
 }
 
 type pageBase struct {
-	Title       string
-	Description string
-	Canonical   string
-	BodyClass   string
-	Root        string
-	Nav         []navItem
-	RepoURL     string
-	ReleasesURL string
-	GibdnsURL   string
-	GitHubURL   string
-	OpenGitURL  string
-	FSKYURL     string
+	Title        string
+	Description  string
+	Canonical    string
+	MarkdownHref string
+	BodyClass    string
+	Root         string
+	Nav          []navItem
+	RepoURL      string
+	ReleasesURL  string
+	GibdnsURL    string
+	GitHubURL    string
+	OpenGitURL   string
+	FSKYURL      string
 }
 
 type docSpec struct {
@@ -160,6 +161,8 @@ type examplesData struct {
 	More     []extraExample
 	RepoDir  string
 }
+
+var docGroupOrder = []string{"Getting Started", "Reference", "Operations"}
 
 var markdownPages = []docSpec{
 	{
@@ -455,8 +458,10 @@ func buildSite(opts buildOptions) error {
 
 	// Render Homepage.
 	homeOut := "index.html"
+	homeBase := makePageBase("gibcert - Declarative TLS Certificate Manager", "Declarative TLS certificate manager for ACME and local CAs with atomic deployment, remote SSH deploy, and DANE/TLSA automation.", baseURL, homeOut, "home")
+	homeBase.MarkdownHref = relativeURL(homeOut, llmsIndexOut)
 	if err := renderTemplate(tmpls["home.html"], outDir, homeOut, homeData{
-		pageBase: makePageBase("gibcert - Declarative TLS Certificate Manager", "Declarative TLS certificate manager for ACME and local CAs with atomic deployment, remote SSH deploy, and DANE/TLSA automation.", baseURL, homeOut, "home"),
+		pageBase: homeBase,
 		Releases: releases,
 	}); err != nil {
 		return err
@@ -496,6 +501,7 @@ func buildSite(opts buildOptions) error {
 	// Render Docs index.
 	docsIdxOut := "docs/index.html"
 	docsIdxBase := makePageBase("Documentation - gibcert", "Guides, configuration reference, CLI reference, remote deploy, DNS providers, and systemd setup for gibcert.", baseURL, docsIdxOut, "docs")
+	docsIdxBase.MarkdownHref = relativeURL(docsIdxOut, llmsIndexOut)
 	docsIdxBase.BodyClass = "page-docs"
 	if err := renderTemplate(tmpls["docs-index.html"], outDir, docsIdxOut, docsIndexData{
 		pageBase:      docsIdxBase,
@@ -519,6 +525,7 @@ func buildSite(opts buildOptions) error {
 		}
 	}
 
+	llmsDocs := make([]llmsDoc, 0, len(markdownPages))
 	for _, spec := range markdownPages {
 		srcPath := filepath.Join(repoDir, filepath.FromSlash(spec.Src))
 		raw, err := os.ReadFile(srcPath)
@@ -528,6 +535,12 @@ func buildSite(opts buildOptions) error {
 		if spec.Src == "CHANGELOG.md" {
 			raw = preprocessChangelog(raw)
 		}
+		mdOut := docMarkdownOut(spec.Out)
+		llmsDocs = append(llmsDocs, llmsDoc{
+			Spec:    spec,
+			MDOut:   mdOut,
+			Content: raw,
+		})
 		rendered, err := renderMarkdown(mdEngine, spec.Src, raw, mdToOut, spec.Out, spec.TOCMaxLevel)
 		if err != nil {
 			return err
@@ -571,6 +584,7 @@ func buildSite(opts buildOptions) error {
 
 		pageTitle := fmt.Sprintf("%s - gibcert", spec.Title)
 		base := makePageBase(pageTitle, spec.Summary, baseURL, spec.Out, spec.NavSection)
+		base.MarkdownHref = relativeURL(spec.Out, mdOut)
 		var sidebar []docGroup
 		showPagesSidebar := spec.InDocsIndex
 		showTOCSidebar := (spec.InDocsIndex || spec.Src == "CHANGELOG.md") && len(toc) > 0
@@ -613,11 +627,15 @@ func buildSite(opts buildOptions) error {
 		sitemapPaths = append(sitemapPaths, spec.Out)
 	}
 
+	if err := writeLLMSFiles(outDir, baseURL, llmsDocs, exData); err != nil {
+		return err
+	}
+
 	if err := writeMetadataFiles(outDir, baseURL, sitemapPaths); err != nil {
 		return err
 	}
 
-	if err := verifySite(outDir); err != nil {
+	if err := verifySite(outDir, baseURL); err != nil {
 		return err
 	}
 	return nil
@@ -677,7 +695,6 @@ func canonicalURL(baseURL, outRel string) string {
 }
 
 func buildDocGroups(fromOutRel string) []docGroup {
-	order := []string{"Getting Started", "Reference", "Operations"}
 	byGroup := make(map[string][]docLink)
 	for _, spec := range markdownPages {
 		if !spec.InDocsIndex {
@@ -691,7 +708,7 @@ func buildDocGroups(fromOutRel string) []docGroup {
 		})
 	}
 	var groups []docGroup
-	for _, name := range order {
+	for _, name := range docGroupOrder {
 		if items := byGroup[name]; len(items) > 0 {
 			groups = append(groups, docGroup{Name: name, Items: items})
 		}
@@ -757,6 +774,7 @@ func loadExamplesData(repoDir, baseURL, outRel string) (examplesData, error) {
 	}
 
 	base := makePageBase("Configuration Examples - gibcert", "Annotated gibcert.scfg examples for HTTP-01, DNS-01, alias zones, dns-persist-01, DANE/TLSA, remote SSH deploy, groups, CA failover, and local CAs.", baseURL, outRel, "examples")
+	base.MarkdownHref = relativeURL(outRel, examplesMD)
 	base.BodyClass = "page-toc"
 
 	return examplesData{
