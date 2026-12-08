@@ -155,13 +155,15 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 					Assets: []apiAsset{
 						{Name: "checksums.txt", Size: 120, DownloadURL: srv.URL + "/stable-sums"},
 						{Name: "gibcert_0.2.1_linux_amd64.deb", Size: 3800000, DownloadURL: "https://gitfield.org/fsky/gibcert/releases/download/v0.2.1/gibcert_0.2.1_linux_amd64.deb"},
+						{Name: "gibcert_0.2.1_linux_amd64.rpm", Size: 3810000, DownloadURL: "https://gitfield.org/fsky/gibcert/releases/download/v0.2.1/gibcert_0.2.1_linux_amd64.rpm"},
+						{Name: "gibcert_0.2.1_linux_amd64.apk", Size: 3790000, DownloadURL: "https://gitfield.org/fsky/gibcert/releases/download/v0.2.1/gibcert_0.2.1_linux_amd64.apk"},
 						{Name: "gibcert-0.2.1-linux-amd64.tar.gz", Size: 3905405, DownloadURL: "https://gitfield.org/fsky/gibcert/releases/download/v0.2.1/gibcert-0.2.1-linux-amd64.tar.gz"},
 					},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(rels)
 		case "/stable-sums":
-			_, _ = w.Write([]byte("8c29d2e61d6395484dcc8bbfbbd33ff97ee92dc8c1a16a0da5eadca185e8c1db  gibcert-0.2.1-linux-amd64.tar.gz\na2db551dbaf907d88ec20bafe99d49f5d4ee3819eb98e0596550feb965ee940a  gibcert_0.2.1_linux_amd64.deb\n"))
+			_, _ = w.Write([]byte("8c29d2e61d6395484dcc8bbfbbd33ff97ee92dc8c1a16a0da5eadca185e8c1db  gibcert-0.2.1-linux-amd64.tar.gz\na2db551dbaf907d88ec20bafe99d49f5d4ee3819eb98e0596550feb965ee940a  gibcert_0.2.1_linux_amd64.deb\nb3ec662ecbf018e99fd31cbaf00e50a6e5ff4920fc09f1607661afc076ff051b  gibcert_0.2.1_linux_amd64.rpm\nc4fd773fdca129f00ae42dcba11f61b7f6aa5031ad10a2718772bad187aa162c  gibcert_0.2.1_linux_amd64.apk\n"))
 		case "/rc-sums":
 			_, _ = w.Write([]byte("9cae0d0f5217918cb272e1f7191e4fd6e76bdf2e307610c12dd61bcccfae1743  gibcert-0.3.0-rc.1-linux-amd64.tar.gz\n"))
 		default:
@@ -332,6 +334,11 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 	for _, wanted := range []string{
 		`id="channel-stable"`,
 		`id="channel-pre"`,
+		`gibcert_0.2.1_linux_amd64.deb`,
+		`gibcert_0.2.1_linux_amd64.rpm`,
+		`gibcert_0.2.1_linux_amd64.apk`,
+		`<span class="dl-fmt">.rpm</span>`,
+		`<span class="dl-fmt">.apk</span>`,
 		`gibcert-0.2.1-linux-amd64.tar.gz`,
 		`8c29d2e61d6395484dcc8bbfbbd33ff97ee92dc8c1a16a0da5eadca185e8c1db`,
 		`gibcert-0.3.0-rc.1-linux-amd64.tar.gz`,

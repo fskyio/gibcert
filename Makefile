@@ -14,8 +14,7 @@ MAN5_DIR ?= $(PREFIX)/share/man/man5
 
 GO ?= go
 GOFLAGS ?=
-GORELEASER_VERSION ?= latest
-GORELEASER ?= $(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
+NFPM_VERSION ?= v2.49.0
 MODULE := $(shell $(GO) list -m)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -59,8 +58,8 @@ help:
 		'  make lint           Run formatting check and go vet' \
 		'  make fmt            Format Go files' \
 		'  make tidy           Tidy go.mod/go.sum' \
-		'  make snapshot       Build a local GoReleaser snapshot' \
-		'  make release        Publish a GoReleaser release' \
+		'  make snapshot       Build local release archives and Linux packages in dist/' \
+		'  make release        Build and publish a Gitea release (requires TAG and GITEA_TOKEN)' \
 		'  make site           Build the static website into build/site/' \
 		'  make site-serve     Build and serve the website locally (SITE_ADDR=...)' \
 		'  make site-test      Vet and test the website generator' \
@@ -193,10 +192,15 @@ tidy:
 	$(GO) mod tidy
 
 snapshot:
-	$(GORELEASER) release --snapshot --clean
+	GO="$(GO)" NFPM_VERSION="$(NFPM_VERSION)" BUILT_BY=snapshot ./scripts/release-build.sh
 
 release:
-	$(GORELEASER) release --clean
+	@test -n "$(TAG)" || { \
+		echo 'Set TAG=vX.Y.Z (and GITEA_TOKEN=...) to publish a release'; \
+		exit 2; \
+	}
+	GO="$(GO)" NFPM_VERSION="$(NFPM_VERSION)" VERSION="$(TAG)" BUILT_BY=release ./scripts/release-build.sh
+	TAG="$(TAG)" ./scripts/release-publish.sh
 
 clean:
 	rm -rf $(APP) $(RECEIVE_APP) dist build coverage.out

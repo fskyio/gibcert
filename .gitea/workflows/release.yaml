@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FSKY <development@fsky.io>
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and publish (e.g. v0.3.1)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *)
+              echo "error: release tag must start with v (got '$TAG')" >&2
+              exit 1
+              ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: site/go.mod
+          cache: true
+
+      - name: Verify before release
+        run: |
+          make lint
+          make test
+          make site-test
+
+      - name: Build release archives and Linux packages
+        env:
+          VERSION: ${{ steps.tag.outputs.tag }}
+          BUILT_BY: gitea-actions
+        run: ./scripts/release-build.sh
+
+      - name: Publish release to Gitea
+        env:
+          GITEA_URL: ${{ github.server_url }}
+          GITEA_REPO: ${{ github.repository }}
+          GITEA_TOKEN: ${{ secrets.GITEA_RELEASE_TOKEN || github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: ./scripts/release-publish.sh
+
+  deploy-site:
+    needs: release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: site-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout main for site rebuild
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: site/go.mod
+          cache: true
+
+      - name: Ensure rsync and ssh client are installed
+        run: |
+          if ! command -v rsync >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rsync openssh-client
+          fi
+
+      - name: Rebuild site with new release metadata
+        run: |
+          make site-test
+          make site
+
+      - name: Deploy site via restricted rrsync
+        env:
+          SITE_SSH_HOST: ${{ secrets.SITE_SSH_HOST }}
+          SITE_SSH_PORT: ${{ secrets.SITE_SSH_PORT }}
+          SITE_SSH_USER: ${{ secrets.SITE_SSH_USER }}
+          SITE_SSH_KEY: ${{ secrets.SITE_SSH_KEY }}
+          SITE_SSH_KNOWN_HOSTS: ${{ secrets.SITE_SSH_KNOWN_HOSTS }}
+        run: ./scripts/site-deploy.sh

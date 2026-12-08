@@ -33,7 +33,7 @@
           <td class="dl-platform">
             <strong>{{.Platform}}</strong>
 {{- if .Arch}} <code>{{.Arch}}</code>{{end}}
-{{- if eq .Format ".deb"}} <span class="dl-fmt">.deb</span>{{end}}
+{{- if and .Format (ne .Format ".tar.gz")}} <span class="dl-fmt">{{.Format}}</span>{{end}}
           </td>
           <td class="dl-file">
             <a href="{{.DownloadURL}}"><code>{{.Name}}</code></a>
@@ -137,6 +137,18 @@
           <td><code>amd64</code>, <code>arm64</code></td>
           <td>Both binaries, <code>/etc/gibcert/gibcert.scfg</code>, <code>conf.d/</code>, systemd units, completions, gzipped manpages</td>
         </tr>
+        <tr>
+          <td><code>.rpm</code> packages</td>
+          <td>Fedora, RHEL, Rocky, Alma</td>
+          <td><code>amd64</code>, <code>arm64</code></td>
+          <td>Both binaries, <code>/etc/gibcert/gibcert.scfg</code>, <code>conf.d/</code>, systemd units, completions, gzipped manpages</td>
+        </tr>
+        <tr>
+          <td><code>.apk</code> packages</td>
+          <td>Alpine Linux</td>
+          <td><code>amd64</code>, <code>arm64</code></td>
+          <td>Both binaries, <code>/etc/gibcert/gibcert.scfg</code>, <code>conf.d/</code>, completions, gzipped manpages</td>
+        </tr>
       </tbody>
     </table>
   </div>
@@ -144,9 +156,11 @@
   <p class="release-contents">
     Tarball archives include the <code>gibcert</code> and
     <code>gibcert-receive</code> binaries, sample config, example
-    configurations, systemd units, shell completions, and manpages. Debian
-    packages install both binaries, <code>/etc/gibcert/gibcert.scfg</code>,
-    <code>conf.d/</code>, systemd units, completions, and gzipped manpages.
+    configurations, systemd units, shell completions, and manpages. Linux
+    packages (<code>.deb</code>, <code>.rpm</code>, and <code>.apk</code>)
+    install both binaries, <code>/etc/gibcert/gibcert.scfg</code>,
+    <code>conf.d/</code>, completions, gzipped manpages, and (for
+    <code>.deb</code> and <code>.rpm</code>) systemd units.
   </p>
 </section>
 
@@ -154,7 +168,7 @@
   <h2>Verify checksums</h2>
   <p>
     Download <code>checksums.txt</code> alongside your archive or
-    <code>.deb</code> package and verify the SHA-256 digest before installing:
+    package and verify the SHA-256 digest before installing:
   </p>
   <pre><code>sha256sum -c --ignore-missing checksums.txt</code></pre>
   <p>

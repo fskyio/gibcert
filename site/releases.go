@@ -267,6 +267,30 @@ func classifyAsset(a apiAsset, sha string) releaseAsset {
 		res.Arch = arch
 		res.sortKey = 10 + archRank(arch)
 		return res
+	case strings.HasSuffix(a.Name, ".rpm"):
+		res.Format = ".rpm"
+		base := strings.TrimSuffix(a.Name, ".rpm")
+		parts := strings.Split(base, "_")
+		if len(parts) >= 2 {
+			arch = parts[len(parts)-1]
+			osName = parts[len(parts)-2]
+		}
+		res.Platform = "Fedora / RHEL"
+		res.Arch = arch
+		res.sortKey = 13 + archRank(arch)
+		return res
+	case strings.HasSuffix(a.Name, ".apk"):
+		res.Format = ".apk"
+		base := strings.TrimSuffix(a.Name, ".apk")
+		parts := strings.Split(base, "_")
+		if len(parts) >= 2 {
+			arch = parts[len(parts)-1]
+			osName = parts[len(parts)-2]
+		}
+		res.Platform = "Alpine Linux"
+		res.Arch = arch
+		res.sortKey = 16 + archRank(arch)
+		return res
 	case strings.HasSuffix(a.Name, ".tar.gz"):
 		res.Format = ".tar.gz"
 		base := strings.TrimSuffix(a.Name, ".tar.gz")

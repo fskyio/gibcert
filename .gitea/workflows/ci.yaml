@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FSKY <development@fsky.io>
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: site/go.mod
+          cache: true
+
+      - name: Lint
+        run: make lint
+
+      - name: Unit tests (race)
+        run: make test-race
+
+      - name: Build binaries
+        run: make build
+
+      - name: Site tests
+        run: make site-test
+
+      - name: Check shell completions are up to date
+        run: |
+          make completions
+          git diff --exit-code contrib/completions

@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FSKY <development@fsky.io>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: gibcert
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+section: admin
+priority: optional
+maintainer: "FSKY <development@fsky.io>"
+vendor: FSKY
+homepage: https://gibcert.fsky.io
+license: Apache-2.0
+description: |-
+  Declarative ACME, local CA, DANE TLSA, and TLS ECH manager.
+  gibcert manages certificate issuance, renewal, storage, DANE TLSA and ECH
+  DNS publication, and local or remote SSH deployment from a declarative
+  configuration file. It supports ACME HTTP-01, DNS-01, TLS-ALPN-01,
+  dns-persist-01, and Tor .onion onion-csr-01 challenges, local CA profiles,
+  deploy hooks, and systemd timer based unattended renewal.
+
+contents:
+  - src: "${BIN_DIR}/gibcert"
+    dst: /usr/bin/gibcert
+    file_info:
+      mode: 0755
+  - src: "${BIN_DIR}/gibcert-receive"
+    dst: /usr/bin/gibcert-receive
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/gibcert/LICENSE
+  - src: NOTICE
+    dst: /usr/share/doc/gibcert/NOTICE
+  - src: etc/gibcert.scfg
+    dst: /etc/gibcert/gibcert.scfg
+    type: config|noreplace
+  - src: contrib/examples/*.scfg
+    dst: /usr/share/doc/gibcert/examples/
+  - src: "${STAGE_DIR}/completions/gibcert.bash"
+    dst: /usr/share/bash-completion/completions/gibcert
+  - src: "${STAGE_DIR}/completions/gibcert.fish"
+    dst: /usr/share/fish/vendor_completions.d/gibcert.fish
+  - src: "${STAGE_DIR}/man/gibcert.1.gz"
+    dst: /usr/share/man/man1/gibcert.1.gz
+  - src: "${STAGE_DIR}/man/gibcert-receive.1.gz"
+    dst: /usr/share/man/man1/gibcert-receive.1.gz
+  - src: "${STAGE_DIR}/man/gibcert.scfg.5.gz"
+    dst: /usr/share/man/man5/gibcert.scfg.5.gz
+  - dst: /etc/gibcert/conf.d
+    type: dir
+  - dst: /var/lib/gibcert
+    type: dir
+  - dst: /var/cache/gibcert
+    type: dir
+
+  # Debian / Ubuntu specifics
+  - src: contrib/systemd/gibcert.service
+    dst: /lib/systemd/system/gibcert.service
+    packager: deb
+  - src: contrib/systemd/gibcert.timer
+    dst: /lib/systemd/system/gibcert.timer
+    packager: deb
+  - src: "${STAGE_DIR}/completions/_gibcert"
+    dst: /usr/share/zsh/vendor-completions/_gibcert
+    packager: deb
+  - src: "${STAGE_DIR}/lintian-overrides"
+    dst: /usr/share/lintian/overrides/gibcert
+    packager: deb
+
+  # Fedora / RHEL specifics
+  - src: contrib/systemd/gibcert.service
+    dst: /usr/lib/systemd/system/gibcert.service
+    packager: rpm
+  - src: contrib/systemd/gibcert.timer
+    dst: /usr/lib/systemd/system/gibcert.timer
+    packager: rpm
+  - src: "${STAGE_DIR}/completions/_gibcert"
+    dst: /usr/share/zsh/site-functions/_gibcert
+    packager: rpm
+
+  # Alpine Linux specifics
+  - src: "${STAGE_DIR}/completions/_gibcert"
+    dst: /usr/share/zsh/site-functions/_gibcert
+    packager: apk
+
+overrides:
+  deb:
+    recommends:
+      - ca-certificates
+    suggests:
+      - bind9-dnsutils
+      - openssh-client
+  rpm:
+    recommends:
+      - ca-certificates
+    suggests:
+      - bind-utils
+      - openssh-clients
+  apk:
+    depends:
+      - ca-certificates
