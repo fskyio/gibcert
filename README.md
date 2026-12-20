@@ -63,6 +63,8 @@ Install the binary with:
 make install PREFIX=/usr/local
 ```
 
+With Nix (flakes), use `nix build` to build the package, `nix run . -- version` to run it, or `nix develop` to enter a shell with the required tools.
+
 ## Quick Start
 
 Writing config files to get TLS certificates might sound scary for some, but gibcert isn't rocket science. You just create a configuration file at the platform default path and go. Default config file locations:

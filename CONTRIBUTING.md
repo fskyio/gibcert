@@ -10,6 +10,7 @@ For anything beyond a small bug fix, open an issue first so we can agree on the 
 - Match the existing style and package structure.
 - Avoid adding new dependencies unless genuinely necessary.
 - Run `make check` before submitting. All checks must pass.
+- If you use Nix, `nix develop` provides the build, lint, and test tools, and `nix flake check` builds and tests the package.
 - Update docs and generated files where relevant.
 
 ## Submitting
