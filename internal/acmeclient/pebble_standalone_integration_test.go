@@ -173,7 +173,7 @@ func TestPebbleDNS01AliasDomainRewritesFQDN(t *testing.T) {
 		Key:     config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		Challenge: config.ChallengeSpec{
 			Type:               "dns-01",
-			Provider:           provider.Name,
+			Providers:          config.ProviderRoutes{{Provider: provider.Name}},
 			AliasDomain:        "acme-alias.test",
 			PropagationTimeout: &timeout,
 		},
@@ -217,7 +217,7 @@ func TestPebbleDNS01AliasFQDNRewritesFQDN(t *testing.T) {
 		Key:     config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		Challenge: config.ChallengeSpec{
 			Type:               "dns-01",
-			Provider:           provider.Name,
+			Providers:          config.ProviderRoutes{{Provider: provider.Name}},
 			AliasFQDN:          "shared-record.acme-alias.test",
 			PropagationTimeout: &timeout,
 		},

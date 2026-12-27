@@ -70,7 +70,7 @@ func TestPebbleDNS01IssueHappyPath(t *testing.T) {
 		Key:     config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		Challenge: config.ChallengeSpec{
 			Type:               "dns-01",
-			Provider:           provider.Name,
+			Providers:          config.ProviderRoutes{{Provider: provider.Name}},
 			PropagationTimeout: &timeout,
 		},
 	}

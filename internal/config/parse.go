@@ -636,11 +636,11 @@ func parseTLSA(d *scfg.Directive) (*TLSASpec, error) {
 	for _, c := range d.Children {
 		switch c.Name {
 		case "provider":
-			s, err := singleParam(c)
+			route, err := parseProviderRoute(c)
 			if err != nil {
 				return nil, fmt.Errorf("tlsa: %w", err)
 			}
-			t.Provider = s
+			t.Providers = append(t.Providers, route)
 		case "port":
 			s, err := singleParam(c)
 			if err != nil {
@@ -686,6 +686,18 @@ func parseTLSA(d *scfg.Directive) (*TLSASpec, error) {
 		}
 	}
 	return t, nil
+}
+
+// parseProviderRoute parses "provider NAME [DOMAIN...]". Blocks are rejected so
+// that per-route settings are never silently ignored.
+func parseProviderRoute(d *scfg.Directive) (ProviderRoute, error) {
+	if len(d.Params) == 0 {
+		return ProviderRoute{}, fmt.Errorf("provider: want a provider name and optional domains")
+	}
+	if len(d.Children) > 0 {
+		return ProviderRoute{}, fmt.Errorf("provider: does not take a block")
+	}
+	return ProviderRoute{Provider: d.Params[0], Domains: d.Params[1:]}, nil
 }
 
 func parseTLSAPort(s string) (int, string, error) {
@@ -762,9 +774,11 @@ func parseCertChallenge(d *scfg.Directive, ch *ChallengeSpec) error {
 				return fmt.Errorf("challenge: %w", err)
 			}
 		case "provider":
-			if ch.Provider, err = singleParam(c); err != nil {
+			route, err := parseProviderRoute(c)
+			if err != nil {
 				return fmt.Errorf("challenge: %w", err)
 			}
+			ch.Providers = append(ch.Providers, route)
 		case "propagation-timeout":
 			s, err := singleParam(c)
 			if err != nil {

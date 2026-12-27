@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,8 @@ type TLSAKeyDecision struct {
 type TLSAReconcileOptions struct {
 	Out  io.Writer
 	Meta storage.CertMeta
+	// Warn is used as described for IssueOptions.Warn.
+	Warn func(msg string)
 }
 
 // ReconcileTLSA republishes TLSA records for already stored canonical
@@ -90,7 +93,7 @@ func ReconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config
 		meta.IssuedAt = time.Now().UTC()
 	}
 
-	tlsaMeta, err := reconcileTLSA(ctx, store, cfg, cert, certKey, out)
+	tlsaMeta, err := reconcileTLSA(ctx, store, cfg, cert, certKey, out, opts.Warn)
 	if err != nil {
 		return err
 	}
@@ -217,21 +220,43 @@ func pickTLSAKey(cert *config.Certificate, store *storage.Store, now time.Time) 
 // previously published records that no longer match, generates a new staged
 // next key if needed, and returns the updated TLSA metadata. The caller saves
 // it as part of the cert metadata.
-func reconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config, cert *config.Certificate, currentKey crypto.Signer, out io.Writer) (*storage.CertTLSAMeta, error) {
+func reconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config, cert *config.Certificate, currentKey crypto.Signer, out io.Writer, warn func(string)) (*storage.CertTLSAMeta, error) {
 	spec := cert.TLSA
 	if spec == nil {
 		return nil, nil
 	}
-	provider := findProvider(cfg, spec.Provider)
-	if provider == nil {
-		return nil, fmt.Errorf("tlsa: provider %q not found", spec.Provider)
+	if warn == nil {
+		warn = func(msg string) { fmt.Fprintf(out, "warning: %s\n", msg) }
 	}
-	editor, err := newDNSEditor(provider, out)
-	if err != nil {
-		return nil, err
+
+	editors := map[string]challenge.DNSEditor{}
+	editorFor := func(name string) (challenge.DNSEditor, error) {
+		if editor := editors[name]; editor != nil {
+			return editor, nil
+		}
+		if name == "" {
+			return nil, errors.New("tlsa: no provider covers the name")
+		}
+		provider := findProvider(cfg, name)
+		if provider == nil {
+			return nil, fmt.Errorf("tlsa: provider %q not found", name)
+		}
+		editor, err := newDNSEditor(provider, out)
+		if err != nil {
+			return nil, fmt.Errorf("tlsa: provider %q: %w", name, err)
+		}
+		if err := challenge.EnsureEditorSupports(ctx, editor, "TLSA", "rrset.patch"); err != nil {
+			return nil, fmt.Errorf("tlsa: provider %q: %w", name, err)
+		}
+		editors[name] = editor
+		return editor, nil
 	}
-	if err := challenge.EnsureEditorSupports(ctx, editor, "TLSA", "rrset.patch"); err != nil {
-		return nil, fmt.Errorf("tlsa: provider %q: %w", spec.Provider, err)
+	// Check every provider before any of them changes.
+	owners := cert.TLSAOwners()
+	for _, owner := range owners {
+		if _, err := editorFor(spec.Providers.For(owner)); err != nil {
+			return nil, err
+		}
 	}
 
 	currentValue, err := tlsaValue(spec, currentKey.Public())
@@ -258,35 +283,65 @@ func reconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config
 		return nil, err
 	}
 
-	desired := composeDesiredTLSA(cert.TLSAOwners(), []string{currentValue, nextValue})
+	desired := composeDesiredTLSA(spec.Providers, owners, []string{currentValue, nextValue})
 
-	for _, rec := range desired {
-		fmt.Fprintf(out, "tlsa publish: %s IN TLSA %s\n", rec.Owner, rec.RData)
-	}
-	if err := challenge.ApplyEdits(ctx, editor, tlsaEditOps(desired, spec.TTL, false)); err != nil {
-		return nil, fmt.Errorf("publish tlsa: %w", err)
+	for _, batch := range batchTLSA(desired, func(rec storage.TLSARecord) string { return rec.Provider }) {
+		for _, rec := range batch.records {
+			fmt.Fprintf(out, "tlsa publish: %s IN TLSA %s\n", rec.Owner, rec.RData)
+		}
+		if err := challenge.ApplyEdits(ctx, editors[batch.provider], tlsaEditOps(batch.records, spec.TTL, false)); err != nil {
+			return nil, fmt.Errorf("publish tlsa via provider %q: %w", batch.provider, err)
+		}
 	}
 
 	published := append([]storage.TLSARecord(nil), desired...)
 	if previous != nil {
 		var stale []storage.TLSARecord
 		for _, old := range previous.Published {
-			if containsTLSA(desired, old) {
+			if !containsTLSA(desired, old) {
+				stale = append(stale, old)
+			}
+		}
+		removeFailed := func(rec storage.TLSARecord, err error) {
+			publisher := rec.Provider
+			if publisher == "" {
+				publisher = spec.Providers.For(rec.Owner)
+			}
+			if findProvider(cfg, publisher) != nil {
+				fmt.Fprintf(out, "warning: remove stale tlsa %s: %v (will retry)\n", rec.Owner, err)
+				published = append(published, rec)
+				return
+			}
+			// Without its publisher the record may never become removable, and
+			// tracking it would leave every later run with unfinished work.
+			providerDesc := "the provider that published it"
+			if rec.Provider != "" {
+				providerDesc = fmt.Sprintf("provider %q that published it", rec.Provider)
+			}
+			warn(fmt.Sprintf("stale record %s IN TLSA %s was not removed and is no longer tracked, because %s is not configured; remove it by hand (%v)", rec.Owner, rec.RData, providerDesc, err))
+		}
+		for _, batch := range batchTLSA(stale, func(rec storage.TLSARecord) string { return staleTLSAProvider(cfg, spec.Providers, rec) }) {
+			for _, old := range batch.records {
+				fmt.Fprintf(out, "tlsa remove stale: %s IN TLSA %s\n", old.Owner, old.RData)
+			}
+			// Removal runs after publication and is not fatal.
+			editor, err := editorFor(batch.provider)
+			if err != nil {
+				for _, old := range batch.records {
+					removeFailed(old, err)
+				}
 				continue
 			}
-			fmt.Fprintf(out, "tlsa remove stale: %s IN TLSA %s\n", old.Owner, old.RData)
-			stale = append(stale, old)
-		}
-		// Removal runs after publication and is not fatal. A batch can fail as a
-		// whole, so on failure retry record by record: only the records that
-		// still fail stay listed for the next run, and one bad record cannot
-		// hold back the rest. Removal is idempotent, so retrying is harmless.
-		if err := challenge.ApplyEdits(ctx, editor, tlsaEditOps(stale, spec.TTL, true)); err != nil {
-			fmt.Fprintf(out, "warning: batched stale tlsa removal failed: %v; retrying individually\n", err)
-			for _, old := range stale {
-				if err := challenge.ApplyEdits(ctx, editor, tlsaEditOps([]storage.TLSARecord{old}, spec.TTL, true)); err != nil {
-					fmt.Fprintf(out, "warning: remove stale tlsa %s: %v (will retry)\n", old.Owner, err)
-					published = append(published, old)
+			// A batch can fail as a whole, so on failure retry record by
+			// record: only the records that still fail stay listed for the next
+			// run, and one bad record cannot hold back the rest. Removal is
+			// idempotent, so retrying is harmless.
+			if err := challenge.ApplyEdits(ctx, editor, tlsaEditOps(batch.records, spec.TTL, true)); err != nil {
+				fmt.Fprintf(out, "warning: batched stale tlsa removal failed: %v; retrying individually\n", err)
+				for _, old := range batch.records {
+					if err := challenge.ApplyEdits(ctx, editor, tlsaEditOps([]storage.TLSARecord{old}, spec.TTL, true)); err != nil {
+						removeFailed(old, err)
+					}
 				}
 			}
 		}
@@ -349,19 +404,52 @@ func tlsaValue(spec *config.TLSASpec, pub crypto.PublicKey) (string, error) {
 	return challenge.TLSARData(spec.Usage, spec.Selector, spec.MatchingType, data), nil
 }
 
-func composeDesiredTLSA(owners []string, values []string) []storage.TLSARecord {
+func composeDesiredTLSA(routes config.ProviderRoutes, owners []string, values []string) []storage.TLSARecord {
 	var out []storage.TLSARecord
 	for _, owner := range owners {
+		provider := routes.For(owner)
 		for _, v := range values {
-			out = append(out, storage.TLSARecord{Owner: owner, RData: v})
+			out = append(out, storage.TLSARecord{Owner: owner, RData: v, Provider: provider})
 		}
 	}
 	return out
 }
 
+// staleTLSAProvider names the provider that removes rec: the one that published
+// it while that is still configured, otherwise the one now routed for its
+// owner. It returns "" when there is neither.
+func staleTLSAProvider(cfg *config.Config, routes config.ProviderRoutes, rec storage.TLSARecord) string {
+	if rec.Provider != "" && findProvider(cfg, rec.Provider) != nil {
+		return rec.Provider
+	}
+	return routes.For(rec.Owner)
+}
+
+type tlsaBatch struct {
+	provider string
+	records  []storage.TLSARecord
+}
+
+// batchTLSA groups records by provider, keeping their order.
+func batchTLSA(records []storage.TLSARecord, providerOf func(storage.TLSARecord) string) []tlsaBatch {
+	var batches []tlsaBatch
+	for _, rec := range records {
+		provider := providerOf(rec)
+		i := slices.IndexFunc(batches, func(b tlsaBatch) bool { return b.provider == provider })
+		if i < 0 {
+			i = len(batches)
+			batches = append(batches, tlsaBatch{provider: provider})
+		}
+		batches[i].records = append(batches[i].records, rec)
+	}
+	return batches
+}
+
 // containsTLSA reports whether set holds rec. Owner names compare
 // case-insensitively, as in DNS, so records stored under a differently cased
-// owner are never removed as stale right after being republished.
+// owner are never removed as stale right after being republished. Providers are
+// not compared: a renamed provider block still serves the same zone, where
+// removing the record would undo its publication.
 func containsTLSA(set []storage.TLSARecord, rec storage.TLSARecord) bool {
 	for _, r := range set {
 		if strings.EqualFold(r.Owner, rec.Owner) && r.RData == rec.RData {

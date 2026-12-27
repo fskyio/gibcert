@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Certificates can cover zones at different DNS providers. `provider` in
+  `challenge dns-01`, `challenge dns-persist-01`, and `tlsa` blocks is now
+  repeatable and accepts the domains each provider serves, for example
+  `provider desec example.net`. The longest matching domain wins, and a
+  `provider` without domains is the default. Existing configurations with a
+  single `provider` work unchanged.
+
+### Changed
+- Listing `provider` twice without domains in the same `challenge` or `tlsa`
+  block is now an error. Previously the last one silently won.
+- Stale TLSA records are removed through the provider that published them. If
+  that provider is no longer configured and the record cannot be removed,
+  gibcert logs a warning with the record to delete by hand and stops tracking
+  it, instead of retrying on every run.
+
 ## [0.3.0] - 2026-12-07
 
 Stable `0.3.0` release incorporating everything introduced in `0.3.0-rc.1` and

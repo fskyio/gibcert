@@ -246,7 +246,7 @@ func (c *Config) Validate() error {
 					if cert.PreferredChain != "" {
 						errs = append(errs, fmt.Errorf("certificate %q: preferred-chain is only valid for acme certificates", cert.Name))
 					}
-					if cert.Challenge.Type != "" || cert.Challenge.Provider != "" || cert.Challenge.Webroot != "" || cert.Challenge.PropagationTimeout != nil {
+					if cert.Challenge.Type != "" || len(cert.Challenge.Providers) != 0 || cert.Challenge.Webroot != "" || cert.Challenge.PropagationTimeout != nil {
 						errs = append(errs, fmt.Errorf("certificate %q: challenge is only valid for acme certificates", cert.Name))
 					}
 					if cert.Onion != nil {
@@ -536,18 +536,16 @@ var tlsaEditorDrivers = []string{"exec", "nsupdate", "rfc2136", "pdns", "powerdn
 
 func validateTLSA(cert *Certificate, providers map[string]*Provider) error {
 	t := cert.TLSA
-	if t.Provider == "" {
+	if len(t.Providers) == 0 {
 		return fmt.Errorf("tlsa: provider is required")
 	}
-	p, ok := providers[t.Provider]
-	if !ok {
-		return fmt.Errorf("tlsa: unknown provider %q", t.Provider)
+	if err := validateProviderRoutes(t.Providers, providers); err != nil {
+		return fmt.Errorf("tlsa: %w", err)
 	}
-	if p.Type != "dns" {
-		return fmt.Errorf("tlsa: provider %q is not a dns provider", t.Provider)
-	}
-	if !slices.Contains(tlsaEditorDrivers, p.Driver) {
-		return fmt.Errorf("tlsa: dns driver %q does not support persistent record edits (use one of: %s)", p.Driver, strings.Join(tlsaEditorDrivers, ", "))
+	for _, route := range t.Providers {
+		if driver := providers[route.Provider].Driver; !slices.Contains(tlsaEditorDrivers, driver) {
+			return fmt.Errorf("tlsa: dns driver %q does not support persistent record edits (use one of: %s)", driver, strings.Join(tlsaEditorDrivers, ", "))
+		}
 	}
 	if len(t.Ports) == 0 {
 		return fmt.Errorf("tlsa: at least one port is required")
@@ -564,6 +562,11 @@ func validateTLSA(cert *Certificate, providers map[string]*Provider) error {
 	}
 	if len(t.Names) == 0 && len(cert.Names) != 0 && !slices.ContainsFunc(cert.Names, func(name string) bool { return !IsIPName(name) && !IsOnionName(name) }) {
 		return fmt.Errorf("tlsa: certificate has no DNS names that can own TLSA records; set tlsa names or remove the tlsa block")
+	}
+	for _, owner := range cert.TLSAOwners() {
+		if t.Providers.For(owner) == "" {
+			return fmt.Errorf("tlsa: no provider covers %s; list its domain on a provider line or add a provider without domains", owner)
+		}
 	}
 	if t.Usage == 0 && t.Selector == 0 && t.MatchingType == 0 {
 		t.Usage = 3
@@ -591,6 +594,40 @@ func validateTLSA(cert *Certificate, providers map[string]*Provider) error {
 	}
 	if time.Duration(t.TTL)*time.Second >= renewWindow {
 		return fmt.Errorf("tlsa: ttl (%ds) must be less than the renewal window (%s)", t.TTL, renewWindow)
+	}
+	return nil
+}
+
+// validateProviderRoutes checks the routes themselves. Whether they cover every
+// name is up to the caller; a route that covers none is allowed, so that a
+// group can share one table between certificates.
+func validateProviderRoutes(routes ProviderRoutes, providers map[string]*Provider) error {
+	hasDefault := false
+	seen := map[string]bool{}
+	for _, route := range routes {
+		p, ok := providers[route.Provider]
+		if !ok {
+			return fmt.Errorf("unknown provider %q", route.Provider)
+		}
+		if p.Type != "dns" {
+			return fmt.Errorf("provider %q is not a dns provider", route.Provider)
+		}
+		if len(route.Domains) == 0 {
+			if hasDefault {
+				return fmt.Errorf("provider %q: only one provider may be listed without domains", route.Provider)
+			}
+			hasDefault = true
+		}
+		for _, domain := range route.Domains {
+			key := strings.ToLower(strings.TrimSuffix(domain, "."))
+			if IsIPName(key) || IsOnionName(key) || strings.Contains(key, "*") || slices.Contains(strings.Split(key, "."), "") {
+				return fmt.Errorf("provider %q: %q is not a valid domain (subdomains are always included; wildcards, IP addresses, and .onion names are not accepted)", route.Provider, domain)
+			}
+			if seen[key] {
+				return fmt.Errorf("provider %q: domain %q is listed more than once", route.Provider, domain)
+			}
+			seen[key] = true
+		}
 	}
 	return nil
 }
@@ -755,32 +792,34 @@ func validateChallenge(cert *Certificate, providers map[string]*Provider, gc *Gl
 		if ch.Listen == "" {
 			return fmt.Errorf("challenge tls-alpn-01: listen is required")
 		}
-		if ch.Provider != "" {
+		if len(ch.Providers) != 0 {
 			return fmt.Errorf("challenge tls-alpn-01: provider is only valid for dns challenges")
 		}
-	case "dns-01":
-		if ch.Provider == "" {
+	case "dns-01", "dns-persist-01":
+		if ch.Type == "dns-01" && len(ch.Providers) == 0 {
 			return fmt.Errorf("challenge dns-01: provider is required")
 		}
-		p, ok := providers[ch.Provider]
-		if !ok {
-			return fmt.Errorf("challenge dns-01: unknown provider %q", ch.Provider)
+		if err := validateProviderRoutes(ch.Providers, providers); err != nil {
+			return fmt.Errorf("challenge %s: %w", ch.Type, err)
 		}
-		if p.Type != "dns" {
-			return fmt.Errorf("challenge dns-01: provider %q is not a dns provider", ch.Provider)
-		}
-	case "dns-persist-01":
-		if ch.Provider != "" {
-			p, ok := providers[ch.Provider]
-			if !ok {
-				return fmt.Errorf("challenge dns-persist-01: unknown provider %q", ch.Provider)
+		// An alias puts every record in one zone, so several providers cannot
+		// all be right.
+		if ch.AliasFQDN != "" || ch.AliasDomain != "" {
+			if slices.ContainsFunc(ch.Providers, func(r ProviderRoute) bool { return r.Provider != ch.Providers[0].Provider }) {
+				return fmt.Errorf("challenge %s: alias-fqdn and alias-domain cannot be combined with more than one provider", ch.Type)
 			}
-			if p.Type != "dns" {
-				return fmt.Errorf("challenge dns-persist-01: provider %q is not a dns provider", ch.Provider)
+		}
+		// dns-persist-01 only needs a provider to install its records, which
+		// can also be published by hand.
+		if ch.Type == "dns-01" {
+			for _, name := range cert.Names {
+				if ch.Providers.For(name) == "" {
+					return fmt.Errorf("challenge dns-01: no provider covers %q; list its domain on a provider line or add a provider without domains", name)
+				}
 			}
 		}
 	case "onion-csr-01":
-		if ch.Provider != "" {
+		if len(ch.Providers) != 0 {
 			return fmt.Errorf("challenge onion-csr-01: provider is only valid for dns challenges")
 		}
 		if ch.PropagationTimeout != nil {

@@ -344,6 +344,117 @@ certificate example.com {
 	pdns.wantOwners(t, "_25._tcp.mx.example.com.")
 }
 
+// Records whose provider was removed from the configuration are given up on.
+// That happens once, so renew must report it even without --verbose.
+func TestRenewWarnsOnceAboutTLSARecordsOfRemovedProvider(t *testing.T) {
+	f := newTLSAFixture(t)
+	writeConfig := func(provider, name string) {
+		t.Helper()
+		cfg := fmt.Sprintf(`
+ca dev {
+  type local
+}
+provider %[1]s {
+  type dns
+  driver powerdns
+  api-url %[2]s
+  secret api-key {
+    file %[3]s
+  }
+}
+certificate example.com {
+  ca dev
+  names example.com
+  tlsa {
+    provider %[1]s %[4]s
+    port 25
+    names %[4]s
+    ttl 60
+  }
+}
+`, provider, f.good, f.token, name)
+		if err := os.WriteFile(f.p.Config, []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renew := func() string {
+		t.Helper()
+		out, errOut, code := captureCommand(t, func() int { return cmdRenew(f.p, []string{"--no-jitter"}) })
+		if code != 0 {
+			t.Fatalf("renew got code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+		return errOut
+	}
+
+	writeConfig("old", "mail.example.com")
+	f.issue()
+	writeConfig("new", "mx.example.com")
+	if errOut := renew(); strings.Count(errOut, "_25._tcp.mail.example.com. IN TLSA 3 1 1 ") != 2 {
+		t.Fatalf("renew did not name both abandoned records: %q", errOut)
+	}
+	f.pdns.wantOwners(t, "_25._tcp.mail.example.com.", "_25._tcp.mx.example.com.")
+	if errOut := renew(); strings.Contains(errOut, "TLSA") {
+		t.Fatalf("second renew still reports abandoned records: %q", errOut)
+	}
+}
+
+func TestDNSPersistInstallRoutesNamesToProviders(t *testing.T) {
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	store := storage.New(p.State)
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAccountMeta("letsencrypt", storage.AccountMeta{URL: "https://ca.example/acct/1"}); err != nil {
+		t.Fatal(err)
+	}
+	fakes := map[string]*tlsaFakePowerDNS{}
+	var providers strings.Builder
+	for _, name := range []string{"one", "two"} {
+		fakes[name] = &tlsaFakePowerDNS{apiKey: "topsecret", records: map[string][]string{}}
+		srv := httptest.NewServer(fakes[name])
+		t.Cleanup(srv.Close)
+		fmt.Fprintf(&providers, "provider %s {\n  type dns\n  driver powerdns\n  api-url %s\n  secret api-key {\n    value topsecret\n  }\n}\n", name, srv.URL)
+	}
+	install := func(names string) (stderr string, code int) {
+		t.Helper()
+		src := providers.String() + `
+account letsencrypt {
+}
+certificate c {
+  account letsencrypt
+  names ` + names + `
+  challenge dns-persist-01 {
+    provider one a.example.com
+    provider two b.example.com
+  }
+}
+`
+		if err := os.WriteFile(p.Config, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, code = captureCommand(t, func() int { return cmdDNSPersist(p, []string{"install", "c"}) })
+		return stderr, code
+	}
+
+	// A name without a provider fails before any record is written.
+	if stderr, code := install("a.example.com c.example.com"); code != 1 || !strings.Contains(stderr, "no provider for c.example.com") {
+		t.Fatalf("install with an uncovered name got code=%d stderr=%q", code, stderr)
+	}
+	if n := len(fakes["one"].records); n != 0 {
+		t.Fatalf("install wrote %d records before failing", n)
+	}
+
+	if stderr, code := install("a.example.com *.b.example.com"); code != 0 {
+		t.Fatalf("install got code=%d stderr=%q", code, stderr)
+	}
+	for name, owner := range map[string]string{"one": "_validation-persist.a.example.com.|TXT", "two": "_validation-persist.b.example.com.|TXT"} {
+		if records := fakes[name].records; len(records) != 1 || len(records[owner]) != 1 {
+			t.Fatalf("provider %s holds %v, want only %s", name, records, owner)
+		}
+	}
+}
+
 // A TLSA reconcile failure between renewals is reported, but the stored
 // material is still deployed unless its key is known to lack a published TLSA
 // record.

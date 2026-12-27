@@ -621,6 +621,13 @@ challenge dns-01 {
 ```
 
 ```scfg
+challenge dns-01 {
+  provider cloudflare
+  provider desec example.net example.org
+}
+```
+
+```scfg
 challenge dns-persist-01 {
   provider dynamic-dns
 }
@@ -632,12 +639,38 @@ Directives:
 | --- | --- | --- |
 | `webroot PATH` | `http-01` | Webroot for challenge files. Falls back to the global HTTP-01 webroot if omitted. |
 | `listen ADDR` | `http-01`, `tls-alpn-01` | Bind address for gibcert's built-in standalone listener. Mutually exclusive with `webroot` for HTTP-01. Required for TLS-ALPN-01. |
-| `provider NAME` | `dns-01`, `dns-persist-01` | DNS provider name. Required for `dns-01`; only used by `dns-persist-01` for the one-time install via `gibcert dns-persist install`. |
+| `provider NAME [DOMAIN...]` | `dns-01`, `dns-persist-01` | Repeatable. DNS provider name, optionally limited to the listed domains. See [Multiple DNS providers](#multiple-dns-providers). Required for `dns-01`; only used by `dns-persist-01` for the one-time install via `gibcert dns-persist install`. |
 | `propagation-timeout DURATION` | `dns-01` | Maximum time for tool-managed DNS propagation checks. Default is `120s`. |
 | `alias-fqdn FQDN` | `dns-01`, `dns-persist-01` | Place the TXT record at this exact FQDN instead of `_acme-challenge.<domain>`. Useful with acme-dns or a delegated alias zone. Mutually exclusive with `alias-domain`. |
 | `alias-domain DOMAIN` | `dns-01`, `dns-persist-01` | Place the TXT record at `_acme-challenge.<domain>.<alias-domain>`. Per-domain unique record, useful when one alias zone serves many domains. Mutually exclusive with `alias-fqdn`. |
 
 For DNS providers with `propagation provider`, gibcert assumes the provider waits for propagation. This mode is not available to exec/gibdns providers. For `manual`, the operator controls the wait. For other DNS providers, gibcert waits until authoritative nameservers return the expected TXT record or the propagation timeout expires.
+
+### Multiple DNS providers
+
+When a certificate covers zones hosted at different DNS providers, repeat `provider` and list the domains each one is responsible for:
+
+```scfg
+certificate example {
+  account letsencrypt
+  names example.com *.example.com www.example.net host.lab.example.com
+
+  challenge dns-01 {
+    provider cloudflare                      # every name not matched below
+    provider desec example.net example.org
+    provider internal-pdns lab.example.com   # delegated subzone
+  }
+}
+```
+
+- A domain covers itself and all of its subdomains. The longest matching domain wins, regardless of order, so `host.lab.example.com` uses `internal-pdns` above.
+- A `provider` without domains is the default for names no other line covers. At most one is allowed.
+- Domains are matched against the certificate names, not against the TXT record names. Wildcard names match by their base domain.
+- For `dns-01`, every certificate name must be covered. Domains that match none of the names are allowed, so a [`group`](#group) can hold one table shared by many certificates.
+- A domain can be listed only once per block. Wildcards, IP addresses, and `.onion` names are not accepted.
+- `alias-fqdn` and `alias-domain` cannot be combined with more than one provider.
+
+The [`tlsa`](#tlsa) block accepts the same syntax. An [`ech`](#ech) block uses one `dns` block per provider instead.
 
 ### Standalone listeners (`http-01` and `tls-alpn-01`)
 
@@ -886,7 +919,7 @@ Directives:
 
 | Directive | Description |
 | --- | --- |
-| `provider NAME` | DNS provider used to publish and remove TLSA records. Required. Must use a driver that supports persistent record edits: `exec`, `nsupdate`, `rfc2136`, `powerdns`, or `pdns`. |
+| `provider NAME [DOMAIN...]` | Repeatable. DNS provider used to publish and remove TLSA records, optionally limited to the listed domains as described in [Multiple DNS providers](#multiple-dns-providers). Required, and every name that gets TLSA records must be covered. Must use a driver that supports persistent record edits: `exec`, `nsupdate`, `rfc2136`, `powerdns`, or `pdns`. |
 | `port PORT[/PROTO]` | Repeatable. Port and transport for which TLSA records are published. Protocol defaults to `tcp`; `tcp`, `udp`, and `sctp` are accepted. |
 | `names NAME...` | Base (sub)domains under which TLSA records are published, replacing the default of the certificate's names. Names are case-insensitive; wildcard names and IP addresses are rejected. When the configured names or ports change, `plan` reports it and `apply` or `renew` republishes the records and removes those left under owners that are no longer configured. |
 | `ttl SECONDS` | TLSA record TTL. Default is `3600`. Must be less than the certificate renewal window so the next-renewal key has time to propagate. |
@@ -902,6 +935,18 @@ To publish under owners other than the certificate's names, for example the mail
   }
 ```
 
+When the names are hosted at different DNS providers, repeat `provider` with the domains each one serves:
+
+```scfg
+  tlsa {
+    provider powerdns
+    provider desec example.net
+    port 443
+  }
+```
+
+gibcert checks that every provider is usable before it publishes anything. If publication fails at one of them, the reconciliation fails as a whole and is retried on the next run, and the staged key does not start to mature until its records are published at all providers.
+
 ### How the rotation works
 
 For a certificate with `tlsa { ... }`, gibcert maintains two private keys at all times:
@@ -912,6 +957,8 @@ For a certificate with `tlsa { ... }`, gibcert maintains two private keys at all
 On every issuance, gibcert ensures both keys' TLSA records are published at every configured `(port, name)` pair: the certificate's DNS names unless `names` is set. When a renewal is due and the staged next-key's TLSA has been published longer than `ttl`, gibcert issues the new certificate against the staged key, promotes it to `privkey.pem`, generates a new staged next-key, and publishes its TLSA. The retired key's TLSA is removed. Local CA certificates follow the same rotation.
 
 Between renewals, `apply` and `renew` compare the owners gibcert last published with the configured `names` and ports. When they differ, when a current certificate has no published TLSA records yet, or when no published record covers the stored key (`stored key TLSA not published`, for example after a key rotation whose TLSA publication failed), gibcert republishes the records from the stored certificate and key and removes records left under owners that are no longer configured. Records left under IP address owners by earlier versions are removed. Other `tlsa` changes, such as `ttl` or `type`, take effect at the next issuance or with `gibcert tlsa reconcile <certificate>`.
+
+gibcert remembers which provider published each record and removes stale records through it, even after the domain was dropped from the `tlsa` block. Keep the `provider` definition until that removal has run. If the definition is already gone, gibcert tries the provider now responsible for the name, if there is one. When the record still cannot be removed, gibcert logs a warning with the exact record to delete by hand and stops tracking it. After moving a domain to another provider, run `gibcert tlsa reconcile <certificate>` to publish its records there; the current records at the previous provider are not removed.
 
 If this reconciliation fails, the error is reported and the run exits 1, but the stored material is still deployed, except when TLSA records are published and none covers the stored key: then the deploy is held back (`deploy skipped: the stored key has no published TLSA record`) until TLSA publication succeeds.
 
