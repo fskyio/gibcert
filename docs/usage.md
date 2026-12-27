@@ -117,7 +117,7 @@ provider cloudflare {
   command /usr/libexec/gibdns/gibdns-cloudflare
   zone example.com.
 
-  secret api_token {
+  secret api-token {
     file /etc/gibcert/cloudflare-token
   }
 }

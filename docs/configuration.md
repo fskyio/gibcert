@@ -244,7 +244,7 @@ provider cloudflare {
   command /usr/libexec/gibdns/gibdns-cloudflare
   zone example.com.
 
-  secret api_token {
+  secret api-token {
     file /etc/gibcert/cloudflare-token
   }
 }
@@ -258,7 +258,7 @@ provider custom-dns {
   driver exec
   command /usr/local/bin/example-gibdns --profile production
   zone example.com
-  api_url https://dns.example.net
+  api-url https://dns.example.net
 
   secret token {
     file /etc/gibcert/example-dns-token

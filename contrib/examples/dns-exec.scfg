@@ -17,7 +17,7 @@ provider custom-dns {
 	driver exec
 	command /usr/local/bin/example-gibdns --profile production
 	zone example.com
-	api_url https://dns.example.net
+	api-url https://dns.example.net
 
 	secret token {
 		file /etc/gibcert/custom-dns-token

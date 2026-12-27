@@ -24,13 +24,15 @@ Install one of these programs next to gibcert, then set `command` to its path.
 | [gibdns-cloudflare](https://gitfield.org/gibdns/gibdns-cloudflare) | Cloudflare DNS | `gibdns-cloudflare` | yes | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-cloudflare/releases) |
 | [gibdns-desec](https://gitfield.org/gibdns/gibdns-desec) | deSEC | `gibdns-desec` | yes | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-desec/releases) |
 | [gibdns-gcore](https://gitfield.org/gibdns/gibdns-gcore) | Gcore DNS | `gibdns-gcore` | yes | no | yes | [releases](https://gitfield.org/gibdns/gibdns-gcore/releases) |
+| [gibdns-luadns](https://gitfield.org/gibdns/gibdns-luadns) | LuaDNS | `gibdns-luadns` | yes | yes | HTTPS | [releases](https://gitfield.org/gibdns/gibdns-luadns/releases) |
+| [gibdns-porkbun](https://gitfield.org/gibdns/gibdns-porkbun) | Porkbun DNS | `gibdns-porkbun` | yes | yes | yes | [releases](https://gitfield.org/gibdns/gibdns-porkbun/releases) |
 
 The live catalog is [gibdns PROVIDERS.md](https://gitfield.org/gibdns/gibdns/src/branch/main/docs/PROVIDERS.md).
 Operator setup that is not gibcert-specific is in
 [Using gibdns](https://gitfield.org/gibdns/gibdns/src/branch/main/docs/USING.md).
 
-Debian packages install providers to `/usr/libexec/gibdns`. From source, the
-default is `/usr/local/libexec/gibdns`:
+Linux packages (`.deb`, `.rpm`, `.apk`) install providers to
+`/usr/libexec/gibdns`. From source, the default is `/usr/local/libexec/gibdns`:
 
 ```sh
 make install PREFIX=/usr/local
@@ -58,7 +60,7 @@ provider cloudflare {
   command /usr/libexec/gibdns/gibdns-cloudflare
   zone example.com.
 
-  secret api_token {
+  secret api-token {
     file /etc/gibcert/cloudflare-token
   }
 }
@@ -82,8 +84,9 @@ certificate wildcard-example.com {
 4. Run `gibcert check`, then `gibcert plan`, then `gibcert apply`.
 
 Secret names come from the provider README, not from gibcert. Cloudflare uses
-`api_token`, deSEC uses `token`, and Gcore uses `api_key`. Copy the rest of
-the block from that provider's README. A complete Cloudflare example is in
+`api-token`, deSEC uses `token`, Gcore and LuaDNS use `api-key`, and Porkbun
+uses `api-key` and `secret-api-key`. Copy the rest of the block from that
+provider's README. A complete Cloudflare example is in
 `contrib/examples/dns-cloudflare.scfg`.
 
 `zone` is optional when the provider advertises `features.zone_discovery`
@@ -100,7 +103,7 @@ provider custom-dns {
   driver exec
   command /usr/local/bin/example-gibdns --profile production
   zone example.com
-  api_url https://dns.example.net
+  api-url https://dns.example.net
 
   secret token {
     file /etc/gibcert/example-dns-token
@@ -135,7 +138,7 @@ case-sensitive scfg names:
 For example:
 
 ```scfg
-api_url https://dns.example.net
+api-url https://dns.example.net
 tags production certificates
 ```
 
@@ -145,7 +148,7 @@ becomes:
 {
   "provider": {
     "config": {
-      "api_url": "https://dns.example.net",
+      "api-url": "https://dns.example.net",
       "tags": ["production", "certificates"]
     }
   }
@@ -169,7 +172,7 @@ secret tenant {
   value example
 }
 
-secret api_key {
+secret api-key {
   env DNS_API_KEY
 }
 
@@ -177,7 +180,7 @@ secret password {
   command pass show dns/password
 }
 
-secret service_token {
+secret service-token {
   systemd-credential dns-service-token
 }
 ```
