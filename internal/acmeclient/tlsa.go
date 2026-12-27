@@ -285,10 +285,10 @@ func reconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config
 
 	desired := composeDesiredTLSA(spec.Providers, owners, []string{currentValue, nextValue})
 
-	for _, rec := range desired {
-		fmt.Fprintf(out, "tlsa publish: %s IN TLSA %s\n", rec.Owner, rec.RData)
-	}
 	for _, batch := range batchTLSA(desired, func(rec storage.TLSARecord) string { return rec.Provider }) {
+		for _, rec := range batch.records {
+			fmt.Fprintf(out, "tlsa publish: %s IN TLSA %s\n", rec.Owner, rec.RData)
+		}
 		if err := challenge.ApplyEdits(ctx, editors[batch.provider], tlsaEditOps(batch.records, spec.TTL, false)); err != nil {
 			return nil, fmt.Errorf("publish tlsa via provider %q: %w", batch.provider, err)
 		}
@@ -314,7 +314,11 @@ func reconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config
 			}
 			// Without its publisher the record may never become removable, and
 			// tracking it would leave every later run with unfinished work.
-			warn(fmt.Sprintf("stale record %s IN TLSA %s was not removed and is no longer tracked, because the provider that published it is not configured; remove it by hand (%v)", rec.Owner, rec.RData, err))
+			providerDesc := "the provider that published it"
+			if rec.Provider != "" {
+				providerDesc = fmt.Sprintf("provider %q that published it", rec.Provider)
+			}
+			warn(fmt.Sprintf("stale record %s IN TLSA %s was not removed and is no longer tracked, because %s is not configured; remove it by hand (%v)", rec.Owner, rec.RData, providerDesc, err))
 		}
 		for _, batch := range batchTLSA(stale, func(rec storage.TLSARecord) string { return staleTLSAProvider(cfg, spec.Providers, rec) }) {
 			for _, old := range batch.records {

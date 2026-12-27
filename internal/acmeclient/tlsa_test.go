@@ -769,6 +769,9 @@ func TestReconcileTLSAStopsTrackingRecordsOfRemovedProvider(t *testing.T) {
 				if !strings.Contains(warnings[i], "_25._tcp.mx.example.net. IN TLSA "+rec.Content) {
 					t.Fatalf("warning %q does not name record %q", warnings[i], rec.Content)
 				}
+				if !strings.Contains(warnings[i], `provider "second"`) {
+					t.Fatalf("warning %q does not name removed provider", warnings[i])
+				}
 			}
 			if reason := renew.TLSAReconcileReason(f.cert, f.store); reason != "" {
 				t.Fatalf("abandoned records still need reconciling: %s", reason)
@@ -803,8 +806,20 @@ func TestReconcileTLSAChecksEveryProviderBeforePublishing(t *testing.T) {
 // The staged key may only start maturing once its record is at every provider.
 func TestReconcileTLSAPartialPublishDoesNotStartMaturing(t *testing.T) {
 	f, second := newTLSARoutesFixture(t)
+	f.pdns.broken = true
+	var out bytes.Buffer
+	err := ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{Out: &out})
+	if err == nil || !strings.Contains(err.Error(), `"powerdns"`) {
+		t.Fatalf("ReconcileTLSA error = %v, want it to name the failing provider", err)
+	}
+	if strings.Contains(out.String(), "_25._tcp.mx.example.net.") {
+		t.Fatalf("output logged publish for unattempted provider:\n%s", out.String())
+	}
+	second.wantOwners(t)
+
+	f.pdns.broken = false
 	second.broken = true
-	err := ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{Out: io.Discard})
+	err = ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{Out: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), `"second"`) {
 		t.Fatalf("ReconcileTLSA error = %v, want it to name the failing provider", err)
 	}

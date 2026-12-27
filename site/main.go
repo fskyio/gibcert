@@ -375,6 +375,7 @@ var moreExamples = []struct {
 	{File: "dns-rfc2136.scfg", Summary: "Built-in RFC 2136 / nsupdate DNS-01 driver with TSIG key."},
 	{File: "dns-powerdns.scfg", Summary: "Built-in PowerDNS HTTP API DNS-01 driver."},
 	{File: "dns-exec.scfg", Summary: "Generic external DNS-01 exec provider configuration."},
+	{File: "dns-multiple-providers.scfg", Summary: "Route certificate names and TLSA records across multiple DNS providers by domain."},
 	{File: "dependencies.scfg", Summary: "Ordering and gating certificates with requires and wants."},
 }
 
