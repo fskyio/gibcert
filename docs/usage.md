@@ -147,6 +147,11 @@ below. A complete copy of this example is `contrib/examples/dns-cloudflare.scfg`
 deSEC and Gcore follow the same shape with different binary and secret names;
 Gcore cannot publish TLSA.
 
+If one certificate covers zones at different DNS providers, repeat `provider`
+in the `challenge` block with the domains each one serves. See
+[Multiple DNS providers](configuration.md#multiple-dns-providers) and
+`contrib/examples/dns-multiple-providers.scfg`.
+
 ## Tor `.onion` Certificates (RFC 9799)
 
 ACME certificates for Tor v3 `.onion` services support `http-01`, `tls-alpn-01`,

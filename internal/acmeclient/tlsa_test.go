@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/renew"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
@@ -75,7 +76,7 @@ func TestReconcileTLSAUsesStoredMaterialAndCreatesMetadata(t *testing.T) {
 		Names: []string{"example.com"},
 		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		TLSA: &config.TLSASpec{
-			Provider:     "powerdns",
+			Providers:    config.ProviderRoutes{{Provider: "powerdns"}},
 			Ports:        []config.TLSAPort{{Port: 443, Protocol: "tcp"}},
 			TTL:          60,
 			Usage:        3,
@@ -186,7 +187,7 @@ func TestReconcileTLSANamesOverride(t *testing.T) {
 		Names: []string{"example.com", "www.example.com"},
 		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		TLSA: &config.TLSASpec{
-			Provider:     "powerdns",
+			Providers:    config.ProviderRoutes{{Provider: "powerdns"}},
 			Ports:        []config.TLSAPort{{Port: 25, Protocol: "tcp"}},
 			Names:        []string{"mail.example.com"},
 			TTL:          60,
@@ -282,7 +283,7 @@ func TestReconcileTLSAKeepsRecordsUnderDifferentlyCasedOwner(t *testing.T) {
 		Names: []string{"example.com"},
 		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		TLSA: &config.TLSASpec{
-			Provider:     "powerdns",
+			Providers:    config.ProviderRoutes{{Provider: "powerdns"}},
 			Ports:        []config.TLSAPort{{Port: 25, Protocol: "tcp"}},
 			Names:        []string{"Mail.Example.com"},
 			TTL:          60,
@@ -473,6 +474,8 @@ func TestReadStoredLeafRejectsInvalidPEM(t *testing.T) {
 type tlsaTestPowerDNS struct {
 	t       *testing.T
 	apiKey  string
+	zone    string
+	broken  bool // fail PATCH requests
 	records map[string][]tlsaTestPowerDNSRecord
 	changes []string // "CHANGETYPE owner" per patched RRset
 	patches int      // PATCH requests received
@@ -483,6 +486,7 @@ func newTLSATestPowerDNS(t *testing.T, apiKey string) *tlsaTestPowerDNS {
 	return &tlsaTestPowerDNS{
 		t:       t,
 		apiKey:  apiKey,
+		zone:    "example.com.",
 		records: map[string][]tlsaTestPowerDNSRecord{},
 	}
 }
@@ -494,8 +498,8 @@ func (p *tlsaTestPowerDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/servers/localhost/zones":
-		_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "example.com."}})
-	case r.URL.Path == "/api/v1/servers/localhost/zones/example.com.":
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"name": p.zone}})
+	case r.URL.Path == "/api/v1/servers/localhost/zones/"+p.zone:
 		p.serveZone(w, r)
 	default:
 		http.NotFound(w, r)
@@ -516,6 +520,10 @@ func (p *tlsaTestPowerDNS) serveZone(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rrsets": rrsets})
 	case http.MethodPatch:
+		if p.broken {
+			http.Error(w, "zone is read-only", http.StatusInternalServerError)
+			return
+		}
 		p.patches++
 		var body struct {
 			RRsets []tlsaTestPowerDNSRRset `json:"rrsets"`
@@ -594,7 +602,7 @@ func newTLSABatchFixture(t *testing.T, names []string) *tlsaBatchFixture {
 		Names: []string{"example.com"},
 		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
 		TLSA: &config.TLSASpec{
-			Provider:     "powerdns",
+			Providers:    config.ProviderRoutes{{Provider: "powerdns"}},
 			Ports:        []config.TLSAPort{{Port: 25, Protocol: "tcp"}},
 			Names:        names,
 			TTL:          60,
@@ -677,6 +685,137 @@ func TestReconcileTLSAFailedStaleBatchKeepsOnlyFailingRecords(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, "retrying individually") || !strings.Contains(got, "remove stale tlsa _25._tcp.old.unknown.test.") {
 		t.Fatalf("output missing removal warnings:\n%s", got)
 	}
+}
+
+// newTLSARoutesFixture extends the batch fixture with a provider named second
+// that serves example.net, next to the default one serving example.com.
+func newTLSARoutesFixture(t *testing.T) (*tlsaBatchFixture, *tlsaTestPowerDNS) {
+	t.Helper()
+	f := newTLSABatchFixture(t, []string{"mx.example.com", "mx.example.net"})
+	second := newTLSATestPowerDNS(t, "topsecret")
+	second.zone = "example.net."
+	srv := httptest.NewServer(second)
+	t.Cleanup(srv.Close)
+	f.cfg.Providers = append(f.cfg.Providers, &config.Provider{
+		Name:    "second",
+		Type:    "dns",
+		Driver:  "powerdns",
+		Fields:  map[string][]string{"api-url": {srv.URL}, "server-id": {"localhost"}},
+		Secrets: []*config.Secret{{Name: "api-key", Value: "topsecret"}},
+	})
+	f.cert.TLSA.Providers = config.ProviderRoutes{
+		{Provider: "powerdns"},
+		{Provider: "second", Domains: []string{"example.net"}},
+	}
+	return f, second
+}
+
+func (p *tlsaTestPowerDNS) wantOwners(t *testing.T, want ...string) {
+	t.Helper()
+	got := map[string]int{}
+	for key, records := range p.records {
+		got[key] = len(records)
+	}
+	expected := map[string]int{}
+	for _, owner := range want {
+		expected[owner+"|TLSA"] = 2
+	}
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("zone %s holds %v, want %v", p.zone, got, expected)
+	}
+}
+
+func TestReconcileTLSARoutesOwnersToProviders(t *testing.T) {
+	f, second := newTLSARoutesFixture(t)
+	f.run(t, io.Discard)
+	f.pdns.wantOwners(t, "_25._tcp.mx.example.com.")
+	second.wantOwners(t, "_25._tcp.mx.example.net.")
+
+	// Dropping a name together with its route leaves only the metadata to tell
+	// which provider holds the stale records.
+	f.cert.TLSA.Names = []string{"mx.example.com"}
+	f.cert.TLSA.Providers = f.cert.TLSA.Providers[:1]
+	f.run(t, io.Discard)
+	f.pdns.wantOwners(t, "_25._tcp.mx.example.com.")
+	second.wantOwners(t)
+	if reason := renew.TLSAReconcileReason(f.cert, f.store); reason != "" {
+		t.Fatalf("records still need reconciling: %s", reason)
+	}
+}
+
+func TestReconcileTLSAStopsTrackingRecordsOfRemovedProvider(t *testing.T) {
+	for name, routes := range map[string]config.ProviderRoutes{
+		"no route left":          {{Provider: "powerdns", Domains: []string{"example.com"}}},
+		"default lacks the zone": {{Provider: "powerdns"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, second := newTLSARoutesFixture(t)
+			f.run(t, io.Discard)
+
+			f.cfg.Providers = f.cfg.Providers[:1]
+			f.cert.TLSA.Names = []string{"mx.example.com"}
+			f.cert.TLSA.Providers = routes
+			var warnings []string
+			if err := ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{
+				Warn: func(msg string) { warnings = append(warnings, msg) },
+			}); err != nil {
+				t.Fatalf("ReconcileTLSA: %v", err)
+			}
+			second.wantOwners(t, "_25._tcp.mx.example.net.")
+			if len(warnings) != 2 {
+				t.Fatalf("got warnings %q, want one per abandoned record", warnings)
+			}
+			for i, rec := range second.records["_25._tcp.mx.example.net.|TLSA"] {
+				if !strings.Contains(warnings[i], "_25._tcp.mx.example.net. IN TLSA "+rec.Content) {
+					t.Fatalf("warning %q does not name record %q", warnings[i], rec.Content)
+				}
+			}
+			if reason := renew.TLSAReconcileReason(f.cert, f.store); reason != "" {
+				t.Fatalf("abandoned records still need reconciling: %s", reason)
+			}
+		})
+	}
+}
+
+// Renaming a provider block must neither delete the records it published nor
+// orphan them.
+func TestReconcileTLSAFollowsRenamedProvider(t *testing.T) {
+	f := newTLSABatchFixture(t, []string{"a.example.com", "b.example.com"})
+	f.run(t, io.Discard)
+
+	f.cfg.Providers[0].Name = "renamed"
+	f.cert.TLSA.Providers = config.ProviderRoutes{{Provider: "renamed"}}
+	f.cert.TLSA.Names = []string{"a.example.com"}
+	f.run(t, io.Discard)
+	f.pdns.wantOwners(t, "_25._tcp.a.example.com.")
+}
+
+func TestReconcileTLSAChecksEveryProviderBeforePublishing(t *testing.T) {
+	f, _ := newTLSARoutesFixture(t)
+	f.cfg.Providers[1].Driver = "manual"
+	err := ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{Out: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), `"second"`) {
+		t.Fatalf("ReconcileTLSA error = %v, want it to name the unusable provider", err)
+	}
+	f.pdns.wantOwners(t)
+}
+
+// The staged key may only start maturing once its record is at every provider.
+func TestReconcileTLSAPartialPublishDoesNotStartMaturing(t *testing.T) {
+	f, second := newTLSARoutesFixture(t)
+	second.broken = true
+	err := ReconcileTLSA(context.Background(), f.store, f.cfg, f.cert, TLSAReconcileOptions{Out: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), `"second"`) {
+		t.Fatalf("ReconcileTLSA error = %v, want it to name the failing provider", err)
+	}
+	if meta, err := f.store.LoadCertMeta(f.cert.Name); err == nil && meta.TLSA != nil {
+		t.Fatalf("partial publish was recorded: %+v", meta.TLSA)
+	}
+
+	second.broken = false
+	f.run(t, io.Discard)
+	f.pdns.wantOwners(t, "_25._tcp.mx.example.com.")
+	second.wantOwners(t, "_25._tcp.mx.example.net.")
 }
 
 func TestMLDSACSRChainValidationAndTLSANextKeyMigration(t *testing.T) {

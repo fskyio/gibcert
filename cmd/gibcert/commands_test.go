@@ -346,7 +346,7 @@ func TestCommandUsageAndIdentityHelpers(t *testing.T) {
 			{Name: "dev", Type: "local"},
 		},
 		Accounts:  []*config.Account{{Name: "custom", CA: "letsencrypt", Directory: "https://ca.example/directory"}},
-		Providers: []*config.Provider{{Name: "manual", Driver: "manual"}},
+		Providers: []*config.Provider{{Name: "manual", Driver: "manual"}, {Name: "api", Driver: "powerdns"}},
 	}
 	account, err := findACMEAccount(cfg, "ca:letsencrypt")
 	if err != nil || account.Name != "ca:letsencrypt" {
@@ -359,8 +359,19 @@ func TestCommandUsageAndIdentityHelpers(t *testing.T) {
 	if err != nil || account.Name != "ca:letsencrypt" {
 		t.Fatalf("ACMEAccountForCertificate got account=%#v err=%v", account, err)
 	}
-	if usesManualDNS(cfg, &config.Certificate{Challenge: config.ChallengeSpec{Type: "dns-01", Provider: "manual"}}) != true {
-		t.Fatal("usesManualDNS did not detect manual provider")
+	manual := &config.Certificate{
+		Names: []string{"example.com", "example.net"},
+		Challenge: config.ChallengeSpec{Type: "dns-01", Providers: config.ProviderRoutes{
+			{Provider: "api"},
+			{Provider: "manual", Domains: []string{"example.net"}},
+		}},
+	}
+	if !usesManualDNS(cfg, manual) {
+		t.Fatal("usesManualDNS did not detect a manual provider serving one of the names")
+	}
+	manual.Names = []string{"example.com"}
+	if usesManualDNS(cfg, manual) {
+		t.Fatal("usesManualDNS reported a manual route that serves none of the names")
 	}
 
 	opts := acmeAccountOptions(&config.Account{

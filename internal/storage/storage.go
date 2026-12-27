@@ -243,6 +243,9 @@ type TLSAPort struct {
 type TLSARecord struct {
 	Owner string `json:"owner"`
 	RData string `json:"rdata"`
+	// Provider names the DNS provider that published the record. It is empty
+	// in metadata written before certificates could use several providers.
+	Provider string `json:"provider,omitempty"`
 }
 
 func (s *Store) SaveCertMeta(name string, meta CertMeta) error {

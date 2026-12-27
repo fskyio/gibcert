@@ -434,15 +434,23 @@ immediately closed. When issuance returns, including on failure or
 cancellation, the listener and active TLS transports are closed and handshake
 workers are drained.
 .TP
-.B challenge dns-01 { provider \fINAME\fR [propagation-timeout \fIDURATION\fR] [alias-fqdn \fIFQDN\fR | alias-domain \fIDOMAIN\fR] }
+.B challenge dns-01 { provider \fINAME\fR [\fIDOMAIN\fR...] [propagation-timeout \fIDURATION\fR] [alias-fqdn \fIFQDN\fR | alias-domain \fIDOMAIN\fR] }
 Use DNS-01 with the named provider. The default propagation timeout is 120s.
 With alias-fqdn, gibcert publishes the TXT record at the given exact FQDN.
 With alias-domain, gibcert publishes at _acme-challenge.<domain>.<alias-domain>.
+.IP
+Repeat provider to use several DNS providers for one certificate. Each serves
+the certificate names at or below its domains; the longest matching domain
+wins, regardless of order. A provider without domains is the default for the
+remaining names, and at most one is allowed. Every certificate name must be
+covered. Domains that match no name are allowed, so that a group can share one
+table. alias-fqdn and alias-domain cannot be combined with more than one
+provider.
 .TP
-.B challenge dns-persist-01 { [provider \fINAME\fR] [alias-fqdn \fIFQDN\fR | alias-domain \fIDOMAIN\fR] }
+.B challenge dns-persist-01 { [provider \fINAME\fR [\fIDOMAIN\fR...]] [alias-fqdn \fIFQDN\fR | alias-domain \fIDOMAIN\fR] }
 Use the dns-persist-01 standing-record challenge. The provider is only used by
-gibcert dns-persist install; renewals never write DNS. Wildcard names require a
-standing record with policy=wildcard.
+gibcert dns-persist install; renewals never write DNS. It can be repeated as
+for dns-01. Wildcard names require a standing record with policy=wildcard.
 .TP
 .B challenge onion-csr-01
 Use the RFC 9799 onion-csr-01 challenge for Tor v3 .onion names (including
@@ -619,10 +627,11 @@ Manage DANE TLSA records for the certificate. Default owners use only the
 certificate's DNS names; IP address names are skipped. An IP\-only certificate
 must set tlsa names or omit the tlsa block. Directives are:
 .TP
-.B provider \fINAME\fR
+.B provider \fINAME\fR [\fIDOMAIN\fR...]
 DNS provider used to publish and remove TLSA records. Required. Must use a
 driver that supports persistent record edits: exec, nsupdate, rfc2136, pdns,
-or powerdns.
+or powerdns. Repeatable with the domains each provider serves, as for the
+dns-01 challenge; every name that gets TLSA records must be covered.
 .TP
 .B port \fIPORT\fR[/\fIPROTO\fR]
 Repeatable. Port and transport for which TLSA records are published.
@@ -659,6 +668,11 @@ the stored key (stored key TLSA not published). Records left under owners
 no longer configured, including IP address owners from earlier versions, are
 removed. Other tlsa changes, such as ttl or type, take effect at the next
 issuance or with gibcert tlsa reconcile.
+.PP
+Stale records are removed through the provider that published them, so keep its
+definition until the removal has run. If the definition is gone, the provider
+now responsible for the name is tried. When the record still cannot be removed,
+gibcert logs a warning with the record to delete by hand and stops tracking it.
 .PP
 A failed reconciliation is reported and the run exits 1, but stored material
 is still deployed unless TLSA records were published and none covers its key.

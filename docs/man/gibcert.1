@@ -145,9 +145,9 @@ with \fB\-\-der\fR.
 .TP
 .B dns-persist install [\fB\-\-print\fR] \fICERTIFICATE\fR
 Install the dns-persist-01 standing TXT record for each name in the
-certificate using the certificate's configured DNS provider. With
-\fB\-\-print\fR, print the records without writing them. Wildcard names are
-installed with policy=wildcard.
+certificate using the DNS provider configured for that name. If a name has no
+provider, nothing is written. With \fB\-\-print\fR, print the records without
+writing them. Wildcard names are installed with policy=wildcard.
 .TP
 .B dns-persist check \fICERTIFICATE\fR
 Look up the standing TXT record for each name in the certificate and verify
@@ -159,7 +159,7 @@ Reconcile DANE TLSA records for the named configured certificates, or with
 \fB\-\-all\fR for every configured certificate with a tlsa block, using stored
 canonical certificate material. This does not issue, renew, or deploy; it
 republishes current and staged next-key TLSA records through the configured
-tlsa provider, removes stale records known from metadata, and refreshes TLSA
+tlsa providers, removes stale records known from metadata, and refreshes TLSA
 metadata. Certificates are processed in order under one lock and a failure does
 not stop the others; the exit status is 1 if any failed. Named certificates are
 validated before any DNS change. With \fB\-\-all\fR, certificates with no stored

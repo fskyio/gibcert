@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,81 @@ func TestPresentDNSWithMockProviderRecordsPresentAndCleanup(t *testing.T) {
 		if calls[i] != want[i] {
 			t.Fatalf("calls got %v, want %v", calls, want)
 		}
+	}
+}
+
+// Each name is presented through its own provider, and a failure at a later
+// provider still cleans up what an earlier one published.
+func TestIssueRoutesDNS01NamesToProviders(t *testing.T) {
+	var calls []string
+	dnsPresenters["mock"] = func(p *config.Provider, _ io.Reader, _ io.Writer) challenge.Presenter {
+		return mockPresenter(func(_ context.Context, req challenge.Request) (func(), error) {
+			calls = append(calls, "present "+p.Name+" "+req.FQDN)
+			if p.Name == "second" {
+				return nil, errors.New("second is down")
+			}
+			return func() { calls = append(calls, "cleanup "+p.Name+" "+req.FQDN) }, nil
+		})
+	}
+	t.Cleanup(func() { delete(dnsPresenters, "mock") })
+
+	names := []string{"example.com", "www.example.net"}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/directory":
+			_ = json.NewEncoder(w).Encode(map[string]string{"newNonce": srv.URL + "/nonce", "newOrder": srv.URL + "/new-order"})
+		case "/nonce":
+		case "/new-order":
+			w.Header().Set("Location", srv.URL+"/order")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(acme.Order{Status: acme.StatusPending, Authorizations: []string{srv.URL + "/authz/0", srv.URL + "/authz/1"}})
+		case "/authz/0", "/authz/1":
+			_ = json.NewEncoder(w).Encode(acme.Authorization{
+				Status:     acme.StatusPending,
+				Identifier: acme.Identifier{Type: "dns", Value: names[r.URL.Path[len(r.URL.Path)-1]-'0']},
+				Challenges: []acme.Challenge{{Type: "dns-01", Token: "token", URL: srv.URL + "/challenge", Status: acme.StatusPending}},
+			})
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{
+		acme:    newACMEClient(srv.URL+"/directory", srv.Client()),
+		account: acme.Account{Location: srv.URL + "/acct/1", PrivateKey: key},
+	}
+	cfg := &config.Config{Providers: []*config.Provider{
+		{Name: "first", Type: "dns", Driver: "mock", HandlesPropagation: true},
+		{Name: "second", Type: "dns", Driver: "mock", HandlesPropagation: true},
+	}}
+	cert := &config.Certificate{
+		Name:  "multi",
+		Names: names,
+		Key:   config.KeySpec{Type: "ecdsa", Curve: "p256"},
+		Challenge: config.ChallengeSpec{Type: "dns-01", Providers: config.ProviderRoutes{
+			{Provider: "first"},
+			{Provider: "second", Domains: []string{"example.net"}},
+		}},
+	}
+	err = Issue(context.Background(), client, cert, storage.New(t.TempDir()), cfg, IssueOptions{Out: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "second is down") {
+		t.Fatalf("Issue error = %v, want the second provider's failure", err)
+	}
+	want := []string{
+		"present first _acme-challenge.example.com",
+		"present second _acme-challenge.www.example.net",
+		"cleanup first _acme-challenge.example.com",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls got %q, want %q", calls, want)
 	}
 }
 

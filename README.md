@@ -20,6 +20,7 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 - CA failover: automatic fallback to alternate issuers during outages or rate-limits
 - DNS-01 providers: manual, RFC 2136/nsupdate, PowerDNS out of the box
 - External DNS: install a [gibdns](https://gitfield.org/gibdns/gibdns) provider (Cloudflare, deSEC, Gcore, or your own) and point `command` at it
+- Multiple DNS providers per certificate, routed by domain
 - DNS alias mode: keep API tokens scoped to a separate delegated zone
 - Standalone HTTP-01 and TLS-ALPN-01 listeners isolated in an ephemeral child process when no external web server is available
 - dns-persist-01 with accounturi, issuer-domain-names, wildcard policy, and persistUntil

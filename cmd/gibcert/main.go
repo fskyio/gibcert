@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -669,6 +670,11 @@ func cmdDNSPersistInstall(cfg *config.Config, store *storage.Store, args []strin
 			wildcardRecords[dnsPersistRecordName(cert, name)] = true
 		}
 	}
+	type persistRecord struct {
+		name, value, domain string
+		provider            *config.Provider
+	}
+	var records []persistRecord
 	seen := map[string]bool{}
 	for _, name := range cert.Names {
 		recordName := dnsPersistRecordName(cert, name)
@@ -685,19 +691,26 @@ func cmdDNSPersistInstall(cfg *config.Config, store *storage.Store, args []strin
 			continue
 		}
 		seen[seenKey] = true
+		rec := persistRecord{name: recordName, value: value, domain: strings.TrimPrefix(name, "*.")}
+		// Resolve every provider before the first record is written.
+		if !printOnly {
+			providerName := cert.Challenge.Providers.For(name)
+			if providerName == "" {
+				return printErr(fmt.Errorf("certificate %q: challenge has no provider for %s; rerun with --print and install the records manually", cert.Name, name))
+			}
+			if rec.provider = findProvider(cfg, providerName); rec.provider == nil {
+				return printErr(fmt.Errorf("provider %q not found", providerName))
+			}
+		}
+		records = append(records, rec)
+	}
+	for _, rec := range records {
 		if printOnly {
-			fmt.Printf("%s. IN TXT %q\n", recordName, value)
+			fmt.Printf("%s. IN TXT %q\n", rec.name, rec.value)
 			continue
 		}
-		if cert.Challenge.Provider == "" {
-			return printErr(fmt.Errorf("certificate %q: challenge has no provider; rerun with --print and install the record manually", cert.Name))
-		}
-		provider := findProvider(cfg, cert.Challenge.Provider)
-		if provider == nil {
-			return printErr(fmt.Errorf("provider %q not found", cert.Challenge.Provider))
-		}
-		fmt.Printf("install: %s\n", recordName)
-		if err := writePersistRecord(context.Background(), provider, recordName, value, strings.TrimPrefix(name, "*.")); err != nil {
+		fmt.Printf("install: %s\n", rec.name)
+		if err := writePersistRecord(context.Background(), rec.provider, rec.name, rec.value, rec.domain); err != nil {
 			logError(err)
 			return 1
 		}
@@ -951,7 +964,14 @@ func reconcileConfiguredTLSA(ctx context.Context, store *storage.Store, cfg *con
 	return acmeclient.ReconcileTLSA(ctx, store, cfg, cert, acmeclient.TLSAReconcileOptions{
 		Out:  out,
 		Meta: meta,
+		Warn: certWarner(cert),
 	})
+}
+
+// certWarner sends a certificate's warnings to the log, so that they are seen
+// when renew discards progress output.
+func certWarner(cert *config.Certificate) func(string) {
+	return func(msg string) { cliLog.Warn(msg, "certificate", cert.Name) }
 }
 
 func tlsaMetaDefaults(cfg *config.Config, cert *config.Certificate) (storage.CertMeta, error) {
@@ -1898,6 +1918,7 @@ func issueConfiguredCert(ctx context.Context, store *storage.Store, cfg *config.
 		o := opts
 		o.AccountName = account.Name
 		o.CAName = account.CA
+		o.Warn = certWarner(cert)
 		client, err := loadRenewClient(ctx, store, account, clients)
 		if err != nil {
 			return err
@@ -2061,8 +2082,10 @@ func usesManualDNS(cfg *config.Config, cert *config.Certificate) bool {
 	if cert.Challenge.Type != "dns-01" {
 		return false
 	}
-	p := findProvider(cfg, cert.Challenge.Provider)
-	return p != nil && p.Driver == "manual"
+	return slices.ContainsFunc(cert.Names, func(name string) bool {
+		p := findProvider(cfg, cert.Challenge.Providers.For(name))
+		return p != nil && p.Driver == "manual"
+	})
 }
 
 func shouldJitterBeforeRenewal(cfg *config.Config, cert *config.Certificate, noJitter bool, maxJitter time.Duration) (bool, error) {
@@ -2663,8 +2686,8 @@ func cmdShow(p *paths.Paths, args []string) int {
 			chType = cfg.GlobalChallenge.Type
 		}
 		fmt.Printf("challenge:   %s\n", chType)
-		if cert.Challenge.Provider != "" {
-			fmt.Printf("provider:    %s\n", cert.Challenge.Provider)
+		for _, route := range cert.Challenge.Providers {
+			fmt.Printf("provider:    %s\n", route)
 		}
 		webroot := cert.Challenge.Webroot
 		if chType == "http-01" && webroot == "" && cert.Challenge.Listen == "" && cfg.GlobalChallenge != nil {
@@ -3083,7 +3106,9 @@ func printDeployPathStatus(kind, path string, st deployPathStatus) {
 
 func printTLSAStatus(cert *config.Certificate, store *storage.Store) {
 	fmt.Println("tlsa:")
-	fmt.Printf("  provider:  %s\n", cert.TLSA.Provider)
+	for _, route := range cert.TLSA.Providers {
+		fmt.Printf("  provider:  %s\n", route)
+	}
 	fmt.Printf("  type:      %d %d %d\n", cert.TLSA.Usage, cert.TLSA.Selector, cert.TLSA.MatchingType)
 	fmt.Printf("  ttl:       %ds\n", cert.TLSA.TTL)
 	ports := make([]string, len(cert.TLSA.Ports))

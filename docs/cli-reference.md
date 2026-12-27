@@ -135,7 +135,7 @@ Write a local CA certificate to stdout. This only supports `type local` CA profi
 
 ### `gibcert dns-persist install [--print] <certificate>`
 
-Install the `dns-persist-01` standing TXT record for each name in the certificate. Without `--print`, gibcert uses the certificate's configured DNS provider to publish the record. With `--print`, gibcert prints the records and writes nothing. Wildcard names are installed with `policy=wildcard`.
+Install the `dns-persist-01` standing TXT record for each name in the certificate. Without `--print`, gibcert publishes each record through the DNS provider configured for that name, and writes nothing if a name has no provider. With `--print`, gibcert prints the records and writes nothing. Wildcard names are installed with `policy=wildcard`.
 
 The certificate's ACME account must already exist locally (run `gibcert apply` once first so the account URI is known). The CA identifier comes from `persist-identifier` on the `ca` block; built in for `letsencrypt` and `letsencrypt-staging`.
 
@@ -151,7 +151,7 @@ Look up the `_validation-persist.<domain>` TXT record for each name in the certi
 
 Reconcile DANE TLSA records for the named configured certificates, or for every configured certificate with a `tlsa` block, using stored canonical certificate material.
 
-This command does not issue, renew, or deploy certificates. For each certificate it reads the stored `cert.pem` and `privkey.pem`, ensures the current and staged next-key TLSA records are published through the certificate's configured `tlsa` provider, removes stale records known from gibcert metadata, and writes refreshed TLSA metadata. It is useful after a DNS provider or network failure interrupted TLSA publishing after certificate material had already been stored, after pointing `tlsa` blocks at a new DNS provider, and to apply `tlsa` changes such as `ttl` or `type` before the next renewal. Records left at a previous provider are not removed. `apply` and `renew` run the same reconciliation automatically when the published owners differ from the configured `names` and ports.
+This command does not issue, renew, or deploy certificates. For each certificate it reads the stored `cert.pem` and `privkey.pem`, ensures the current and staged next-key TLSA records are published through the certificate's configured `tlsa` providers, removes stale records known from gibcert metadata, and writes refreshed TLSA metadata. It is useful after a DNS provider or network failure interrupted TLSA publishing after certificate material had already been stored, after pointing `tlsa` blocks at a new DNS provider, and to apply `tlsa` changes such as `ttl` or `type` before the next renewal. Records left at a previous provider are not removed. `apply` and `renew` run the same reconciliation automatically when the published owners differ from the configured `names` and ports.
 
 | Flag | Description |
 | --- | --- |

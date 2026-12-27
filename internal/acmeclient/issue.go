@@ -58,6 +58,9 @@ type IssueOptions struct {
 	NewKey      bool
 	AccountName string
 	CAName      string
+	// Warn receives warnings that need the operator's attention even when Out
+	// is discarded. When nil they are written to Out.
+	Warn func(msg string)
 }
 
 const defaultPropagationTimeout = 120 * time.Second
@@ -273,9 +276,12 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 			baseDomain := strings.TrimPrefix(authz.Identifier.Value, "*.")
 			fqdn := aliasFQDN(cert.Challenge, baseDomain)
 
-			provider := findProvider(cfg, cert.Challenge.Provider)
+			// Routes match the certificate name, not the record name, which an
+			// alias may place in another zone.
+			providerName := cert.Challenge.Providers.For(baseDomain)
+			provider := findProvider(cfg, providerName)
 			if provider == nil {
-				return fmt.Errorf("dns-01: provider %q not found", cert.Challenge.Provider)
+				return fmt.Errorf("dns-01: provider %q for %s not found", providerName, baseDomain)
 			}
 			timeout := defaultPropagationTimeout
 			if cert.Challenge.PropagationTimeout != nil {
@@ -478,7 +484,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	}
 
 	if cert.TLSA != nil {
-		tlsaMeta, err := reconcileTLSA(ctx, store, cfg, cert, certKey, out)
+		tlsaMeta, err := reconcileTLSA(ctx, store, cfg, cert, certKey, out, opts.Warn)
 		if err != nil {
 			return &PostIssueError{Err: fmt.Errorf("tlsa reconcile: %w", err)}
 		}

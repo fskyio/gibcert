@@ -170,7 +170,7 @@ type Issuer struct {
 }
 
 type TLSASpec struct {
-	Provider     string
+	Providers    ProviderRoutes
 	Ports        []TLSAPort
 	Names        []string // base (sub)domains for TLSA owners; empty = certificate names
 	TTL          int
@@ -228,10 +228,53 @@ type ChallengeSpec struct {
 	Type               string
 	Webroot            string
 	Listen             string
-	Provider           string
+	Providers          ProviderRoutes
 	PropagationTimeout *time.Duration
 	AliasFQDN          string
 	AliasDomain        string
+}
+
+// ProviderRoute assigns a DNS provider to the names at or below its domains.
+// Without domains it is the default for names no other route covers.
+type ProviderRoute struct {
+	Provider string
+	Domains  []string
+}
+
+func (r ProviderRoute) String() string {
+	if len(r.Domains) == 0 {
+		return r.Provider
+	}
+	return r.Provider + " (" + strings.Join(r.Domains, ", ") + ")"
+}
+
+// ProviderRoutes selects the DNS provider responsible for a name.
+type ProviderRoutes []ProviderRoute
+
+// For returns the provider for name, or "" when no route covers it. The longest
+// covering domain wins over shorter ones and over the default. Names compare
+// case-insensitively, ignoring a wildcard prefix and a trailing dot.
+func (r ProviderRoutes) For(name string) string {
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "*."), ".")
+	provider, longest := "", 0
+	for _, route := range r {
+		if len(route.Domains) == 0 && longest == 0 {
+			provider = route.Provider
+		}
+		for _, domain := range route.Domains {
+			domain = strings.TrimSuffix(domain, ".")
+			if len(domain) > longest && coversName(domain, name) {
+				provider, longest = route.Provider, len(domain)
+			}
+		}
+	}
+	return provider
+}
+
+// coversName reports whether name is domain itself or a name below it.
+func coversName(domain, name string) bool {
+	rest := len(name) - len(domain)
+	return rest >= 0 && strings.EqualFold(name[rest:], domain) && (rest == 0 || name[rest-1] == '.')
 }
 
 // OnionSpec holds Tor hidden service identity keys and optional in-band CAA

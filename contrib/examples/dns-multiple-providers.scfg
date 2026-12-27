@@ -1,0 +1,72 @@
+# One certificate whose zones are hosted at different DNS providers.
+#
+# Repeat `provider` in the challenge block and list the domains each provider
+# serves. A domain covers itself and all of its subdomains, and the longest
+# match wins regardless of order. A provider without domains is the default for
+# every name the other lines do not cover.
+#
+# The table lives in a group here, so certificates can share it. Domains that
+# match none of a certificate's names are ignored.
+
+account letsencrypt {
+	ca letsencrypt
+	email admin@example.com
+}
+
+provider cloudflare {
+	type dns
+	driver exec
+	command /usr/libexec/gibdns/gibdns-cloudflare
+	secret api-token {
+		file /etc/gibcert/cloudflare-token
+	}
+}
+
+provider internal-pdns {
+	type dns
+	driver powerdns
+	api-url https://ns.lab.example.com
+	secret api-key {
+		file /etc/gibcert/powerdns-api-key
+	}
+}
+
+provider example-net {
+	type dns
+	driver rfc2136
+	server ns1.example.net
+	zone example.net
+	secret tsig-key {
+		file /etc/gibcert/example.net.key
+	}
+}
+
+group dns {
+	account letsencrypt
+
+	challenge dns-01 {
+		provider cloudflare
+		provider example-net example.net
+		# A subzone delegated to another provider.
+		provider internal-pdns lab.example.com
+	}
+}
+
+certificate example.com {
+	groups dns
+	names example.com *.example.com www.example.net host.lab.example.com
+
+	# The tlsa block has its own table with the same syntax.
+	tlsa {
+		provider cloudflare
+		provider example-net example.net
+		port 443
+		names example.com www.example.net
+	}
+
+	deploy nginx {
+		fullchain /etc/nginx/tls/example.com/fullchain.pem
+		key /etc/nginx/tls/example.com/privkey.pem
+		after "systemctl reload nginx"
+	}
+}
