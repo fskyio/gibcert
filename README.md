@@ -1,4 +1,4 @@
-# ༼ つ ◕_◕ ༽つ gibcert
+# つ ◕_◕ つ gibcert
 
 > [!WARNING]
 > This software is in early stages and has not yet been completed or thoroughly tested. Things may change or break. Use at your own risk, for now. There is no ETA for a v1 release.
