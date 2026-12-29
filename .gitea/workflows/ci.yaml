@@ -51,6 +51,15 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    env:
+      # Keep in sync with test/integration/Containerfile. The TOOL_ prefix keeps
+      # these apart from the LEGO_* variables that lego reads as options.
+      TOOL_PEBBLE_VERSION: v2.10.3
+      TOOL_LEGO4_VERSION: v4.35.2
+      TOOL_LEGO_VERSION: v5.10.2
+      # Distribution packages are Caddy 2.6, which does not record the CA
+      # directory URL that the import test relies on.
+      TOOL_CADDY_VERSION: v2.11.9
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -99,11 +108,35 @@ jobs:
           fi
 
       - name: Setup Go
+        id: setup-go
         if: ${{ steps.changes.outputs.code == 'true' }}
         uses: actions/setup-go@v5
         with:
           go-version-file: site/go.mod
           cache: true
+
+      # Compiling these takes about nine minutes. The setup-go cache does not
+      # keep them: the check job saves it first, under the same key.
+      - name: Cache Go integration test tools
+        id: go-tools
+        if: ${{ steps.changes.outputs.code == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/integration-tools
+          key: integration-tools-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-pebble${{ env.TOOL_PEBBLE_VERSION }}-lego${{ env.TOOL_LEGO4_VERSION }}-lego${{ env.TOOL_LEGO_VERSION }}-caddy${{ env.TOOL_CADDY_VERSION }}
+
+      - name: Build Go integration test tools
+        if: ${{ steps.changes.outputs.code == 'true' && steps.go-tools.outputs.cache-hit != 'true' }}
+        run: |
+          export GOBIN="$HOME/integration-tools"
+          go install \
+            "github.com/letsencrypt/pebble/v2/cmd/pebble@$TOOL_PEBBLE_VERSION" \
+            "github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@$TOOL_PEBBLE_VERSION"
+          # Both lego versions install a binary named lego.
+          go install "github.com/go-acme/lego/v4/cmd/lego@$TOOL_LEGO4_VERSION"
+          mv "$GOBIN/lego" "$GOBIN/lego4"
+          go install "github.com/go-acme/lego/v5@$TOOL_LEGO_VERSION"
+          go install "github.com/caddyserver/caddy/v2/cmd/caddy@$TOOL_CADDY_VERSION"
 
       - name: Install integration test tools
         if: ${{ steps.changes.outputs.code == 'true' }}
@@ -128,15 +161,7 @@ jobs:
           # The tests run named from temporary directories, which Ubuntu's
           # AppArmor profile would deny. No-op where the profile is not loaded.
           sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.named || true
-          go install \
-            github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3 \
-            github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.10.3
-          GOBIN=/tmp/lego4 go install github.com/go-acme/lego/v4/cmd/lego@v4.35.2
-          sudo install -m 0755 /tmp/lego4/lego /usr/local/bin/lego4
-          go install github.com/go-acme/lego/v5@v5.10.2
-          # Distribution packages are Caddy 2.6, which does not record the CA
-          # directory URL that the import test relies on.
-          go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
+          echo "$HOME/integration-tools" >> "$GITHUB_PATH"
           curl -fsSL https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz \
             | sudo tar -xz -C /usr/local/share
           sudo ln -sf /usr/local/share/acme.sh-3.1.8/acme.sh /usr/local/bin/acme.sh
