@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/secrets"
 	"gitfield.org/fsky/gibcert/internal/subenv"
 )
 
@@ -163,7 +164,11 @@ func (d *DNSNSUpdate) send(ctx context.Context, label string, changes []nsupdate
 		command = "nsupdate"
 	}
 	args := []string{}
-	if keyFile := firstSecretFile(d.Provider); keyFile != "" {
+	keyFile, err := resolveKeyFile(d.Provider)
+	if err != nil {
+		return fmt.Errorf("nsupdate %s: %w", label, err)
+	}
+	if keyFile != "" {
 		args = append(args, "-k", keyFile)
 	}
 	cmd := exec.CommandContext(ctx, command, args...)
@@ -199,11 +204,14 @@ func (d *DNSNSUpdate) script(changes []nsupdateChange) string {
 	return b.String()
 }
 
-func firstSecretFile(p *config.Provider) string {
+func resolveKeyFile(p *config.Provider) (string, error) {
 	for _, s := range p.Secrets {
 		if s.File != "" {
-			return s.File
+			return s.File, nil
+		}
+		if s.SystemdCredential != "" {
+			return (secrets.Source{SystemdCredential: s.SystemdCredential}).SystemdCredentialPath()
 		}
 	}
-	return ""
+	return "", nil
 }

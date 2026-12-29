@@ -46,10 +46,13 @@ Print build version information.
 Generate a shell completion script and write it to stdout. Supported shells are
 bash, zsh, and fish.
 .TP
-.B check
+.B check [\fB\-\-no\-preflight\fR]
 Parse and validate the config, then run preflight checks including ownership,
 webroot writability, standalone listen address syntax, and Tor v3 .onion
 key\-to\-address matching, plus non\-fatal ECH and RFC 9799 .onion advisories.
+With \fB\-\-no\-preflight\fR, skip host\-environment checks (root ownership,
+webroot writability, and reading .onion key files) while still performing full
+config validation and emitting advisories.
 .TP
 .B plan [\fB\-\-no\-deploy\fR]
 Show what apply would change, including certificates, TLSA records, and ECH

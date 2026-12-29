@@ -909,3 +909,61 @@ certificate b {
 		t.Fatalf("due dependent b was not issued: %v", err)
 	}
 }
+
+func TestCheckNoPreflight(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "gibcert.scfg")
+	missingWebroot := filepath.Join(dir, "does-not-exist")
+	src := fmt.Sprintf(`
+account le {
+  ca letsencrypt
+  email admin@example.com
+}
+certificate example.com {
+  account le
+  names example.com
+  challenge http-01 {
+    webroot %s
+  }
+  deploy nginx {
+    fullchain /etc/nginx/tls/example.com/fullchain.pem
+    key /etc/nginx/tls/example.com/privkey.pem
+    owner root
+    group nginx
+    mode 0640
+  }
+}
+`, missingWebroot)
+	if err := os.WriteFile(cfgPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &paths.Paths{Config: cfgPath, State: filepath.Join(dir, "state")}
+
+	// Full check fails because webroot does not exist (and non-root owner/group).
+	if _, errOut, code := captureCommand(t, func() int { return cmdCheck(p, nil) }); code != 1 || !strings.Contains(errOut, "webroot") {
+		t.Fatalf("cmdCheck got code=%d stderr=%q, want exit 1 with webroot error", code, errOut)
+	}
+
+	// --no-preflight skips host checks and validates config cleanly.
+	out, errOut, code := captureCommand(t, func() int { return cmdCheck(p, []string{"--no-preflight"}) })
+	if code != 0 || !strings.Contains(out, "ok: 1 account(s), 0 provider(s), 1 certificate(s)") {
+		t.Fatalf("cmdCheck --no-preflight got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+
+	// Invalid listen syntax is still rejected even with --no-preflight.
+	badListen := `
+certificate bad.example {
+  ca letsencrypt
+  names bad.example
+  challenge tls-alpn-01 {
+    listen not-a-host-port
+  }
+}
+`
+	if err := os.WriteFile(cfgPath, []byte(badListen), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := captureCommand(t, func() int { return cmdCheck(p, []string{"--no-preflight"}) }); code != 1 || !strings.Contains(errOut, "listen") {
+		t.Fatalf("cmdCheck --no-preflight invalid listen got code=%d stderr=%q", code, errOut)
+	}
+}

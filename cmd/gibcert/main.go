@@ -52,7 +52,7 @@ const usage = `usage: gibcert [--config PATH] [--state-dir PATH] <command> [args
 commands:
   help [command]        show usage
   version               print build version information
-  check                 parse and validate the config
+  check [flags]         parse and validate the config
   plan [flags]          show what apply would change
   apply [flags]         reconcile state with config
   issue [flags] <cert>  issue one certificate
@@ -80,6 +80,9 @@ global flags:
                         path to deploy tracking state (default: <state-dir>/deploys)
   --log-format FORMAT   log format: text or json (default: text)
   --syslog              also send logs to syslog
+
+check flags:
+  --no-preflight        skip host preflight checks (ownership, webroot, onion keys)
 
 plan flags:
   --no-deploy           omit deploy and hook actions
@@ -281,7 +284,7 @@ func cmdHelp(args []string) int {
 	case "version":
 		fmt.Print(versionUsage)
 	case "check":
-		fmt.Println("usage: gibcert check")
+		fmt.Println("usage: gibcert check [--no-preflight]")
 	case "plan":
 		fmt.Println("usage: gibcert plan [--no-deploy]")
 	case "apply":
@@ -1109,7 +1112,9 @@ func findCA(cfg *config.Config, name string) (*config.CA, error) {
 func cmdCheck(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert check") }
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: gibcert check [--no-preflight]") }
+	noPreflight := false
+	fs.BoolVar(&noPreflight, "no-preflight", false, "skip host preflight checks (ownership, webroot, and onion key files)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -1125,9 +1130,11 @@ func cmdCheck(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	if err := preflight.Check(cfg); err != nil {
-		logError(err)
-		return 1
+	if !noPreflight {
+		if err := preflight.Check(cfg); err != nil {
+			logError(err)
+			return 1
+		}
 	}
 	for _, w := range preflight.Warnings(cfg) {
 		cliLog.Warn(w)

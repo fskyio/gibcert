@@ -321,7 +321,7 @@ Fields:
 | `server ADDRESS` | Optional nameserver passed in the nsupdate script. |
 | `zone NAME` | Optional zone passed in the nsupdate script. |
 
-The first secret with a `file` value is passed to nsupdate with `-k`.
+The first secret with a `file` or `systemd-credential` source is passed to nsupdate with `-k`.
 
 When `zone` is set, gibcert sends all TLSA changes of one step (publishing, or
 removing stale records) as a single nsupdate message, which the server applies
