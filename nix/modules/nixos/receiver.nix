@@ -102,6 +102,7 @@ let
         description = ''
           Directories passed via repeatable `--allow-dir` flags. Every deployed
           file destination must resolve strictly inside one of these trees.
+          At least one entry is required.
         '';
       };
 
@@ -110,8 +111,8 @@ let
         default = false;
         description = ''
           Pass `--no-hooks` to `gibcert-receive`, rejecting any deployment
-          request carrying `before` or `after` hooks. Mutually exclusive with
-          `allowHooks`.
+          request carrying `before` or `after` hooks. Exactly one of `noHooks`
+          and `allowHooks` must be set.
         '';
       };
 
@@ -121,7 +122,7 @@ let
         example = [ "sudo -n /run/current-system/sw/bin/systemctl reload nginx" ];
         description = ''
           Exact-match hook commands permitted via repeatable `--allow-hook`
-          flags. Mutually exclusive with `noHooks`.
+          flags. Exactly one of `noHooks` and `allowHooks` must be set.
         '';
       };
 
@@ -170,6 +171,10 @@ let
   };
 in
 {
+  # Lets the same module be imported more than once.
+  key = toString ./receiver.nix;
+  _file = ./receiver.nix;
+
   options.services.gibcert-receive = {
     enable = mkEnableOption "gibcert-receive remote SSH deployment target";
 
@@ -229,6 +234,15 @@ in
             assertion = !(policy.noHooks && policy.allowHooks != [ ]);
             message = "services.gibcert-receive.policies.${name}: `noHooks` and `allowHooks` are mutually exclusive";
           }
+          # gibcert-receive accepts anything its flags do not restrict.
+          {
+            assertion = policy.noHooks || policy.allowHooks != [ ];
+            message = "services.gibcert-receive.policies.${name}: set `noHooks = true` or list the permitted commands in `allowHooks`; otherwise the key could run any command as the deploy user";
+          }
+          {
+            assertion = policy.allowDirs != [ ];
+            message = "services.gibcert-receive.policies.${name}.allowDirs: at least one directory is required; otherwise the key could write anywhere the deploy user can";
+          }
           {
             assertion = lib.all (d: lib.hasPrefix "/" d && !hasNewline d) policy.allowDirs;
             message = "services.gibcert-receive.policies.${name}.allowDirs: every entry must be an absolute path without newlines";
@@ -271,9 +285,12 @@ in
         [
           "d ${path} ${dirCfg.mode} ${dirCfg.owner} ${dirCfg.group} -"
         ]
+        # On a directory with an ACL, applying the mode above sets the ACL mask
+        # to its group bits. The explicit mask restores the deploy user's write
+        # access every time the rules run again.
         ++ lib.optional (
           dirCfg.grantDeployUserAccess && dirCfg.owner != cfg.user
-        ) "a+ ${path} - - - - u:${cfg.user}:rwx"
+        ) "a+ ${path} - - - - u:${cfg.user}:rwx,m::rwx"
       ) cfg.directories
     );
   };

@@ -186,6 +186,7 @@
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           vm-local-ca = import ./nix/checks/vm-local-ca.nix { inherit self pkgs; };
+          vm-privilege-separation = import ./nix/checks/vm-privilege-separation.nix { inherit self pkgs; };
           vm-remote-deploy = import ./nix/checks/vm-remote-deploy.nix { inherit self pkgs; };
         }
       );

@@ -356,7 +356,10 @@ let
   nixosEval = nixpkgs.lib.nixosSystem {
     system = pkgs.stdenv.hostPlatform.system;
     modules = [
+      # `default` already includes the other two; importing all must work.
       self.nixosModules.default
+      self.nixosModules.gibcert
+      self.nixosModules.gibcert-receive
       (
         { lib, ... }:
         {
@@ -444,6 +447,7 @@ let
                 allowDirs = [ "/var/lib/app/tls" ];
                 noHooks = true;
               };
+              unrestricted.authorizedKeys = [ ];
             };
           };
         }
@@ -452,6 +456,11 @@ let
   };
 
   nixosCfg = nixosEval.config;
+  failedPolicyAssertions =
+    policy:
+    builtins.filter (
+      a: !a.assertion && lib.hasPrefix "services.gibcert-receive.policies.${policy}" a.message
+    ) nixosCfg.assertions;
   nixosChecks = [
     (assertEq "nixos-timer-enabled" nixosCfg.services.gibcert.timer.enable true)
     (assertEq "nixos-ech-timer-auto" nixosCfg.services.gibcert.echTimer.enable true)
@@ -478,6 +487,11 @@ let
       (builtins.length nixosCfg.users.users.gibdeploy.openssh.authorizedKeys.keys)
       2
     )
+    (assertEq "nixos-receive-restricted-policy" (failedPolicyAssertions "web") [ ])
+    # Neither allowDirs nor a hook policy is set.
+    (assertEq "nixos-receive-unrestricted-policy" (builtins.length (
+      failedPolicyAssertions "unrestricted"
+    )) 2)
   ];
 
   # 4. Evaluate Home Manager module against minimal HM option stubs (Linux + Darwin).
@@ -496,6 +510,7 @@ let
       };
       modules = [
         self.homeManagerModules.default
+        self.homeManagerModules.gibcert
         (
           { lib, ... }:
           {
@@ -566,6 +581,7 @@ let
     specialArgs = { inherit pkgs; };
     modules = [
       self.darwinModules.default
+      self.darwinModules.gibcert
       (
         { lib, ... }:
         {

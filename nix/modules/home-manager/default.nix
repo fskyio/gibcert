@@ -104,6 +104,10 @@ let
     + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ":/usr/bin:/bin:/usr/sbin:/sbin";
 in
 {
+  # Lets the same module be imported more than once.
+  key = toString ./default.nix;
+  _file = ./default.nix;
+
   options.services.gibcert =
     (gibcertLib.mkConfigOptions {
       enableSystemdCredentials = false;

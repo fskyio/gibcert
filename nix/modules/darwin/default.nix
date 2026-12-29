@@ -99,6 +99,10 @@ let
   darwinSystemConfigPath = "${darwinSystemConfigDir}/gibcert.scfg";
 in
 {
+  # Lets the same module be imported more than once.
+  key = toString ./default.nix;
+  _file = ./default.nix;
+
   options.services.gibcert =
     (gibcertLib.mkConfigOptions {
       enableSystemdCredentials = false;

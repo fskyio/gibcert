@@ -213,6 +213,25 @@ let
       StateDirectoryMode = "0755";
     };
 
+  # `Wants=` does not propagate failures. Later phases should still run after a
+  # failed one, but the unit started by the timer must report the failure.
+  mkCoordinator = description: phases: {
+    inherit description;
+    wants = phases;
+    after = phases;
+    serviceConfig.Type = "oneshot";
+    script = ''
+      rc=0
+      for unit in ${lib.escapeShellArgs phases}; do
+        if ${pkgs.systemd}/bin/systemctl is-failed --quiet "$unit"; then
+          echo "$unit failed" >&2
+          rc=1
+        fi
+      done
+      exit "$rc"
+    '';
+  };
+
   pruneFlags =
     lib.optional cfg.prune.certs "--certs"
     ++ lib.optional cfg.prune.ech "--ech"
@@ -227,6 +246,10 @@ let
     ++ [ "--yes" ];
 in
 {
+  # Lets the same module be imported more than once.
+  key = toString ./controller.nix;
+  _file = ./controller.nix;
+
   options.services.gibcert =
     (gibcertLib.mkConfigOptions {
       enableSystemdCredentials = true;
@@ -533,6 +556,10 @@ in
           in
           "d ${cfg.stateDir} 0755 ${owner} ${group} -"
         )
+        # StateDirectory= only fixes ownership recursively when the top-level
+        # directory has the wrong owner, which the rule above prevents. Hand
+        # over existing root-owned state when switching to two-phase mode.
+        ++ lib.optional cfg.privilegeSeparation.enable "Z ${cfg.stateDir} - ${cfg.privilegeSeparation.user} ${cfg.privilegeSeparation.group} -"
         ++ lib.optional (effectiveDeployStateDir != null) ("d ${effectiveDeployStateDir} 0755 root root -");
 
       systemd.timers.gibcert = mkIf cfg.timer.enable {
@@ -566,9 +593,20 @@ in
             Type = "oneshot";
             ExecStart = execCmd ([ "prune" ] ++ pruneFlags);
           }
+          # Pruning also removes root-owned deploy records. Running as the
+          # issuer user keeps new state files owned by it, and the read-only
+          # file system limits what CAP_DAC_OVERRIDE can write to.
           // lib.optionalAttrs cfg.privilegeSeparation.enable {
             User = cfg.privilegeSeparation.user;
             Group = cfg.privilegeSeparation.group;
+            AmbientCapabilities = [ "CAP_DAC_OVERRIDE" ];
+            CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            ReadWritePaths = [
+              cfg.stateDir
+              effectiveDeployStateDir
+            ];
           }
           // lib.optionalAttrs (cfg.stateDir == "/var/lib/gibcert") {
             StateDirectory = "gibcert";
@@ -711,23 +749,13 @@ in
       # Coordinator service invoked by gibcert.timer (or `systemctl start gibcert`)
       # so issue -> deploy (-> ech-publish) run sequentially while each phase
       # remains independently runnable and isolated.
-      systemd.services.gibcert = {
-        description = "Coordinate two-phase gibcert issuance and deployment";
-        wants = [
+      systemd.services.gibcert = mkCoordinator "Coordinate two-phase gibcert issuance and deployment" (
+        [
           "gibcert-issue.service"
           "gibcert-deploy.service"
         ]
-        ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service";
-        after = [
-          "gibcert-issue.service"
-          "gibcert-deploy.service"
-        ]
-        ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/true";
-        };
-      };
+        ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service"
+      );
 
       systemd.services.gibcert-ech-stage = mkIf cfg.echTimer.enable {
         description = "Stage gibcert ECH rotations (unprivileged issuer phase)";
@@ -766,23 +794,15 @@ in
           // cfg.privilegeSeparation.deployerServiceConfig;
       };
 
-      systemd.services.gibcert-ech = mkIf cfg.echTimer.enable {
-        description = "Coordinate two-phase gibcert ECH reconciliation";
-        wants = [
-          "gibcert-ech-stage.service"
-          "gibcert-ech-deploy.service"
-        ]
-        ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service";
-        after = [
-          "gibcert-ech-stage.service"
-          "gibcert-ech-deploy.service"
-        ]
-        ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/true";
-        };
-      };
+      systemd.services.gibcert-ech = mkIf cfg.echTimer.enable (
+        mkCoordinator "Coordinate two-phase gibcert ECH reconciliation" (
+          [
+            "gibcert-ech-stage.service"
+            "gibcert-ech-deploy.service"
+          ]
+          ++ lib.optional hasECHDeployAndDNS "gibcert-ech-publish.service"
+        )
+      );
     })
   ]);
 }

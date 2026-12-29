@@ -123,6 +123,16 @@ pkgs.testers.runNixOSTest {
     attrs = target.succeed("stat -c '%a %U:%G' /var/lib/targetweb/tls/privkey.pem").strip()
     assert attrs == "640 gibdeploy:targetweb", f"unexpected remote key attrs: {attrs}"
 
+    # The deploy user keeps write access when systemd-tmpfiles runs again.
+    old_cert = target.succeed("sha256sum /var/lib/targetweb/tls/fullchain.pem")
+    target.shutdown()
+    target.start()
+    target.wait_for_unit("sshd.service")
+    controller.succeed("gibcert issue --new-key edge.internal")
+    controller.succeed("gibcert deploy edge.internal")
+    new_cert = target.succeed("sha256sum /var/lib/targetweb/tls/fullchain.pem")
+    assert new_cert != old_cert, "certificate was not redeployed after the target rebooted"
+
     # Verify receiver policy rejects both a disallowed path and a disallowed hook.
     ssh_cmd = "ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/gibcert/known_hosts -i /etc/gibcert/deploy_ed25519 gibdeploy@target gibcert-receive"
 

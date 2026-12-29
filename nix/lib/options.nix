@@ -1214,7 +1214,12 @@ in
   includes = mkOption {
     type = types.listOf types.str;
     default = [ ];
-    description = "Top-level `include` file paths, globs, or directories.";
+    description = ''
+      Top-level `include` file paths, globs, or directories. Build-time
+      validation cannot see files that only exist on the target machine: a
+      literal path to one fails the build, while a glob (such as
+      `/etc/gibcert/conf.d/*.scfg`) matches nothing and passes.
+    '';
   };
 
   globalChallenge = mkOption {
