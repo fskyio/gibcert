@@ -51,14 +51,54 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: changes
+        run: |
+          # Run the heavy integration suite only when something it
+          # exercises changed. Anything not clearly docs-only runs the
+          # tests, and detection failures fail safe to running them.
+          case "${{ github.event_name }}" in
+            pull_request)
+              BASE="${{ github.event.pull_request.base.sha }}"
+              HEAD="${{ github.event.pull_request.head.sha }}"
+              ;;
+            push)
+              BASE="${{ github.event.before }}"
+              HEAD="${{ github.sha }}"
+              ;;
+            *)
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null)" || CHANGED=""
+          if [ -z "$CHANGED" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DOCS_ONLY='^(docs/|site/|contrib/examples/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|SECURITY\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.mailmap$)'
+          if printf '%s\n' "$CHANGED" | grep -qvE "$DOCS_ONLY"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Go
+        if: ${{ steps.changes.outputs.code == 'true' }}
         uses: actions/setup-go@v5
         with:
           go-version-file: site/go.mod
           cache: true
 
       - name: Install integration test tools
+        if: ${{ steps.changes.outputs.code == 'true' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -104,8 +144,13 @@ jobs:
           rm -f /tmp/ca.key /tmp/ca.pem /tmp/ca.srl /tmp/server.key /tmp/server.csr /tmp/server.ext /tmp/server.pem
 
       - name: Integration tests
+        if: ${{ steps.changes.outputs.code == 'true' }}
         env:
           GIBCERT_TEST_TLS_CA: /etc/gibcert-test-tls/ca.pem
           GIBCERT_TEST_TLS_CERT: /etc/gibcert-test-tls/server.pem
           GIBCERT_TEST_TLS_KEY: /etc/gibcert-test-tls/server.key
         run: make test-integration
+
+      - name: Skip notice
+        if: ${{ steps.changes.outputs.code != 'true' }}
+        run: echo "Only docs and site files changed; skipping integration tests."

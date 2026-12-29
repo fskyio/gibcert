@@ -37,14 +37,49 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect site changes
+        id: changes
+        run: |
+          # Deploy only when site content changed, a release fired this
+          # workflow, or it was dispatched manually. The push paths
+          # filter above already limits triggers; this guard keeps
+          # deploys correct on runners where it is not honored.
+          # Detection failures fail safe to deploying.
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${{ github.event.before }}"
+          HEAD="${{ github.sha }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null)" || CHANGED=""
+          if [ -z "$CHANGED" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Keep in sync with on.push.paths above.
+          SITE_PATHS='^(site/|docs/|contrib/examples/|CHANGELOG\.md$|README\.md$|SECURITY\.md$|Makefile$|scripts/site-deploy\.sh$|\.gitea/workflows/site\.yaml$)'
+          if printf '%s\n' "$CHANGED" | grep -qE "$SITE_PATHS"; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Go
+        if: ${{ steps.changes.outputs.deploy == 'true' }}
         uses: actions/setup-go@v5
         with:
           go-version-file: site/go.mod
           cache: true
 
       - name: Ensure rsync and ssh client are installed
+        if: ${{ steps.changes.outputs.deploy == 'true' }}
         run: |
           if ! command -v rsync >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
             sudo apt-get update
@@ -52,11 +87,13 @@ jobs:
           fi
 
       - name: Test and build site
+        if: ${{ steps.changes.outputs.deploy == 'true' }}
         run: |
           make site-test
           make site
 
       - name: Deploy site via restricted rrsync
+        if: ${{ steps.changes.outputs.deploy == 'true' }}
         env:
           SITE_SSH_HOST: ${{ secrets.SITE_SSH_HOST }}
           SITE_SSH_PORT: ${{ secrets.SITE_SSH_PORT }}
@@ -64,3 +101,7 @@ jobs:
           SITE_SSH_KEY: ${{ secrets.SITE_SSH_KEY }}
           SITE_SSH_KNOWN_HOSTS: ${{ secrets.SITE_SSH_KNOWN_HOSTS }}
         run: ./scripts/site-deploy.sh
+
+      - name: Skip notice
+        if: ${{ steps.changes.outputs.deploy != 'true' }}
+        run: echo "No site content files changed; skipping site rebuild and deploy."
