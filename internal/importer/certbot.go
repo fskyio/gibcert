@@ -191,7 +191,6 @@ func discoverCertbot(root string, _ *config.Config) (*Discovery, error) {
 			if directory == "" && a.srvPath != "" {
 				directory = "https://" + a.srvPath
 			}
-			directory = NormalizeDirectoryURL(directory)
 
 			cand.Material = AccountMaterial{
 				Source:    sourceID,
@@ -264,7 +263,7 @@ func discoverCertbot(root string, _ *config.Config) (*Discovery, error) {
 				CertPEM:    leafPEM,
 				ChainPEM:   chainPEM,
 				KeyPEM:     keyPEM,
-				Directory:  NormalizeDirectoryURL(params.server),
+				Directory:  params.server,
 				IssuerType: "imported",
 			}
 			disc.Certs = append(disc.Certs, cand)

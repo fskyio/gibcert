@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificates by default (use `--accounts` or `--certs` to select one), drops
   the legacy pre-subcommand flag order (`gibcert import --dry-run acme.sh ...`),
   errors on unmatched `--only`/`--except`/`--map` filters, and keeps `--dry-run`
-  strictly read-only on `--state-dir`.
+  strictly read-only on `--state-dir`. `--name` counts accounts too, so add
+  `--certs` to name the only certificate of a client directory. `gibcert import`
+  now reads the config file if there is one and fails if it is invalid.
 - `LoadOrRegister` tries a read-only `GetAccount` (`onlyReturnExisting`) before
   `NewAccount` when an existing account key has no cached account URL (preserving
   already-registered EAB accounts), and `gibcert plan` reports missing account

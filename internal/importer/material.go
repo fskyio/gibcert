@@ -166,7 +166,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		return r
 	}
 
-	directory := NormalizeDirectoryURL(m.Directory)
+	directory := strings.TrimSpace(m.Directory)
 	expired := leaf.NotAfter.Before(opts.Now)
 	detail := describeCert(leaf, m.Account, directory, expired)
 	if opts.DryRun {

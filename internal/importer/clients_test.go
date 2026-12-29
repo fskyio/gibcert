@@ -185,7 +185,7 @@ func TestImportDehydratedAccountAndCert(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(acctDir, "account_key.pem"), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(acctDir, "account_id.json"), []byte(`{"id":"https://acme-v02.api.letsencrypt.org/acme/acct/88"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(acctDir, "account_id.json"), []byte(`{"url":"https://acme-v02.api.letsencrypt.org/acme/acct/88"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(acctDir, "registration_info.json"), []byte(`{"status":"valid","contact":["mailto:deh@example.com"]}`), 0o600); err != nil {

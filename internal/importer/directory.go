@@ -36,15 +36,58 @@ var extraKnownCAs = []knownACMECA{
 
 // directoryAliases maps alternate CA directory URLs used by other ACME clients
 // to the canonical directory URL used in gibcert's built-in CA profiles.
+//
+// The Let's Encrypt entries are its retired ACMEv1 endpoints. Certbot and
+// dehydrated keep accounts created there under the v1 name and only symlink the
+// v2 name to it, although the accounts now live at the v2 endpoint.
 var directoryAliases = map[string]string{
-	"https://acme.zerossl.com/v2/dv90/directory": "https://acme.zerossl.com/v2/DV90",
-	"https://acme.zerossl.com/v2/dv90":           "https://acme.zerossl.com/v2/DV90",
+	"https://acme.zerossl.com/v2/dv90/directory":         "https://acme.zerossl.com/v2/DV90",
+	"https://acme.zerossl.com/v2/dv90":                   "https://acme.zerossl.com/v2/DV90",
+	"https://acme-v01.api.letsencrypt.org/directory":     "https://acme-v02.api.letsencrypt.org/directory",
+	"https://acme-staging.api.letsencrypt.org/directory": "https://acme-staging-v02.api.letsencrypt.org/directory",
+}
+
+// CanonicalDirectoryURL returns the directory URL to store and send requests
+// to: the exact spelling of the matching CA profile (configured profiles
+// first), the current URL of a known alias, or raw itself. A URL that matches
+// nothing is kept as written because servers may care about a trailing slash.
+func CanonicalDirectoryURL(raw string, cfg *config.Config) string {
+	raw = strings.TrimSpace(raw)
+	norm := NormalizeDirectoryURL(raw)
+	if norm == "" {
+		return ""
+	}
+	for _, ca := range allKnownCAs(cfg) {
+		if NormalizeDirectoryURL(ca.directory) == norm {
+			return ca.directory
+		}
+	}
+	for _, canonical := range directoryAliases {
+		if canonical == norm {
+			return canonical
+		}
+	}
+	return raw
+}
+
+// isRetiredAccountURL reports whether raw is an account URL of a retired
+// ACMEv1 endpoint. The v2 endpoint reports another URL for the same account.
+func isRetiredAccountURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Host) {
+	case "acme-v01.api.letsencrypt.org", "acme-staging.api.letsencrypt.org":
+		return true
+	}
+	return false
 }
 
 // NormalizeDirectoryURL trims whitespace, lowercases scheme and host, removes
 // redundant trailing slashes, and normalizes known CA directory aliases (such
-// as ZeroSSL's /v2/DV90 vs /v2/DV90/directory) so comparisons match gibcert's
-// built-in CA profiles.
+// as ZeroSSL's /v2/DV90 vs /v2/DV90/directory). The result is only meant for
+// comparisons; use CanonicalDirectoryURL for a URL to store or request.
 func NormalizeDirectoryURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -87,7 +130,7 @@ func allKnownCAs(cfg *config.Config) []knownACMECA {
 			_, isBuiltin := builtins[ca.Name]
 			out = append(out, knownACMECA{
 				name:      ca.Name,
-				directory: NormalizeDirectoryURL(ca.Directory),
+				directory: ca.Directory,
 				builtin:   isBuiltin,
 			})
 		}
@@ -107,7 +150,7 @@ func allKnownCAs(cfg *config.Config) []knownACMECA {
 		_, isBuiltin := builtins[name]
 		out = append(out, knownACMECA{
 			name:      name,
-			directory: NormalizeDirectoryURL(ca.Directory),
+			directory: ca.Directory,
 			builtin:   isBuiltin,
 		})
 	}
@@ -196,10 +239,11 @@ func DirectoryForCertMagicSlug(slug string, cfg *config.Config) string {
 			return canonical
 		}
 	}
-	// Fallback: if the slug ends with "-directory", reconstruct https://<host>/directory.
-	if strings.HasSuffix(slug, "-directory") {
-		host := strings.TrimSuffix(slug, "-directory")
-		if strings.Contains(host, ".") {
+	// Fallback: reconstruct https://<host>/directory. Slugs flatten ':' and '/'
+	// to '-', so a hyphen after the last dot means a port or a longer path that
+	// cannot be recovered.
+	if host, ok := strings.CutSuffix(slug, "-directory"); ok {
+		if dot := strings.LastIndexByte(host, '.'); dot >= 0 && !strings.Contains(host[dot:], "-") {
 			return "https://" + host + "/directory"
 		}
 	}

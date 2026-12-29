@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -89,15 +91,15 @@ func discoverACMESh(root string, cfg *config.Config) (*Discovery, error) {
 	disc := &Discovery{Client: "acme.sh", Root: root}
 
 	// Read global account email fallback from account.conf if present.
-	globalEmail := readACMEShVar(filepath.Join(root, "account.conf"), "ACCOUNT_EMAIL")
+	globalEmail := firstACMEShEmail(readACMEShVar(filepath.Join(root, "account.conf"), "ACCOUNT_EMAIL"))
 
-	// Discover certificate directories first so we can map CA hosts to exact
-	// Le_API directory URLs for older single-level ca/<host>/ directories.
+	// Discover certificate directories first: their Le_API values are the only
+	// place acme.sh records full directory URLs.
 	certDirs, err := findACMEShCertDirs(root)
 	if err != nil {
 		return nil, fmt.Errorf("import acme.sh: %w", err)
 	}
-	apiByHost := map[string]string{}
+	var apis []string
 	for _, c := range certDirs {
 		name := acmeshTargetName(c)
 		base := strings.TrimSuffix(c.dirName, "_ecc")
@@ -130,15 +132,10 @@ func discoverACMESh(root string, cfg *config.Config) (*Discovery, error) {
 		directory := ""
 		confPath := filepath.Join(c.dir, base+".conf")
 		if fileExists(confPath) {
-			directory = NormalizeDirectoryURL(readACMEShVar(confPath, "Le_API"))
+			directory = readACMEShVar(confPath, "Le_API")
 		}
-		if directory != "" {
-			if u, err := url.Parse(directory); err == nil && u.Host != "" {
-				host := strings.ToLower(u.Host)
-				if apiByHost[host] == "" {
-					apiByHost[host] = directory
-				}
-			}
+		if directory != "" && !slices.Contains(apis, directory) {
+			apis = append(apis, directory)
 		}
 		cand.Material = CertMaterial{
 			Source:     c.dirName,
@@ -155,7 +152,16 @@ func discoverACMESh(root string, cfg *config.Config) (*Discovery, error) {
 	caRoot := filepath.Join(root, "ca")
 	if dirExists(caRoot) {
 		if err := walkAccountDirsBounded(caRoot, "account.key", 8, func(dir, rel string) {
-			cand := readACMEShAccountDir(dir, rel, globalEmail, apiByHost, cfg)
+			// --deactivate-account moves the key to <ca>/deactivated/<id>/ and
+			// leaves the "valid" status in account.json.
+			caDir, deactivated := rel, false
+			if parent := path.Dir(rel); path.Base(parent) == "deactivated" {
+				caDir, deactivated = path.Dir(parent), true
+			}
+			cand := readACMEShAccountDir(dir, rel, caDir, globalEmail, apis, cfg)
+			if deactivated {
+				cand.Material.Status = "deactivated"
+			}
 			disc.Accounts = append(disc.Accounts, cand)
 		}); err != nil {
 			return nil, fmt.Errorf("import acme.sh: read ca directory: %w", err)
@@ -164,13 +170,9 @@ func discoverACMESh(root string, cfg *config.Config) (*Discovery, error) {
 
 	// Very old acme.sh versions kept account.key directly in the root dir.
 	if len(disc.Accounts) == 0 && fileExists(filepath.Join(root, "account.key")) {
-		cand := readACMEShAccountDir(root, "account", globalEmail, apiByHost, cfg)
-		if cand.Material.Directory == "" {
-			if len(apiByHost) == 1 {
-				for _, d := range apiByHost {
-					cand.Material.Directory = d
-				}
-			}
+		cand := readACMEShAccountDir(root, "account", "", globalEmail, apis, cfg)
+		if cand.Material.Directory == "" && len(apis) == 1 {
+			cand.Material.Directory = apis[0]
 		}
 		disc.Accounts = append(disc.Accounts, cand)
 	}
@@ -178,8 +180,10 @@ func discoverACMESh(root string, cfg *config.Config) (*Discovery, error) {
 	return disc, nil
 }
 
-func readACMEShAccountDir(dir, rel, globalEmail string, apiByHost map[string]string, cfg *config.Config) AccountCandidate {
-	cand := AccountCandidate{SourceID: rel}
+// readACMEShAccountDir reads the account stored in dir. caDir is the path of
+// its CA below ca/, or "" for the root account.key of very old versions.
+func readACMEShAccountDir(dir, sourceID, caDir, globalEmail string, apis []string, cfg *config.Config) AccountCandidate {
+	cand := AccountCandidate{SourceID: sourceID}
 	keyRaw, err := os.ReadFile(filepath.Join(dir, "account.key"))
 	if err != nil {
 		cand.LoadError = fmt.Sprintf("read account.key: %v", err)
@@ -204,6 +208,9 @@ func readACMEShAccountDir(dir, rel, globalEmail string, apiByHost map[string]str
 		}
 	}
 	if email == "" {
+		email = firstACMEShEmail(readACMEShVar(caConfPath, "CA_EMAIL"))
+	}
+	if email == "" {
 		email = globalEmail
 	}
 
@@ -214,32 +221,12 @@ func readACMEShAccountDir(dir, rel, globalEmail string, apiByHost map[string]str
 			directory = line
 		}
 	}
-	if directory == "" && rel != "" && rel != "account" {
-		if strings.Contains(rel, "/") {
-			directory = "https://" + rel
-		} else {
-			host := strings.ToLower(rel)
-			if d := apiByHost[host]; d != "" {
-				directory = d
-			} else if d := DirectoryForHost(host, cfg); d != "" {
-				directory = d
-			}
-		}
+	if directory == "" {
+		directory = resolveACMEShDirectory(caDir, accountURL, apis, cfg)
 	}
-	if directory == "" && accountURL != "" {
-		if u, err := url.Parse(accountURL); err == nil && u.Host != "" {
-			host := strings.ToLower(u.Host)
-			if d := apiByHost[host]; d != "" {
-				directory = d
-			} else if d := DirectoryForHost(host, cfg); d != "" {
-				directory = d
-			}
-		}
-	}
-	directory = NormalizeDirectoryURL(directory)
 
 	cand.Material = AccountMaterial{
-		Source:    rel,
+		Source:    sourceID,
 		KeyRaw:    keyRaw,
 		Directory: directory,
 		Email:     email,
@@ -248,6 +235,58 @@ func readACMEShAccountDir(dir, rel, globalEmail string, apiByHost map[string]str
 		CreatedAt: createdAt,
 	}
 	return cand
+}
+
+// resolveACMEShDirectory finds the directory URL behind caDir. acme.sh names
+// that directory <host>/<path> (older versions: <host>) and drops the port, so
+// prefer a full URL from apis or a CA profile that maps to the same name, and
+// use the account URL to tell servers on different ports apart.
+func resolveACMEShDirectory(caDir, accountURL string, apis []string, cfg *config.Config) string {
+	acct, err := url.Parse(accountURL)
+	if err != nil {
+		acct = &url.URL{}
+	}
+	known := slices.Clone(apis)
+	for _, ca := range allKnownCAs(cfg) {
+		known = append(known, ca.directory)
+	}
+	host, caPath, hasPath := strings.Cut(caDir, "/")
+	for _, directory := range known {
+		u, err := url.Parse(directory)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if caDir == "" {
+			if strings.EqualFold(u.Host, acct.Host) {
+				return directory
+			}
+			continue
+		}
+		if !strings.EqualFold(u.Hostname(), host) || (hasPath && strings.Trim(u.Path, "/") != caPath) {
+			continue
+		}
+		if strings.EqualFold(u.Hostname(), acct.Hostname()) && !strings.EqualFold(u.Host, acct.Host) {
+			continue
+		}
+		return directory
+	}
+	if !hasPath {
+		return ""
+	}
+	if strings.EqualFold(acct.Hostname(), host) {
+		host = acct.Host
+	}
+	return "https://" + host + "/" + caPath
+}
+
+// firstACMEShEmail returns the first address of acme.sh's comma or space
+// separated contact list.
+func firstACMEShEmail(list string) string {
+	fields := strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' })
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }
 
 func findACMEShCertDirs(root string) ([]acmeshCertDir, error) {

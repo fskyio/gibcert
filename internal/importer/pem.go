@@ -67,6 +67,12 @@ func ImportPEMWithReport(store *storage.Store, opts PEMOptions, cfg *config.Conf
 	if hasFullchain && opts.ChainPath != "" {
 		return nil, errors.New("import pem: --chain cannot be used with --fullchain")
 	}
+	if opts.Account != "" {
+		if err := config.ValidateStateName(opts.Account); err != nil {
+			return nil, fmt.Errorf("import pem: invalid --account %q: %w", opts.Account, err)
+		}
+	}
+	opts.Directory = CanonicalDirectoryURL(opts.Directory, cfg)
 
 	m, r := materialFromPEM(opts)
 	if r.Status != "" {
@@ -80,8 +86,12 @@ func ImportPEMWithReport(store *storage.Store, opts PEMOptions, cfg *config.Conf
 	if err != nil {
 		return nil, err
 	}
+	var snippetAccounts []ConfigSnippetAccount
 	var snippetCerts []ConfigSnippetCert
 	if len(res) == 1 && res[0].Status != StatusFailed {
+		if m.Account != "" {
+			snippetAccounts = append(snippetAccounts, ConfigSnippetAccount{Name: m.Account, Directory: m.Directory})
+		}
 		snippetCerts = append(snippetCerts, ConfigSnippetCert{
 			Name:      m.Name,
 			Account:   m.Account,
@@ -92,7 +102,7 @@ func ImportPEMWithReport(store *storage.Store, opts PEMOptions, cfg *config.Conf
 	return &ImportReport{
 		Client:        "pem",
 		Results:       res,
-		ConfigSnippet: RenderConfigSnippet(nil, snippetCerts, cfg),
+		ConfigSnippet: RenderConfigSnippet(snippetAccounts, snippetCerts, cfg),
 	}, nil
 }
 
@@ -143,7 +153,7 @@ func materialFromPEM(opts PEMOptions) (CertMaterial, Result) {
 		ChainPEM:   chainPEM,
 		KeyPEM:     keyPEM,
 		Account:    opts.Account,
-		Directory:  NormalizeDirectoryURL(opts.Directory),
+		Directory:  opts.Directory,
 		IssuerType: "imported",
 	}, Result{}
 }

@@ -202,7 +202,11 @@ func cmdImportClient(p *paths.Paths, client string, args []string) int {
 		}
 	}
 
-	cfg := loadCfgSoft(p)
+	cfg, err := loadOptionalCfg(p)
+	if err != nil {
+		logError(fmt.Errorf("import: %w", err))
+		return 1
+	}
 	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
@@ -215,7 +219,7 @@ func cmdImportClient(p *paths.Paths, client string, args []string) int {
 
 	var verifyFn importer.AccountVerifyFunc
 	if verify {
-		verifyFn = makeAccountVerifier(cfg, "", proxyURL)
+		verifyFn = makeAccountVerifier(cfg, proxyURL)
 	}
 
 	return runImportReport(p, dryRun, printConfig, func(store *storage.Store) (*importer.ImportReport, error) {
@@ -287,7 +291,11 @@ func cmdImportAccount(p *paths.Paths, args []string) int {
 		return 2
 	}
 
-	cfg := loadCfgSoft(p)
+	cfg, err := loadOptionalCfg(p)
+	if err != nil {
+		logError(fmt.Errorf("import: %w", err))
+		return 1
+	}
 	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
@@ -306,7 +314,7 @@ func cmdImportAccount(p *paths.Paths, args []string) int {
 
 	var verifyFn importer.AccountVerifyFunc
 	if verify {
-		verifyFn = makeAccountVerifier(cfg, name, proxyURL)
+		verifyFn = makeAccountVerifier(cfg, proxyURL)
 	}
 
 	return runImportReport(p, dryRun, printConfig, func(store *storage.Store) (*importer.ImportReport, error) {
@@ -379,7 +387,11 @@ func cmdImportPEM(p *paths.Paths, subcmd string, args []string) int {
 		return 2
 	}
 
-	cfg := loadCfgSoft(p)
+	cfg, err := loadOptionalCfg(p)
+	if err != nil {
+		logError(fmt.Errorf("import: %w", err))
+		return 1
+	}
 	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
@@ -402,15 +414,18 @@ func cmdImportPEM(p *paths.Paths, subcmd string, args []string) int {
 	})
 }
 
-func loadCfgSoft(p *paths.Paths) *config.Config {
+// loadOptionalCfg is loadCfg for commands that also work without a config, such
+// as an import that precedes writing one. Only a missing file yields a nil
+// config; a broken one is an error, because account names and proxies come from
+// it.
+func loadOptionalCfg(p *paths.Paths) (*config.Config, error) {
 	if p == nil || p.Config == "" {
-		return nil
+		return nil, nil
 	}
-	cfg, err := config.Load(p.Config)
-	if err != nil {
-		return nil
+	if _, err := os.Stat(p.Config); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	return cfg
+	return loadCfg(p)
 }
 
 func resolveImportDirectory(cfg *config.Config, caName, directory string) (string, error) {
@@ -418,7 +433,7 @@ func resolveImportDirectory(cfg *config.Config, caName, directory string) (strin
 		return "", errors.New("--ca and --directory are mutually exclusive")
 	}
 	if directory != "" {
-		return importer.NormalizeDirectoryURL(directory), nil
+		return importer.CanonicalDirectoryURL(directory, cfg), nil
 	}
 	if caName == "" {
 		return "", nil
@@ -434,11 +449,11 @@ func resolveImportDirectory(cfg *config.Config, caName, directory string) (strin
 	if ca.Type != "acme" {
 		return "", fmt.Errorf("ca %q is %s, want acme", caName, ca.Type)
 	}
-	return importer.NormalizeDirectoryURL(ca.Directory), nil
+	return ca.Directory, nil
 }
 
-func makeAccountVerifier(cfg *config.Config, accountName, proxyOverride string) importer.AccountVerifyFunc {
-	return func(ctx context.Context, directory string, key crypto.Signer) (*importer.VerifiedAccount, error) {
+func makeAccountVerifier(cfg *config.Config, proxyOverride string) importer.AccountVerifyFunc {
+	return func(ctx context.Context, accountName, directory string, key crypto.Signer) (*importer.VerifiedAccount, error) {
 		proxy := proxyOverride
 		if proxy == "" {
 			proxy = proxyForAccount(cfg, accountName, directory)

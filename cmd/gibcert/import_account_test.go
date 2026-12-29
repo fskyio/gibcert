@@ -31,10 +31,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/importer"
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
@@ -243,6 +245,136 @@ func TestCLIImportAccountWithVerifyAgainstMockACME(t *testing.T) {
 	meta, err := store.LoadAccountMeta("custom")
 	if err != nil || meta.URL != srv.URL+"/acct/recovered" || meta.Email != "recovered@example.com" {
 		t.Fatalf("meta got %+v err=%v", meta, err)
+	}
+}
+
+func TestCLIImportVerifyUsesConfiguredProxy(t *testing.T) {
+	tests := []struct {
+		name   string
+		config string
+		args   []string
+	}{
+		{
+			name:   "account proxy, client import",
+			config: "ca corp {\n  directory %DIR%\n}\naccount work {\n  ca corp\n  proxy %PROXY%\n}\n",
+			args:   []string{"uacme", "--ca", "corp"},
+		},
+		{
+			name:   "account proxy, key file import",
+			config: "ca corp {\n  directory %DIR%\n}\naccount work {\n  ca corp\n  proxy %PROXY%\n}\n",
+			args:   []string{"account", "--name", "work"},
+		},
+		{
+			name:   "ca proxy, trailing slash in directory",
+			config: "ca corp {\n  directory %DIR%/\n  proxy %PROXY%\n}\n",
+			args:   []string{"uacme", "--directory", "%DIR%"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var direct, proxied atomic.Int32
+			ca := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				direct.Add(1)
+				http.Error(w, "direct", http.StatusInternalServerError)
+			}))
+			defer ca.Close()
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proxied.Add(1)
+				http.Error(w, "proxied", http.StatusInternalServerError)
+			}))
+			defer proxy.Close()
+			expand := strings.NewReplacer("%DIR%", ca.URL+"/directory", "%PROXY%", proxy.URL)
+
+			_, jwk := makeECJWKBytes(t)
+			src := t.TempDir()
+			keyFile := filepath.Join(src, "private", "key.pem")
+			if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(keyFile, jwk, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p := &paths.Paths{Config: filepath.Join(t.TempDir(), "gibcert.scfg"), State: t.TempDir()}
+			if err := os.WriteFile(p.Config, []byte(expand.Replace(tc.config)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{tc.args[0], "--verify", "--dry-run"}
+			for _, a := range tc.args[1:] {
+				args = append(args, expand.Replace(a))
+			}
+			if tc.args[0] == "account" {
+				args = append(args, "--key", keyFile)
+			} else {
+				args = append(args, src)
+			}
+			out, errOut, _ := captureCommand(t, func() int { return cmdImport(p, args) })
+			if direct.Load() != 0 || proxied.Load() == 0 {
+				t.Fatalf("direct=%d proxied=%d, want only proxied requests\nstdout=%q stderr=%q", direct.Load(), proxied.Load(), out, errOut)
+			}
+		})
+	}
+}
+
+func TestCLIImportAccountInheritsConfiguredDirectory(t *testing.T) {
+	_, jwk := makeECJWKBytes(t)
+	keyFile := filepath.Join(t.TempDir(), "private_key.json")
+	if err := os.WriteFile(keyFile, jwk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &paths.Paths{Config: filepath.Join(t.TempDir(), "gibcert.scfg"), State: t.TempDir()}
+	// The ca block relies on the default type.
+	if err := os.WriteFile(p.Config, []byte("ca corp {\n  directory https://ca.example/acme/dir/\n}\naccount work {\n  ca corp\n  email pki@example.com\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := captureCommand(t, func() int {
+		return cmdImport(p, []string{"account", "--name", "work", "--key", keyFile})
+	})
+	if code != 0 {
+		t.Fatalf("import account got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	meta, err := storage.New(p.State).LoadAccountMeta("work")
+	if err != nil || meta.Directory != "https://ca.example/acme/dir/" || meta.Email != "pki@example.com" {
+		t.Fatalf("meta got %+v err=%v, want configured directory and email", meta, err)
+	}
+	out, errOut, code = captureCommand(t, func() int { return cmdAccount(p, []string{"show", "work"}) })
+	if code != 0 || !strings.Contains(out, "configured (ca: corp)") || !strings.Contains(out, "directory:   https://ca.example/acme/dir/\n") {
+		t.Fatalf("account show got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestCLIBrokenConfigIsReported(t *testing.T) {
+	_, jwk := makeECJWKBytes(t)
+	src := t.TempDir()
+	keyFile := filepath.Join(src, "private", "key.pem")
+	if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, jwk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &paths.Paths{Config: filepath.Join(t.TempDir(), "gibcert.scfg"), State: filepath.Join(t.TempDir(), "state")}
+	if err := os.WriteFile(p.Config, []byte("include missing.scfg\naccount work {\n  ca letsencrypt\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"uacme", "--ca", "letsencrypt", src},
+		{"account", "--name", "work", "--key", keyFile},
+	} {
+		_, errOut, code := captureCommand(t, func() int { return cmdImport(p, args) })
+		if code != 1 || !strings.Contains(errOut, "missing.scfg") {
+			t.Fatalf("import %v got code=%d stderr=%q, want config error", args, code, errOut)
+		}
+	}
+	if _, err := os.Stat(p.State); !os.IsNotExist(err) {
+		t.Fatalf("import with a broken config wrote state: %v", err)
+	}
+
+	if _, err := importer.ImportAccountFile(t.Context(), storage.New(p.State), importer.AccountFileOptions{Name: "work", KeyPath: keyFile}); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := captureCommand(t, func() int { return cmdAccount(p, []string{"show", "work"}) })
+	if code != 1 || !strings.Contains(errOut, "config unavailable") || strings.Contains(out, "not in config") || strings.Contains(out, "orphaned") {
+		t.Fatalf("account show got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 }
 

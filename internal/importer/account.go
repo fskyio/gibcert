@@ -52,8 +52,9 @@ type VerifiedAccount struct {
 }
 
 // AccountVerifyFunc performs a read-only ACME account lookup against directory
-// using key.
-type AccountVerifyFunc func(ctx context.Context, directory string, key crypto.Signer) (*VerifiedAccount, error)
+// using key. account is the gibcert account name the key is imported as, so the
+// lookup can honor that account's connection settings.
+type AccountVerifyFunc func(ctx context.Context, account, directory string, key crypto.Signer) (*VerifiedAccount, error)
 
 // AccountOptions controls ACME account imports.
 type AccountOptions struct {
@@ -119,7 +120,7 @@ func ImportAccountFileWithReport(ctx context.Context, store *storage.Store, opts
 		Source:    source,
 		Name:      opts.Name,
 		KeyRaw:    raw,
-		Directory: NormalizeDirectoryURL(opts.Directory),
+		Directory: CanonicalDirectoryURL(opts.Directory, cfg),
 		Email:     strings.TrimSpace(opts.Email),
 		URL:       strings.TrimSpace(opts.URL),
 	}
@@ -222,11 +223,17 @@ func importAccountMaterial(ctx context.Context, store *storage.Store, m AccountM
 	if (existingKey || existingMeta) && !opts.Force {
 		r.Status = StatusSkipped
 		r.Detail = "account already in store (use --force to overwrite)"
+		if existingKey && !storedAccountKeyMatches(store, m.Name, signer) {
+			r.Detail = "a different account key is stored under this name (import under another name to keep both, or use --force to overwrite)"
+		}
 		return r, m
 	}
 
-	directory := NormalizeDirectoryURL(m.Directory)
+	directory := strings.TrimSpace(m.Directory)
 	accountURL := strings.TrimSpace(m.URL)
+	if isRetiredAccountURL(accountURL) {
+		accountURL = ""
+	}
 	email := strings.TrimSpace(m.Email)
 	verified := false
 
@@ -236,7 +243,7 @@ func importAccountMaterial(ctx context.Context, store *storage.Store, m AccountM
 			r.Detail = "cannot verify account without an ACME directory URL"
 			return r, m
 		}
-		v, err := opts.Verify(ctx, directory, signer)
+		v, err := opts.Verify(ctx, m.Name, directory, signer)
 		if err != nil {
 			r.Status = StatusFailed
 			r.Detail = fmt.Sprintf("verify at CA: %v", err)
@@ -307,6 +314,17 @@ func importAccountMaterial(ctx context.Context, store *storage.Store, m AccountM
 	r.Status = StatusImported
 	r.Detail = detail
 	return r, m
+}
+
+// storedAccountKeyMatches reports whether the account stored under name holds
+// the same key as key.
+func storedAccountKeyMatches(store *storage.Store, name string, key crypto.Signer) bool {
+	stored, err := storage.ReadKey(store.AccountKeyPath(name))
+	if err != nil {
+		return false
+	}
+	pub, ok := stored.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && pub.Equal(key.Public())
 }
 
 func describeAccount(pub crypto.PublicKey, email, accountURL, directory string, verified bool) string {

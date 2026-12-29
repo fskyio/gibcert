@@ -145,7 +145,6 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 						directory = DirectoryForHost(parsed.Host, cfg)
 					}
 				}
-				directory = NormalizeDirectoryURL(directory)
 
 				cand.Material = AccountMaterial{
 					Source:    sourceID,
@@ -216,6 +215,7 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 				SourceID:        sourceID,
 				DefaultName:     defaultName,
 				AccountSourceID: acctSourceID,
+				ForeignIssuer:   len(caSlugAccounts[f.caSlug]) == 0,
 			}
 			crtPEM, err := os.ReadFile(filepath.Join(f.dir, f.domain+".crt"))
 			if err != nil {
@@ -235,7 +235,7 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 				disc.Certs = append(disc.Certs, cand)
 				continue
 			}
-			directory := NormalizeDirectoryURL(DirectoryForCertMagicSlug(f.caSlug, cfg))
+			directory := DirectoryForCertMagicSlug(f.caSlug, cfg)
 			cand.Material = CertMaterial{
 				Source:     sourceID,
 				Name:       defaultName,

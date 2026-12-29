@@ -95,8 +95,7 @@ func looksLikeDehydrated(root string) bool {
 }
 
 type dehydratedAccountIDJSON struct {
-	ID  string `json:"id"`
-	URI string `json:"uri"`
+	URL string `json:"url"`
 }
 
 type dehydratedRegInfoJSON struct {
@@ -121,7 +120,7 @@ func discoverDehydrated(root string, _ *config.Config) (*Discovery, error) {
 		if resolved, ok := dehydratedCAs[ca]; ok {
 			configuredDir = resolved
 		} else if strings.HasPrefix(ca, "https://") || strings.HasPrefix(ca, "http://") {
-			configuredDir = NormalizeDirectoryURL(ca)
+			configuredDir = ca
 		}
 	}
 
@@ -145,7 +144,6 @@ func discoverDehydrated(root string, _ *config.Config) (*Discovery, error) {
 			if directory == "" {
 				directory = configuredDir
 			}
-			directory = NormalizeDirectoryURL(directory)
 
 			sourceID := e.Name()
 			if directory != "" {
@@ -167,11 +165,7 @@ func discoverDehydrated(root string, _ *config.Config) (*Discovery, error) {
 			if idBytes, err := os.ReadFile(filepath.Join(dir, "account_id.json")); err == nil {
 				var idObj dehydratedAccountIDJSON
 				if err := json.Unmarshal(idBytes, &idObj); err == nil {
-					if idObj.ID != "" {
-						accountURL = strings.TrimSpace(idObj.ID)
-					} else if idObj.URI != "" {
-						accountURL = strings.TrimSpace(idObj.URI)
-					}
+					accountURL = strings.TrimSpace(idObj.URL)
 				}
 			}
 			if regBytes, err := os.ReadFile(filepath.Join(dir, "registration_info.json")); err == nil {
@@ -186,7 +180,9 @@ func discoverDehydrated(root string, _ *config.Config) (*Discovery, error) {
 					}
 				}
 			}
-			if fileExists(filepath.Join(dir, "deactivated")) && status == "" {
+			// dehydrated only creates this marker on deactivation;
+			// registration_info.json keeps its original "valid" status.
+			if fileExists(filepath.Join(dir, "deactivated")) {
 				status = "deactivated"
 			}
 

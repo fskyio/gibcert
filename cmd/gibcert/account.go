@@ -198,7 +198,10 @@ func cmdAccountShow(p *paths.Paths, args []string) int {
 		return 2
 	}
 
-	cfg := loadCfgSoft(p)
+	cfg, cfgErr := loadOptionalCfg(p)
+	if cfgErr != nil {
+		fmt.Fprintf(os.Stderr, "gibcert: config unavailable (%v); showing stored state only\n", cfgErr)
+	}
 	store := newStore(p)
 
 	configured := collectConfiguredAccounts(cfg)
@@ -234,10 +237,16 @@ func cmdAccountShow(p *paths.Paths, args []string) int {
 		} else {
 			fmt.Printf("config:      %s\n", ov.source)
 		}
+	} else if cfgErr != nil {
+		fmt.Println("config:      unavailable")
 	} else {
 		fmt.Println("config:      not in config")
 	}
-	fmt.Printf("status:      %s\n", accountRowStatus(ov, isConfigured, meta, metaErr, keyErr))
+	if cfgErr != nil {
+		fmt.Println("status:      unknown")
+	} else {
+		fmt.Printf("status:      %s\n", accountRowStatus(ov, isConfigured, meta, metaErr, keyErr))
+	}
 
 	dir := ov.directory
 	if dir == "" && meta != nil {
@@ -298,6 +307,9 @@ func cmdAccountShow(p *paths.Paths, args []string) int {
 		for _, a := range archives {
 			fmt.Printf("  %s\n", a)
 		}
+	}
+	if cfgErr != nil {
+		return 1
 	}
 	return 0
 }

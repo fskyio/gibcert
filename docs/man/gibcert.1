@@ -292,12 +292,15 @@ both accounts and certificates are imported.
 Target account names match \fB\-\-config\fR when unambiguous, otherwise derive
 from the CA profile or hostname, and can be overridden with \fB\-\-map\fR or
 \fB\-\-name\fR (including ca:<ca-name> for implicit accounts).
+\fB\-\-name\fR needs exactly one selected item, counting accounts.
+A missing config file is fine, but an invalid one is an error.
 \fB\-\-only\fR and \fB\-\-except\fR accept typed IDs (account/NAME, cert/NAME)
 or bare source/target names; unmatched filters are an error.
 \fB\-\-verify\fR performs a read\-only onlyReturnExisting lookup at the CA to
 confirm the account is valid and recover missing account URLs and emails.
 \fB\-\-print\-config\fR writes starter gibcert.scfg blocks to stdout (status
-goes to stderr) without modifying config files.
+goes to stderr) without modifying config files. Items the config already
+defines are only listed in a comment.
 \fB\-\-dry\-run\fR is read\-only and does not create state directories.
 \fB\-\-force\fR overwrites existing canonical state after archiving the prior
 account or certificate key.

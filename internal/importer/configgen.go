@@ -17,6 +17,7 @@ package importer
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -43,6 +44,8 @@ type ConfigSnippetCert struct {
 // RenderConfigSnippet generates a starter gibcert.scfg fragment for imported
 // accounts and certificates. The output is meant to be reviewed and edited by
 // the operator (for challenge and deploy settings); it never contains secrets.
+// Accounts and certificates that cfg already defines are only named in a
+// comment, so the fragment can be appended to that config.
 func RenderConfigSnippet(accounts []ConfigSnippetAccount, certs []ConfigSnippetCert, cfg *config.Config) string {
 	if len(accounts) == 0 && len(certs) == 0 {
 		return ""
@@ -51,6 +54,10 @@ func RenderConfigSnippet(accounts []ConfigSnippetAccount, certs []ConfigSnippetC
 	var b strings.Builder
 	b.WriteString("# Starter gibcert configuration for imported state.\n")
 	b.WriteString("# Review carefully, add challenge and deploy blocks, then run `gibcert check`.\n")
+	accounts, certs, configured := splitConfigured(accounts, certs, cfg)
+	if len(configured) > 0 {
+		fmt.Fprintf(&b, "# Already configured: %s\n", strings.Join(configured, ", "))
+	}
 
 	// Collect any custom (non-built-in, not already configured) ACME CAs so
 	// account/certificate blocks can reference them by name.
@@ -90,7 +97,7 @@ func RenderConfigSnippet(accounts []ConfigSnippetAccount, certs []ConfigSnippetC
 			}
 			customByDir[norm] = name
 			usedCANames[name] = true
-			customCAs = append(customCAs, customCA{name: name, directory: norm})
+			customCAs = append(customCAs, customCA{name: name, directory: strings.TrimSpace(dir)})
 			return name
 		}
 		if existing, ok := customByDir[norm]; ok {
@@ -103,7 +110,7 @@ func RenderConfigSnippet(accounts []ConfigSnippetAccount, certs []ConfigSnippetC
 		}
 		customByDir[norm] = caName
 		usedCANames[caName] = true
-		customCAs = append(customCAs, customCA{name: caName, directory: norm})
+		customCAs = append(customCAs, customCA{name: caName, directory: strings.TrimSpace(dir)})
 		return caName
 	}
 
@@ -210,6 +217,32 @@ func RenderConfigSnippet(accounts []ConfigSnippetAccount, certs []ConfigSnippetC
 	}
 
 	return b.String()
+}
+
+// splitConfigured separates the items cfg already defines from those that still
+// need a block, returning the former as quoted labels.
+func splitConfigured(accounts []ConfigSnippetAccount, certs []ConfigSnippetCert, cfg *config.Config) ([]ConfigSnippetAccount, []ConfigSnippetCert, []string) {
+	if cfg == nil {
+		return accounts, certs, nil
+	}
+	var configured []string
+	var newAccounts []ConfigSnippetAccount
+	for _, a := range accounts {
+		if slices.ContainsFunc(cfg.Accounts, func(c *config.Account) bool { return c.Name == a.Name }) {
+			configured = append(configured, "account "+quoteSCFG(a.Name))
+			continue
+		}
+		newAccounts = append(newAccounts, a)
+	}
+	var newCerts []ConfigSnippetCert
+	for _, c := range certs {
+		if slices.ContainsFunc(cfg.Certificates, func(cc *config.Certificate) bool { return cc.Name == c.Name }) {
+			configured = append(configured, "certificate "+quoteSCFG(c.Name))
+			continue
+		}
+		newCerts = append(newCerts, c)
+	}
+	return newAccounts, newCerts, configured
 }
 
 func quoteSCFG(s string) string {

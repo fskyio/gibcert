@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,8 +56,12 @@ type CertCandidate struct {
 	SourceID        string
 	DefaultName     string
 	AccountSourceID string
-	Material        CertMaterial
-	LoadError       string
+	// ForeignIssuer is set when the source attributes the certificate to an
+	// issuer without a discovered account, such as Caddy's internal CA. It is
+	// then neither given the fallback directory nor linked by guesswork.
+	ForeignIssuer bool
+	Material      CertMaterial
+	LoadError     string
 }
 
 // ClientOptions controls a unified client-directory import run.
@@ -174,6 +179,14 @@ func DiscoverClient(client, root string, cfg *config.Config) (*Discovery, bool, 
 	if err != nil {
 		return nil, detected, err
 	}
+	for i := range disc.Accounts {
+		m := &disc.Accounts[i].Material
+		m.Directory = CanonicalDirectoryURL(m.Directory, cfg)
+	}
+	for i := range disc.Certs {
+		m := &disc.Certs[i].Material
+		m.Directory = CanonicalDirectoryURL(m.Directory, cfg)
+	}
 	return disc, detected, nil
 }
 
@@ -193,14 +206,14 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 	accounts := append([]AccountCandidate(nil), disc.Accounts...)
 	certs := append([]CertCandidate(nil), disc.Certs...)
 
-	if fallbackDir := NormalizeDirectoryURL(opts.Directory); fallbackDir != "" {
+	if fallbackDir := CanonicalDirectoryURL(opts.Directory, opts.Config); fallbackDir != "" {
 		for i := range accounts {
 			if accounts[i].Material.Directory == "" {
 				accounts[i].Material.Directory = fallbackDir
 			}
 		}
 		for i := range certs {
-			if certs[i].Material.Directory == "" {
+			if certs[i].Material.Directory == "" && !certs[i].ForeignIssuer {
 				certs[i].Material.Directory = fallbackDir
 			}
 		}
@@ -249,7 +262,7 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 	if opts.Name != "" {
 		total := len(selAccounts) + len(selCerts)
 		if total != 1 {
-			return nil, fmt.Errorf("import %s: --name requires exactly one selected item (matched %d); use --only or --map", disc.Client, total)
+			return nil, fmt.Errorf("import %s: --name requires exactly one selected item (matched %d); narrow the selection with --accounts, --certs, or --only, or rename with --map", disc.Client, total)
 		}
 		if err := config.ValidateStateName(opts.Name); err != nil {
 			return nil, fmt.Errorf("import %s: invalid --name %q: %w", disc.Client, opts.Name, err)
@@ -286,11 +299,19 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 		Results:  make([]Result, 0, len(selAccounts)+len(selCerts)),
 	}
 
-	// Track which accounts are available (imported, planned, or already stored)
-	// so linked certificates record CertMeta.Account without creating dangling
-	// references to accounts that were not imported.
-	availableAccounts := map[string]bool{}
+	// Track by source ID which accounts gibcert holds the key of after this run,
+	// so certificates never record an account that was not imported or whose
+	// name belongs to another key.
+	usable := map[string]bool{}
+	inSnippet := map[string]bool{}
 	var snippetAccounts []ConfigSnippetAccount
+	addSnippetAccount := func(sourceID string, m AccountMaterial) {
+		if inSnippet[sourceID] {
+			return
+		}
+		inSnippet[sourceID] = true
+		snippetAccounts = append(snippetAccounts, ConfigSnippetAccount{Name: m.Name, Directory: m.Directory, Email: m.Email})
+	}
 	for _, a := range selAccounts {
 		if a.LoadError != "" {
 			report.Results = append(report.Results, Result{
@@ -314,53 +335,46 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 		}
 		report.Results = append(report.Results, res...)
 		for i, r := range res {
-			usable := r.Status == StatusImported || r.Status == StatusPlanned ||
-				(r.Status == StatusSkipped && fileExists(store.AccountKeyPath(r.Name)))
-			if usable {
-				availableAccounts[r.Name] = true
-				rm := resolved[i]
-				snippetAccounts = append(snippetAccounts, ConfigSnippetAccount{
-					Name:      r.Name,
-					Directory: rm.Directory,
-					Email:     rm.Email,
-				})
+			if r.Status == StatusImported || r.Status == StatusPlanned ||
+				(r.Status == StatusSkipped && storedAccountMatches(store, resolved[i])) {
+				usable[a.SourceID] = true
+				addSnippetAccount(a.SourceID, resolved[i])
 			}
 		}
 	}
 
 	// Build account lookup tables across all discovered accounts so certs can
 	// link to accounts imported in this run or already present in the store.
-	sourceToAccount := map[string]string{}
-	dirCounts := map[string]int{}
-	dirAccount := map[string]string{}
-	for _, a := range accounts {
-		sourceToAccount[a.SourceID] = a.Material.Name
+	bySource := map[string]*AccountCandidate{}
+	byDirectory := map[string][]*AccountCandidate{}
+	for i := range accounts {
+		a := &accounts[i]
+		bySource[a.SourceID] = a
 		if norm := NormalizeDirectoryURL(a.Material.Directory); norm != "" {
-			dirCounts[norm]++
-			dirAccount[norm] = a.Material.Name
+			byDirectory[norm] = append(byDirectory[norm], a)
 		}
-		if fileExists(store.AccountKeyPath(a.Material.Name)) {
-			availableAccounts[a.Material.Name] = true
+		if !usable[a.SourceID] && storedAccountMatches(store, a.Material) {
+			usable[a.SourceID] = true
 		}
 	}
 
 	var snippetCerts []ConfigSnippetCert
 	for _, c := range selCerts {
-		suggestedAccount := ""
-		if c.AccountSourceID != "" {
-			suggestedAccount = sourceToAccount[c.AccountSourceID]
-		}
-		if suggestedAccount == "" && c.Material.Directory != "" {
-			norm := NormalizeDirectoryURL(c.Material.Directory)
-			if dirCounts[norm] == 1 {
-				suggestedAccount = dirAccount[norm]
+		var account *AccountCandidate
+		switch {
+		case c.AccountSourceID != "":
+			account = bySource[c.AccountSourceID]
+		case c.Material.Directory != "":
+			if matches := byDirectory[NormalizeDirectoryURL(c.Material.Directory)]; len(matches) == 1 {
+				account = matches[0]
 			}
+		case !c.ForeignIssuer && len(accounts) == 1:
+			account = &accounts[0]
 		}
-		if suggestedAccount == "" && len(accounts) == 1 && c.Material.Directory == "" {
-			suggestedAccount = accounts[0].Material.Name
-		}
-		if suggestedAccount != "" && availableAccounts[suggestedAccount] {
-			c.Material.Account = suggestedAccount
+		if account != nil && usable[account.SourceID] {
+			c.Material.Account = account.Material.Name
+		} else {
+			account = nil
 		}
 
 		if c.LoadError != "" {
@@ -385,9 +399,12 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 		report.Results = append(report.Results, res...)
 		for _, r := range res {
 			if r.Status != StatusFailed {
+				if account != nil {
+					addSnippetAccount(account.SourceID, account.Material)
+				}
 				snippetCerts = append(snippetCerts, ConfigSnippetCert{
 					Name:      r.Name,
-					Account:   suggestedAccount,
+					Account:   c.Material.Account,
 					Directory: c.Material.Directory,
 					CertPEM:   c.Material.CertPEM,
 				})
@@ -397,6 +414,15 @@ func ImportClient(ctx context.Context, store *storage.Store, opts ClientOptions)
 
 	report.ConfigSnippet = RenderConfigSnippet(snippetAccounts, snippetCerts, opts.Config)
 	return report, nil
+}
+
+// storedAccountMatches reports whether m's key is already stored under m.Name.
+func storedAccountMatches(store *storage.Store, m AccountMaterial) bool {
+	if config.ValidateStateName(m.Name) != nil {
+		return false
+	}
+	key, err := ParsePrivateKey(m.KeyRaw)
+	return err == nil && storedAccountKeyMatches(store, m.Name, key)
 }
 
 type configuredAccountRef struct {
@@ -455,50 +481,73 @@ func configuredAccountRefs(cfg *config.Config) []configuredAccountRef {
 	return out
 }
 
+// resolveAccountNames picks a target name for every discovered account. A
+// configured name goes to the account that matches it by email, or else to the
+// only one that matches it by directory. All other accounts get a name derived
+// from their CA, with a suffix where needed to keep it distinct from the other
+// accounts and from configured names.
 func resolveAccountNames(accounts []AccountCandidate, cfg *config.Config) {
 	cfgRefs := configuredAccountRefs(cfg)
+	reserved := map[string]bool{}
+	for _, r := range cfgRefs {
+		reserved[r.name] = true
+	}
 
+	type configMatch struct {
+		name    string
+		byEmail bool
+	}
+	matches := make([]configMatch, len(accounts))
+	emailClaims, dirClaims := map[string]int{}, map[string]int{}
+	for i, a := range accounts {
+		name, byEmail := matchConfiguredAccount(cfgRefs, NormalizeDirectoryURL(a.Material.Directory), a.Material.Email)
+		matches[i] = configMatch{name: name, byEmail: byEmail}
+		if byEmail {
+			emailClaims[name]++
+		} else if name != "" {
+			dirClaims[name]++
+		}
+	}
+
+	counts := map[string]int{}
+	var derived []int
 	for i := range accounts {
-		a := &accounts[i]
+		a, m := &accounts[i], matches[i]
 		a.Material.Source = a.SourceID
-		normDir := NormalizeDirectoryURL(a.Material.Directory)
-		a.Material.Directory = normDir
-
-		if name, matched := matchConfiguredAccount(cfgRefs, normDir, a.Material.Email); matched {
-			a.DefaultName = name
-			a.Material.Name = name
+		contested := m.name != "" && (m.byEmail || emailClaims[m.name] == 0)
+		if contested && (emailClaims[m.name] == 1 || (emailClaims[m.name] == 0 && dirClaims[m.name] == 1)) {
+			a.DefaultName = m.name
+			a.Material.Name = m.name
 			a.Material.NameReason = "matched config"
 			continue
 		}
-		if normDir != "" {
-			name := DefaultAccountNameForDirectory(normDir, cfg)
-			a.DefaultName = name
-			a.Material.Name = name
-			if _, builtin := CAProfileForDirectory(normDir, cfg); builtin {
+
+		if a.Material.Directory != "" {
+			a.DefaultName = DefaultAccountNameForDirectory(a.Material.Directory, cfg)
+			if _, builtin := CAProfileForDirectory(a.Material.Directory, cfg); builtin {
 				a.Material.NameReason = "from CA profile"
 			}
-			continue
-		}
-		if a.DefaultName == "" {
+		} else if a.DefaultName == "" {
 			a.DefaultName = sanitizeStateToken(a.SourceID)
 		}
+		if contested {
+			a.Material.NameReason = "ambiguous config match"
+		}
 		a.Material.Name = a.DefaultName
+		counts[a.DefaultName]++
+		derived = append(derived, i)
 	}
 
-	// Disambiguate colliding account names deterministically.
-	counts := map[string]int{}
-	for _, a := range accounts {
-		counts[a.Material.Name]++
-	}
-	used := map[string]bool{}
-	for _, a := range accounts {
-		if counts[a.Material.Name] == 1 {
-			used[a.Material.Name] = true
+	// Disambiguate colliding derived names deterministically.
+	used := maps.Clone(reserved)
+	for _, i := range derived {
+		if name := accounts[i].Material.Name; counts[name] == 1 && !reserved[name] {
+			used[name] = true
 		}
 	}
-	for i := range accounts {
+	for _, i := range derived {
 		base := accounts[i].Material.Name
-		if counts[base] <= 1 {
+		if counts[base] == 1 && !reserved[base] {
 			continue
 		}
 		candidate := disambiguatedAccountName(base, accounts[i])
@@ -517,7 +566,10 @@ func resolveAccountNames(accounts []AccountCandidate, cfg *config.Config) {
 	}
 }
 
-func matchConfiguredAccount(refs []configuredAccountRef, normDir, email string) (string, bool) {
+// matchConfiguredAccount returns the configured account that fits normDir and
+// email, and whether the email matched. The name is empty without a single best
+// match.
+func matchConfiguredAccount(refs []configuredAccountRef, normDir, email string) (name string, byEmail bool) {
 	if normDir == "" || len(refs) == 0 {
 		return "", false
 	}
@@ -536,7 +588,7 @@ func matchConfiguredAccount(refs []configuredAccountRef, normDir, email string) 
 		return emailMatches[0].name, true
 	}
 	if len(dirMatches) == 1 {
-		return dirMatches[0].name, true
+		return dirMatches[0].name, false
 	}
 	return "", false
 }

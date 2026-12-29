@@ -183,7 +183,6 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 						directory = DirectoryForHost(parsed.Host, cfg)
 					}
 				}
-				directory = NormalizeDirectoryURL(directory)
 
 				cand.Material = AccountMaterial{
 					Source:    sourceID,
@@ -287,7 +286,7 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 				CertPEM:    leafPEM,
 				ChainPEM:   chainPEM,
 				KeyPEM:     keyPEM,
-				Directory:  NormalizeDirectoryURL(directory),
+				Directory:  directory,
 				IssuerType: "imported",
 			}
 			disc.Certs = append(disc.Certs, cand)

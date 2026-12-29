@@ -118,7 +118,7 @@ Statuses are:
 
 ### `gibcert account show <account>`
 
-Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts.
+Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
 
 ### `gibcert account rotate-key <account>`
 
@@ -378,20 +378,22 @@ Import ACME accounts and certificate material from another ACME client's state d
 
 When `<client>` is omitted (or set to `auto`), gibcert detects the client layout from `<path>` (`acme.sh`, `caddy`, `certbot`, `dehydrated`, `lego`, or `uacme`). By default, **both accounts and certificates** are imported; pass `--accounts` or `--certs` to limit the run to one category.
 
-Imported accounts are stored under `<state-dir>/accounts/<name>/` (directory mode `0700`, `account.key` PKCS#8 PEM and `account.json` both mode `0600`). Account keys may be PEM (PKCS#8, PKCS#1, or SEC1 EC) or RFC 7517 JWK JSON (such as Certbot's `private_key.json`) using RSA or ECDSA P-256/P-384/P-521. Accounts marked `deactivated` or `revoked` in source metadata are skipped unless `--force` is passed.
+Imported accounts are stored under `<state-dir>/accounts/<name>/` (directory mode `0700`, `account.key` PKCS#8 PEM and `account.json` both mode `0600`). Account keys may be PEM (PKCS#8, PKCS#1, or SEC1 EC) or RFC 7517 JWK JSON (such as Certbot's `private_key.json`) using RSA or ECDSA P-256/P-384/P-521. Accounts the source client records as `deactivated` or `revoked` are skipped unless `--force` is passed.
 
 Target account names are resolved in order:
 
 1. Explicit `--map` or `--name` override (accepting `ca:<ca-name>` for implicit accounts).
-2. An unambiguous match in `--config` (when present and loadable) by normalized ACME directory URL and email.
-3. The matching built-in CA profile name (`letsencrypt`, `letsencrypt-staging`, `zerossl`, `google`, `buypass`, `sslcom`) or sanitized CA hostname, disambiguated deterministically when multiple accounts share a CA.
+2. A match in `--config` by ACME directory URL. If several source accounts use that directory, the configured name goes to the one with the configured email; without such a match the names below are used and the account is reported as `ambiguous config match`, so pick one with `--map`.
+3. The matching CA profile name (such as `letsencrypt` or `zerossl`) or sanitized CA hostname, with a suffix when multiple accounts share a CA or the name is already configured for another account.
 
-When an imported certificate is linked to an imported or already-stored account (for example via Certbot's `renewal/<name>.conf`), `CertMeta.Account` records that account so `gibcert revoke` and `gibcert prune` recognise it, while `IssuerType` remains `imported`.
+The config file is optional, but one that exists must be valid: it determines account names, custom CA profiles, and the proxy for `--verify`.
+
+When an imported certificate belongs to an account that gibcert holds the key of (for example via Certbot's `renewal/<name>.conf`), `CertMeta.Account` records that account so `gibcert revoke` and `gibcert prune` recognise it, while `IssuerType` remains `imported`. If another account key is already stored under the target name, the source account is skipped and its certificates are imported without an account.
 
 Supported client layouts:
 
-- `acme.sh`: walks `ca/` (and legacy root `account.key`) for `account.key`, `ca.conf` (`ACCOUNT_URL`), `account.json`, and `account.conf` (`ACCOUNT_EMAIL`), plus per-domain certificate directories (`example.com_ecc` defaults to `example.com-ecc`).
-- `caddy`: reads CertMagic storage under `acme/<ca-slug>/users/<user>/` (`*.key`, `*.json`) and `certificates/<ca-slug>/<domain>/` (`<domain>.crt`, `<domain>.key`).
+- `acme.sh`: walks `ca/` (and legacy root `account.key`) for `account.key`, `ca.conf` (`ACCOUNT_URL`, `CA_EMAIL`), `account.json`, and `account.conf` (`ACCOUNT_EMAIL`), plus per-domain certificate directories (`example.com_ecc` defaults to `example.com-ecc`).
+- `caddy`: reads CertMagic storage under `acme/<ca-slug>/users/<user>/` (`*.key`, `*.json`) and `certificates/<ca-slug>/<domain>/` (`<domain>.crt`, `<domain>.key`). Certificates from Caddy's internal CA are imported without an account.
 - `certbot`: walks `accounts/` for `private_key.json` (JWK), `regr.json`, and `meta.json`, cross-referenced with `renewal/*.conf` (`account` and `server`), plus `live/<name>/`.
 - `dehydrated`: reads `accounts/<base64url-ca>/` (`account_key.pem`, `account_id.json`, `registration_info.json`, `deactivated`) and `certs/<alias>/` using `config` for CA resolution.
 - `lego`: reads `accounts/<server>/<user>/` (`keys/<user>.key`, `account.json`) and `certificates/` (`*.key`, `*.crt`, optional `*.issuer.crt` and `*.json`).
@@ -404,12 +406,12 @@ Supported client layouts:
 | `--only ID` | Import only matching items (`account/NAME`, `cert/NAME`, or bare source/target name). Repeatable. Unmatched patterns are an error. |
 | `--except ID` | Skip matching items. Repeatable. Unmatched patterns are an error. |
 | `--map SRC=DST` | Rename a discovered account or certificate (`SRC` matches `account/...`, `cert/...`, or an unambiguous bare name). Repeatable. |
-| `--name NAME` | Store a single selected account or certificate under `NAME`. |
+| `--name NAME` | Store a single selected account or certificate under `NAME`. Accounts count as items, so combine it with `--certs` or `--only` to name the only certificate. |
 | `--ca NAME` | Fallback ACME CA profile when the source does not record a directory URL. Mutually exclusive with `--directory`. |
 | `--directory URL` | Fallback ACME directory URL. Mutually exclusive with `--ca`. |
 | `--verify` | Verify imported accounts against their CA (`onlyReturnExisting: true`, RFC 8555 section 7.3.1), confirming `status == "valid"` and recovering missing account URLs and emails without ever registering a new account. Offline by default. |
 | `--proxy URL` | Proxy URL for `--verify` (overrides any configured CA/account proxy). Requires `--verify`. |
-| `--print-config` | Write starter `gibcert.scfg` blocks for imported/planned items to stdout (status output goes to stderr). Never edits config files and never prints secrets. |
+| `--print-config` | Write starter `gibcert.scfg` blocks for imported/planned items to stdout (status output goes to stderr). Items that `--config` already defines are only listed in a comment. Never edits config files and never prints secrets. |
 | `--dry-run` | Print what would be imported without creating directories or writing state. |
 | `--force` | Overwrite existing canonical state, archiving the prior `account.key` or `privkey.pem` first. |
 

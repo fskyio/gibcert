@@ -349,9 +349,9 @@ func TestImportAccountVerifyAndDeactivatedHandling(t *testing.T) {
 		KeyRaw:    jwk,
 		Directory: "https://acme-v02.api.letsencrypt.org/directory",
 	}}, AccountOptions{
-		Verify: func(_ context.Context, directory string, key crypto.Signer) (*VerifiedAccount, error) {
-			if directory != "https://acme-v02.api.letsencrypt.org/directory" {
-				return nil, errors.New("unexpected directory")
+		Verify: func(_ context.Context, account, directory string, key crypto.Signer) (*VerifiedAccount, error) {
+			if account != "letsencrypt" || directory != "https://acme-v02.api.letsencrypt.org/directory" {
+				return nil, errors.New("unexpected account or directory")
 			}
 			return &VerifiedAccount{
 				URL:    "https://acme-v02.api.letsencrypt.org/acme/acct/99",
@@ -375,7 +375,7 @@ func TestImportAccountVerifyAndDeactivatedHandling(t *testing.T) {
 		KeyRaw:    jwk,
 		Directory: "https://acme-v02.api.letsencrypt.org/directory",
 	}}, AccountOptions{
-		Verify: func(_ context.Context, _ string, _ crypto.Signer) (*VerifiedAccount, error) {
+		Verify: func(_ context.Context, _, _ string, _ crypto.Signer) (*VerifiedAccount, error) {
 			return &VerifiedAccount{URL: "https://ca/acct/2", Status: "deactivated"}, nil
 		},
 	})
