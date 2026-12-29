@@ -162,7 +162,7 @@ type examplesData struct {
 	RepoDir  string
 }
 
-var docGroupOrder = []string{"Getting Started", "Reference", "Operations"}
+var docGroupOrder = []string{"Getting Started", "Migration", "Reference", "Operations"}
 
 var markdownPages = []docSpec{
 	{
@@ -182,6 +182,16 @@ var markdownPages = []docSpec{
 		Title:       "Comparison and Fit",
 		Summary:     "Where gibcert fits alongside web-server ACME, traditional ACME clients, OS tools, and private PKIs.",
 		TOCMaxLevel: 2,
+		NavSection:  "docs",
+		InDocsIndex: true,
+	},
+	{
+		Src:         "docs/migration.md",
+		Out:         "docs/migration/index.html",
+		Group:       "Migration",
+		Title:       "Migration Guide",
+		Summary:     "Switching to gibcert from Certbot, acme.sh, Caddy, lego, dehydrated, uacme, or any other ACME client: import accounts and certificates, wire up the config, cut over renewal, and roll back.",
+		TOCMaxLevel: 3,
 		NavSection:  "docs",
 		InDocsIndex: true,
 	},

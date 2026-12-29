@@ -205,6 +205,8 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 		"docs/usage.md",
 		"docs/comparison/index.html",
 		"docs/comparison.md",
+		"docs/migration/index.html",
+		"docs/migration.md",
 		"docs/configuration/index.html",
 		"docs/configuration.md",
 		"docs/cli-reference/index.html",
