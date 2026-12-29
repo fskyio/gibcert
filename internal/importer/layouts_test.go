@@ -195,12 +195,21 @@ func TestImportAccountsFromRetiredLetsEncryptEndpoint(t *testing.T) {
 }
 
 func TestImportCaddyCustomCADirectoryFromCertMetadata(t *testing.T) {
-	const recorded = "https://ca.corp.example:9000/acme/acme/directory"
+	const (
+		custom   = "https://ca.corp.example:9000/acme/acme/directory"
+		slug     = "ca.corp.example-9000-acme-acme-directory"
+		fallback = "https://fallback.example:9000/directory"
+	)
 	for _, tc := range []struct {
-		name, slug, want string
+		name, slug, recorded, fallback, want string
 	}{
-		{"recorded URL matches slug", "ca.corp.example-9000-acme-acme-directory", recorded},
-		{"recorded URL from another CA is ignored", "other.example-9000-directory", ""},
+		{"recorded URL matches slug", slug, custom, "", custom},
+		{"recorded URL wins over --directory", slug, custom, fallback, custom},
+		{"recorded URL from another CA is ignored", "other.example-9000-directory", custom, "", ""},
+		{"IPv6 host", "fd00--5-9000-acme-acme-directory", "https://[fd00::5]:9000/acme/acme/directory", "", "https://[fd00::5]:9000/acme/acme/directory"},
+		// Caddy 2.6 does not record the URL.
+		{"no recorded URL", slug, "", "", ""},
+		{"no recorded URL uses --directory", slug, "", fallback, fallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src, store := t.TempDir(), storage.New(t.TempDir())
@@ -211,9 +220,9 @@ func TestImportCaddyCustomCADirectoryFromCertMetadata(t *testing.T) {
 				"acme/" + tc.slug + "/users/ops@example.com/ops.json": `{"status":"valid"}`,
 				certDir + ".crt":  string(fc.leafPEM),
 				certDir + ".key":  string(fc.keyPEM),
-				certDir + ".json": `{"issuer_data":{"ca":"` + recorded + `"}}`,
+				certDir + ".json": `{"issuer_data":{"ca":"` + tc.recorded + `"}}`,
 			})
-			importClient(t, store, ClientOptions{Path: src})
+			importClient(t, store, ClientOptions{Path: src, Directory: tc.fallback})
 			meta, err := store.LoadCertMeta("app.corp.example")
 			if err != nil || meta.Directory != tc.want {
 				t.Fatalf("meta=%+v err=%v, want directory %q", meta, err, tc.want)
@@ -392,6 +401,27 @@ func TestCanonicalDirectoryURL(t *testing.T) {
 	} {
 		if got := CanonicalDirectoryURL(raw, cfg); got != want {
 			t.Errorf("CanonicalDirectoryURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// The expected slugs were produced by CertMagic v0.25.6.
+func TestCertMagicSlugMatchesCertMagic(t *testing.T) {
+	for directory, want := range map[string]string{
+		"https://acme-v02.api.letsencrypt.org/directory":   "acme-v02.api.letsencrypt.org-directory",
+		"https://acme.zerossl.com/v2/DV90":                 "acme.zerossl.com-v2-dv90",
+		"https://acme.digicert.com/v2/acme/directory/":     "acme.digicert.com-v2-acme-directory",
+		"https://ca.corp.example:9000/acme/acme/directory": "ca.corp.example-9000-acme-acme-directory",
+		"https://[fd00::5]:9000/acme/acme/directory":       "fd00--5-9000-acme-acme-directory",
+		"https://ca.corp.example/acme/my+prov/directory":   "ca.corp.example-acme-my_plus_prov-directory",
+		"https://ca.corp.example/acme/my%20prov/directory": "ca.corp.example-acme-my_prov-directory",
+		"https://ca.corp.example/acme/ops@corp/directory":  "ca.corp.example-acme-ops@corp-directory",
+		"https://ca.corp.example/acme/~x/directory":        "ca.corp.example-acme-x-directory",
+		"https://ca.corp.example//acme//directory":         "ca.corp.example-acme--directory",
+		"not a url": "",
+	} {
+		if got := CertMagicSlug(directory); got != want {
+			t.Errorf("CertMagicSlug(%q) = %q, want %q", directory, got, want)
 		}
 	}
 }
