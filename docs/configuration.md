@@ -328,6 +328,11 @@ removing stale records) as a single nsupdate message, which the server applies
 atomically. Without `zone`, nsupdate picks the zone from the first update in a
 message, so gibcert sends one message per record instead.
 
+Both BIND's `nsupdate` (with a BIND-format TSIG keyfile) and Knot DNS's
+`knsupdate` (`command knsupdate`, with Knot's `alg:name:secret` TSIG keyfile)
+work against RFC 2136 servers such as Knot DNS. Unlike BIND `nsupdate`,
+`knsupdate` requires an explicit `zone` field.
+
 ### DNS drivers `powerdns` and `pdns`
 
 Use the PowerDNS authoritative HTTP API. `powerdns` and `pdns` are aliases.

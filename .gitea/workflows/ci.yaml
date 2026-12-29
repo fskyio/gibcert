@@ -45,3 +45,67 @@ jobs:
         run: |
           make completions
           git diff --exit-code contrib/completions
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: site/go.mod
+          cache: true
+
+      - name: Install integration test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bind9-dnsutils \
+            certbot \
+            dehydrated \
+            knot \
+            knot-dnsutils \
+            openssh-client \
+            openssh-server \
+            openssl \
+            pdns-backend-sqlite3 \
+            pdns-server \
+            socat \
+            sqlite3 \
+            uacme
+          sudo mkdir -p /run/sshd
+          go install \
+            github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3 \
+            github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.10.3
+          go install github.com/go-acme/lego/v4/cmd/lego@v4.35.2
+          curl -fsSL https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz \
+            | sudo tar -xz -C /usr/local/share
+          sudo ln -sf /usr/local/share/acme.sh-3.1.8/acme.sh /usr/local/bin/acme.sh
+          sudo chmod +x /usr/local/share/acme.sh-3.1.8/acme.sh
+          sudo mkdir -p /etc/gibcert-test-tls
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+            -subj "/CN=gibcert-integration-ca" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout /tmp/ca.key -out /tmp/ca.pem
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -subj "/CN=127.0.0.1" -keyout /tmp/server.key -out /tmp/server.csr
+          printf 'subjectAltName=IP:127.0.0.1,IP:::1,DNS:localhost\nextendedKeyUsage=serverAuth\n' > /tmp/server.ext
+          openssl x509 -req -in /tmp/server.csr -CA /tmp/ca.pem -CAkey /tmp/ca.key -CAcreateserial \
+            -days 2 -extfile /tmp/server.ext -out /tmp/server.pem
+          sudo cp /tmp/ca.pem /etc/gibcert-test-tls/ca.pem
+          sudo cp /tmp/server.pem /etc/gibcert-test-tls/server.pem
+          sudo cp /tmp/server.key /etc/gibcert-test-tls/server.key
+          sudo chmod 0644 /etc/gibcert-test-tls/ca.pem /etc/gibcert-test-tls/server.pem /etc/gibcert-test-tls/server.key
+          sudo cp /tmp/ca.pem /usr/local/share/ca-certificates/gibcert-integration-ca.crt
+          sudo update-ca-certificates
+          rm -f /tmp/ca.key /tmp/ca.pem /tmp/ca.srl /tmp/server.key /tmp/server.csr /tmp/server.ext /tmp/server.pem
+
+      - name: Integration tests
+        env:
+          GIBCERT_TEST_TLS_CA: /etc/gibcert-test-tls/ca.pem
+          GIBCERT_TEST_TLS_CERT: /etc/gibcert-test-tls/server.pem
+          GIBCERT_TEST_TLS_KEY: /etc/gibcert-test-tls/server.key
+        run: make test-integration

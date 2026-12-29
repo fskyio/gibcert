@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FSKY <development@fsky.io>
+#
+# Self-contained integration test environment for gibcert. Runs the same
+# //go:build integration suite as `nix develop .#integration`, with real
+# Pebble, Knot DNS, BIND nsupdate, PowerDNS, OpenSSH, and ACME clients.
+
+FROM docker.io/library/golang:1.27-trixie
+
+ARG PEBBLE_VERSION=v2.10.3
+ARG LEGO_VERSION=v4.35.2
+ARG ACMESH_VERSION=3.1.8
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bind9-dnsutils \
+    ca-certificates \
+    certbot \
+    curl \
+    dehydrated \
+    git \
+    knot \
+    knot-dnsutils \
+    make \
+    openssh-client \
+    openssh-server \
+    openssl \
+    pdns-backend-sqlite3 \
+    pdns-server \
+    socat \
+    sqlite3 \
+    uacme \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /run/sshd
+
+RUN GOBIN=/usr/local/bin go install \
+    github.com/letsencrypt/pebble/v2/cmd/pebble@${PEBBLE_VERSION} \
+    github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@${PEBBLE_VERSION} \
+    && GOBIN=/usr/local/bin go install \
+    github.com/go-acme/lego/v4/cmd/lego@${LEGO_VERSION} \
+    && rm -rf /root/go/pkg /root/.cache/go-build
+
+RUN curl -fsSL "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACMESH_VERSION}.tar.gz" \
+    | tar -xz -C /usr/local/share \
+    && ln -s "/usr/local/share/acme.sh-${ACMESH_VERSION}/acme.sh" /usr/local/bin/acme.sh \
+    && chmod +x "/usr/local/share/acme.sh-${ACMESH_VERSION}/acme.sh"
+
+# Debian links uacme against libcurl-gnutls, which ignores SSL_CERT_FILE and
+# only trusts the system CA bundle. Generate a disposable localhost test CA
+# inside this test-only image so Pebble TLS verifies cleanly for every client.
+RUN mkdir -p /etc/gibcert-test-tls \
+    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+        -subj "/CN=gibcert-integration-ca" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -keyout /etc/gibcert-test-tls/ca.key \
+        -out /etc/gibcert-test-tls/ca.pem \
+    && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+        -subj "/CN=127.0.0.1" \
+        -keyout /etc/gibcert-test-tls/server.key \
+        -out /etc/gibcert-test-tls/server.csr \
+    && printf 'subjectAltName=IP:127.0.0.1,IP:::1,DNS:localhost\nextendedKeyUsage=serverAuth\n' > /etc/gibcert-test-tls/server.ext \
+    && openssl x509 -req -in /etc/gibcert-test-tls/server.csr \
+        -CA /etc/gibcert-test-tls/ca.pem -CAkey /etc/gibcert-test-tls/ca.key -CAcreateserial \
+        -days 3650 \
+        -extfile /etc/gibcert-test-tls/server.ext \
+        -out /etc/gibcert-test-tls/server.pem \
+    && rm -f /etc/gibcert-test-tls/server.csr /etc/gibcert-test-tls/server.ext /etc/gibcert-test-tls/ca.key /etc/gibcert-test-tls/ca.srl \
+    && cp /etc/gibcert-test-tls/ca.pem /usr/local/share/ca-certificates/gibcert-integration-ca.crt \
+    && update-ca-certificates
+
+ENV GIBCERT_TEST_TLS_CA=/etc/gibcert-test-tls/ca.pem
+ENV GIBCERT_TEST_TLS_CERT=/etc/gibcert-test-tls/server.pem
+ENV GIBCERT_TEST_TLS_KEY=/etc/gibcert-test-tls/server.key
+
+WORKDIR /src

@@ -36,12 +36,15 @@ PEBBLE_EAB_URL ?= https://127.0.0.1:14000/dir
 PEBBLE_EAB_CONFIG ?= $(CURDIR)/internal/acmeclient/testdata/pebble-eab-config.json
 PEBBLE_EAB_PID ?= $(STATE_DIR)/pebble-eab.pid
 PEBBLE_EAB_LOG ?= $(STATE_DIR)/pebble-eab.log
+INTEGRATION_IMAGE ?= gibcert-integration
+INTEGRATION_RUN ?=
+INTEGRATION_FLAGS ?= -v -count=1
 SITE_OUT ?= $(CURDIR)/build/site
 SITE_BASE_URL ?= https://gibcert.fsky.io
 SITE_RELEASES_API ?= https://gitfield.org/api/v1/repos/fsky/gibcert/releases?limit=20
 SITE_ADDR ?= 127.0.0.1:8080
 
-.PHONY: help all build run install uninstall completions test test-race test-pebble-eab pebble-eab-up pebble-down lint vet fmt fmt-check tidy clean check config-check version snapshot release site site-serve site-test
+.PHONY: help all build run install uninstall completions test test-race test-integration test-integration-nix integration-image test-integration-container test-pebble-eab pebble-eab-up pebble-down lint vet fmt fmt-check tidy clean check config-check version snapshot release site site-serve site-test
 
 help:
 	@printf '%s\n' \
@@ -54,6 +57,10 @@ help:
 		'  make completions    Regenerate contrib/completions/ from the binary' \
 		'  make test           Run unit tests' \
 		'  make test-race      Run tests with the race detector' \
+		'  make test-integration           Run real-software integration tests (requires tools on PATH)' \
+		'  make test-integration-nix       Run integration tests inside nix develop .#integration' \
+		'  make integration-image          Build the OCI integration test image (CONTAINER=podman|docker)' \
+		'  make test-integration-container Build and run integration tests in a container' \
 		'  make test-pebble-eab Start Pebble with EAB required and run EAB integration tests' \
 		'  make lint           Run formatting check and go vet' \
 		'  make fmt            Format Go files' \
@@ -69,6 +76,8 @@ help:
 		'Examples:' \
 		'  make run ARGS="--config testdata/example.scfg check"' \
 		'  make config-check CONFIG=testdata/example.scfg' \
+		'  make test-integration-nix INTEGRATION_RUN=TestKnot' \
+		'  make test-integration-container CONTAINER=docker' \
 		'  make test-pebble-eab CONTAINER=docker' \
 		'  make test-pebble-eab PEBBLE_MODE=go-run' \
 		'  make install PREFIX=/usr/local'
@@ -121,6 +130,24 @@ test:
 
 test-race:
 	$(GO) test $(GOFLAGS) -race ./...
+
+test-integration:
+	$(GO) test $(GOFLAGS) -tags=integration $(INTEGRATION_FLAGS) ./test/integration $(if $(INTEGRATION_RUN),-run '$(INTEGRATION_RUN)')
+
+test-integration-nix:
+	nix develop .#integration -c $(MAKE) test-integration INTEGRATION_RUN="$(INTEGRATION_RUN)" INTEGRATION_FLAGS="$(INTEGRATION_FLAGS)"
+
+integration-image:
+	$(CONTAINER) build -t $(INTEGRATION_IMAGE) -f test/integration/Containerfile test/integration
+
+test-integration-container: integration-image
+	$(CONTAINER) run --rm \
+		-v "$(CURDIR):/src:ro" \
+		-w /src \
+		-e GOCACHE=/tmp/go-build \
+		-e GOMODCACHE=/tmp/go-mod \
+		$(INTEGRATION_IMAGE) \
+		go test $(GOFLAGS) -tags=integration $(INTEGRATION_FLAGS) ./test/integration $(if $(INTEGRATION_RUN),-run '$(INTEGRATION_RUN)')
 
 pebble-eab-up:
 	@mkdir -p "$(STATE_DIR)"
@@ -177,6 +204,7 @@ lint: fmt-check vet
 
 vet:
 	$(GO) vet $(GOFLAGS) ./...
+	$(GO) vet $(GOFLAGS) -tags=integration ./test/integration
 
 fmt:
 	$(GO) fmt $(GOFLAGS) ./...

@@ -84,9 +84,10 @@
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = with pkgs; [
+      devShells = forAllSystems (
+        pkgs:
+        let
+          basePackages = with pkgs; [
             go
             gnumake
             git
@@ -96,8 +97,32 @@
             golangci-lint
             nixfmt
           ];
-        };
-      });
+        in
+        {
+          default = pkgs.mkShell {
+            packages = basePackages;
+          };
+          integration = pkgs.mkShell {
+            packages =
+              basePackages
+              ++ (with pkgs; [
+                pebble
+                knot-dns
+                bind.dnsutils
+                pdns
+                sqlite
+                acme-sh
+                lego
+                dehydrated
+                uacme
+                certbot
+                openssh
+                openssl
+                socat
+              ]);
+          };
+        }
+      );
 
       checks = forAllSystems (pkgs: {
         gibcert = self.packages.${pkgs.stdenv.hostPlatform.system}.gibcert;
