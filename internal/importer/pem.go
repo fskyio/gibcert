@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
@@ -33,6 +34,8 @@ type PEMOptions struct {
 	ChainPath     string
 	FullchainPath string
 	KeyPath       string
+	Account       string
+	Directory     string
 	DryRun        bool
 	Force         bool
 	Now           time.Time
@@ -40,6 +43,16 @@ type PEMOptions struct {
 
 // ImportPEM imports certificate material from explicit PEM file paths.
 func ImportPEM(store *storage.Store, opts PEMOptions) ([]Result, error) {
+	rep, err := ImportPEMWithReport(store, opts, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rep.Results, nil
+}
+
+// ImportPEMWithReport imports certificate material from explicit PEM file paths
+// and returns a full ImportReport including a starter config snippet.
+func ImportPEMWithReport(store *storage.Store, opts PEMOptions, cfg *config.Config) (*ImportReport, error) {
 	if opts.Name == "" {
 		return nil, errors.New("import pem: --name is required")
 	}
@@ -54,20 +67,47 @@ func ImportPEM(store *storage.Store, opts PEMOptions) ([]Result, error) {
 	if hasFullchain && opts.ChainPath != "" {
 		return nil, errors.New("import pem: --chain cannot be used with --fullchain")
 	}
+	if opts.Account != "" {
+		if err := config.ValidateStateName(opts.Account); err != nil {
+			return nil, fmt.Errorf("import pem: invalid --account %q: %w", opts.Account, err)
+		}
+	}
+	opts.Directory = CanonicalDirectoryURL(opts.Directory, cfg)
 
 	m, r := materialFromPEM(opts)
 	if r.Status != "" {
-		return []Result{r}, nil
+		return &ImportReport{Client: "pem", Results: []Result{r}}, nil
 	}
-	return ImportCertMaterials(store, []CertMaterial{m}, CertOptions{
+	res, err := ImportCertMaterials(store, []CertMaterial{m}, CertOptions{
 		DryRun: opts.DryRun,
 		Force:  opts.Force,
 		Now:    opts.Now,
 	})
+	if err != nil {
+		return nil, err
+	}
+	var snippetAccounts []ConfigSnippetAccount
+	var snippetCerts []ConfigSnippetCert
+	if len(res) == 1 && res[0].Status != StatusFailed {
+		if m.Account != "" {
+			snippetAccounts = append(snippetAccounts, ConfigSnippetAccount{Name: m.Account, Directory: m.Directory})
+		}
+		snippetCerts = append(snippetCerts, ConfigSnippetCert{
+			Name:      m.Name,
+			Account:   m.Account,
+			Directory: m.Directory,
+			CertPEM:   m.CertPEM,
+		})
+	}
+	return &ImportReport{
+		Client:        "pem",
+		Results:       res,
+		ConfigSnippet: RenderConfigSnippet(snippetAccounts, snippetCerts, cfg),
+	}, nil
 }
 
 func materialFromPEM(opts PEMOptions) (CertMaterial, Result) {
-	r := Result{Source: "pem", Name: opts.Name}
+	r := Result{Kind: KindCert, Source: "pem", Name: opts.Name}
 	keyPEM, err := os.ReadFile(opts.KeyPath)
 	if err != nil {
 		r.Status = StatusFailed
@@ -112,6 +152,8 @@ func materialFromPEM(opts PEMOptions) (CertMaterial, Result) {
 		CertPEM:    certPEM,
 		ChainPEM:   chainPEM,
 		KeyPEM:     keyPEM,
+		Account:    opts.Account,
+		Directory:  opts.Directory,
 		IssuerType: "imported",
 	}, Result{}
 }

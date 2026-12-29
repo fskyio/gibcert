@@ -103,6 +103,23 @@ Configured `ech` blocks are also reconciled after certificates (without ACME jit
 | `--no-deploy` | Renew canonical state without deploying or reloading; pair with `gibcert deploy --all` and `--deploy-state-dir` for privilege-separated setups. |
 | `--verbose` | Print certificate validity, renewal, and deployment activity. |
 
+### `gibcert account list`
+
+List configured ACME accounts (including implicit `ca:<name>` accounts referenced by configured certificates) alongside any orphaned stored accounts under `--state-dir`.
+
+Statuses are:
+
+- `ready`: local account key and registration metadata exist, record an account URL, and match the configured directory and email.
+- `url-missing`: a local account key exists (for example from an offline bare-key import) without a recorded registration URL; `gibcert apply` looks up the account at the CA (`onlyReturnExisting`) or registers it.
+- `unregistered`: configured, with no local key or metadata yet.
+- `drift`: stored directory or email differs from configuration.
+- `key-missing`, `key-error`, `meta-error`: local account state is incomplete or unreadable.
+- `orphaned`: local state exists but is not referenced by the config.
+
+### `gibcert account show <account>`
+
+Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
+
 ### `gibcert account rotate-key <account>`
 
 Rotate an existing ACME account key using the ACME account key rollover flow.
@@ -355,67 +372,74 @@ Deploy statuses are:
 
 Show one configured certificate, its issuer/account context (including any redacted `proxy` URL), Tor `.onion` key/CAA configuration (when set), local status, renewal timing, stored metadata, canonical state paths, TLSA state, and deploy targets with per-file status.
 
-### `gibcert import acme.sh [--dry-run] [--only NAME]... [--name NAME] [--force] <path>`
+### `gibcert import [client] [flags] <path>`
 
-Import certificate material from an `acme.sh` state directory into gibcert's canonical state.
+Import ACME accounts and certificate material from another ACME client's state directory into gibcert's canonical state.
 
-`--only` selects a source certificate by either its acme.sh directory name or its default gibcert target name. For example, `example.com_ecc` may also be selected as `example.com-ecc`.
+When `<client>` is omitted (or set to `auto`), gibcert detects the client layout from `<path>` (`acme.sh`, `caddy`, `certbot`, `dehydrated`, `lego`, or `uacme`). By default, **both accounts and certificates** are imported; pass `--accounts` or `--certs` to limit the run to one category.
 
-By default, acme.sh ECC directories named `example.com_ecc` are stored as `example.com-ecc`. Use `--name` to override the target name when exactly one certificate is selected.
+Imported accounts are stored under `<state-dir>/accounts/<name>/` (directory mode `0700`, `account.key` PKCS#8 PEM and `account.json` both mode `0600`). Account keys may be PEM (PKCS#8, PKCS#1, or SEC1 EC) or RFC 7517 JWK JSON (such as Certbot's `private_key.json`) using RSA or ECDSA P-256/P-384/P-521. Accounts the source client records as `deactivated` or `revoked` are skipped unless `--force` is passed.
 
-| Flag | Description |
-| --- | --- |
-| `--dry-run` | Print what would be imported without writing state. |
-| `--only NAME` | Import only this source certificate. Repeatable. |
-| `--name NAME` | Store a single imported certificate under this gibcert name. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
+Target account names are resolved in order:
 
-### `gibcert import certbot [--dry-run] [--only NAME]... [--name NAME] [--force] <path>`
+1. Explicit `--map` or `--name` override (accepting `ca:<ca-name>` for implicit accounts).
+2. A match in `--config` by ACME directory URL. If several source accounts use that directory, the configured name goes to the one with the configured email; without such a match the names below are used and the account is reported as `ambiguous config match`, so pick one with `--map`.
+3. The matching CA profile name (such as `letsencrypt` or `zerossl`) or sanitized CA hostname, with a suffix when multiple accounts share a CA or the name is already configured for another account.
 
-Import certificate material from a Certbot state directory into gibcert's canonical state.
+The config file is optional, but one that exists must be valid: it determines account names, custom CA profiles, and the proxy for `--verify`.
 
-`<path>` is the root of the Certbot state directory, typically `/etc/letsencrypt`. The importer scans `<path>/live/` for certificate directories, reads the leaf certificate, private key, and chain from symlinks in each directory, and extracts the ACME directory URL from `<path>/renewal/<name>.conf`.
+When an imported certificate belongs to an account that gibcert holds the key of (for example via Certbot's `renewal/<name>.conf`), `CertMeta.Account` records that account so `gibcert revoke` and `gibcert prune` recognise it, while `IssuerType` remains `imported`. If another account key is already stored under the target name, the source account is skipped and its certificates are imported without an account.
 
-`--only` selects a source certificate by its Certbot certificate name (the directory name under `live/`).
+Supported client layouts:
 
-| Flag | Description |
-| --- | --- |
-| `--dry-run` | Print what would be imported without writing state. |
-| `--only NAME` | Import only this source certificate. Repeatable. |
-| `--name NAME` | Store a single imported certificate under this gibcert name. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
-
-### `gibcert import dehydrated [--dry-run] [--only NAME]... [--name NAME] [--force] <path>`
-
-Import certificate material from a dehydrated state directory into gibcert's canonical state.
-
-`<path>` is the base directory of the dehydrated installation, which must contain a `certs/` subdirectory. The importer scans `<path>/certs/` for per-certificate directories, reads `cert.pem`, `privkey.pem`, and `chain.pem` (following symlinks to timestamped files), and extracts the ACME directory URL from `<path>/config` using the `CA` variable. Short names like `letsencrypt` are resolved to their full URLs.
+- `acme.sh`: walks `ca/` (and legacy root `account.key`) for `account.key`, `ca.conf` (`ACCOUNT_URL`, `CA_EMAIL`), `account.json`, and `account.conf` (`ACCOUNT_EMAIL`), plus per-domain certificate directories (`example.com_ecc` defaults to `example.com-ecc`).
+- `caddy`: reads CertMagic storage under `acme/<ca-slug>/users/<user>/` (`*.key`, `*.json`) and `certificates/<ca-slug>/<domain>/` (`<domain>.crt`, `<domain>.key`). Certificates from Caddy's internal CA are imported without an account.
+- `certbot`: walks `accounts/` for `private_key.json` (JWK), `regr.json`, and `meta.json`, cross-referenced with `renewal/*.conf` (`account` and `server`), plus `live/<name>/`.
+- `dehydrated`: reads `accounts/<base64url-ca>/` (`account_key.pem`, `account_id.json`, `registration_info.json`, `deactivated`) and `certs/<alias>/` using `config` for CA resolution.
+- `lego`: reads `accounts/<server>/<user>/` (`keys/<user>.key`, `account.json`) and `certificates/` (`*.key`, `*.crt`, optional `*.issuer.crt` and `*.json`).
+- `uacme`: reads `private/key.pem` and `<domain>/cert.pem` + `private/<domain>/key.pem`. Because `uacme` does not persist the ACME directory URL on disk, pass `--ca` or `--directory` (and optionally `--verify`) to record the directory and recover the account URL.
 
 | Flag | Description |
 | --- | --- |
-| `--dry-run` | Print what would be imported without writing state. |
-| `--only NAME` | Import only this source certificate. Repeatable. |
-| `--name NAME` | Store a single imported certificate under this gibcert name. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
+| `--accounts` | Import only ACME accounts. Without `--accounts` or `--certs`, both are imported. |
+| `--certs` | Import only certificates. |
+| `--only ID` | Import only matching items (`account/NAME`, `cert/NAME`, or bare source/target name). Repeatable. Unmatched patterns are an error. |
+| `--except ID` | Skip matching items. Repeatable. Unmatched patterns are an error. |
+| `--map SRC=DST` | Rename a discovered account or certificate (`SRC` matches `account/...`, `cert/...`, or an unambiguous bare name). Repeatable. |
+| `--name NAME` | Store a single selected account or certificate under `NAME`. Accounts count as items, so combine it with `--certs` or `--only` to name the only certificate. |
+| `--ca NAME` | Fallback ACME CA profile when the source does not record a directory URL. Mutually exclusive with `--directory`. |
+| `--directory URL` | Fallback ACME directory URL. Mutually exclusive with `--ca`. |
+| `--verify` | Verify imported accounts against their CA (`onlyReturnExisting: true`, RFC 8555 section 7.3.1), confirming `status == "valid"` and recovering missing account URLs and emails without ever registering a new account. Offline by default. |
+| `--proxy URL` | Proxy URL for `--verify` (overrides any configured CA/account proxy). Requires `--verify`. |
+| `--print-config` | Write starter `gibcert.scfg` blocks for imported/planned items to stdout (status output goes to stderr). Items that `--config` already defines are only listed in a comment. Never edits config files and never prints secrets. |
+| `--dry-run` | Print what would be imported without creating directories or writing state. |
+| `--force` | Overwrite existing canonical state, archiving the prior `account.key` or `privkey.pem` first. |
 
-### `gibcert import lego [--dry-run] [--only NAME]... [--name NAME] [--force] <path>`
+### `gibcert import account [flags] --name NAME --key FILE [--ca CA | --directory URL] [--email EMAIL] [--url URI]`
 
-Import certificate material from a lego state directory into gibcert's canonical state.
+Import an individual ACME account private key file (PEM or Certbot JWK JSON) into `<state-dir>/accounts/<name>/`. Useful for clients without a fixed state directory layout (such as OpenBSD `acme-client`) or account backups.
 
-`<path>` is the lego base directory, typically `.lego`. The importer scans `<path>/certificates/` for `*.key` files and reads the companion `.crt` and `.issuer.crt` files. When an `.issuer.crt` file is present, it is used as the chain and the `.crt` file is treated as the leaf certificate only. When `.issuer.crt` is absent, the `.crt` file is split into leaf and chain.
+When neither `--ca` nor `--directory` is passed and `--config` defines an account matching `--name`, its directory and email are inherited automatically. When imported without `--url` (and without `--verify`), `gibcert plan` reports an account `lookup` and `gibcert apply` performs a read-only `GetAccount` (`onlyReturnExisting: true`) first so already-registered accounts (including EAB-bound accounts) recover their URL without re-registering.
 
 | Flag | Description |
 | --- | --- |
-| `--dry-run` | Print what would be imported without writing state. |
-| `--only NAME` | Import only this source certificate. Repeatable. |
-| `--name NAME` | Store a single imported certificate under this gibcert name. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
+| `--name NAME` | Target gibcert account name (may be `ca:<ca-name>` for an implicit account). Required. |
+| `--key FILE` | Path to account private key (PEM or JWK JSON). Required. |
+| `--ca NAME` | ACME CA profile name. Mutually exclusive with `--directory`. |
+| `--directory URL` | ACME directory URL. Mutually exclusive with `--ca`. |
+| `--email EMAIL` | Contact email to record in `account.json`. |
+| `--url URI` | Registered ACME account URL to record in `account.json`. |
+| `--verify` | Verify the account key at the CA (`onlyReturnExisting: true`) and recover missing URL/email. |
+| `--proxy URL` | Proxy URL for `--verify`. Requires `--verify`. |
+| `--print-config` | Print a starter `account` (and custom `ca`, if needed) block to stdout. |
+| `--dry-run` | Preview without writing state. |
+| `--force` | Overwrite existing account state and archive the prior `account.key`. |
 
-### `gibcert import pem [--dry-run] [--force] --name NAME --key KEY (--cert CERT [--chain CHAIN] | --fullchain FULLCHAIN)`
+### `gibcert import pem|cert [flags] --name NAME --key KEY (--cert CERT [--chain CHAIN] | --fullchain FULLCHAIN)`
 
-Import explicit PEM certificate material into gibcert's canonical state.
+Import explicit PEM certificate material into gibcert's canonical state (`import cert` is an alias for `import pem`).
 
-The importer derives certificate names, serial number, validity, and expiry from the leaf certificate. It does not infer renewal configuration, ACME account settings, challenge settings, or deploy targets; keep those in the config.
+The importer derives certificate names, serial number, validity, and expiry from the leaf certificate. It does not edit the configuration file; pass `--print-config` to print a starter `certificate` block to stdout.
 
 | Flag | Description |
 | --- | --- |
@@ -424,6 +448,10 @@ The importer derives certificate names, serial number, validity, and expiry from
 | `--cert CERT` | Leaf certificate PEM. Mutually exclusive with `--fullchain`. |
 | `--chain CHAIN` | Chain certificate PEM. Only valid with `--cert`. |
 | `--fullchain FULLCHAIN` | Fullchain PEM. The first certificate is treated as the leaf, and the remaining certificates as the chain. |
+| `--account NAME` | Record `account` in certificate metadata (for `revoke` and `prune`). |
+| `--ca NAME` | Record the directory of ACME CA profile `NAME` in metadata. |
+| `--directory URL` | Record `URL` in metadata. Mutually exclusive with `--ca`. |
+| `--print-config` | Print a starter `certificate` block to stdout. |
 | `--dry-run` | Print what would be imported without writing state. |
 | `--force` | Overwrite existing canonical state and archive the previous private key. |
 

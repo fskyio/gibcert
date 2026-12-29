@@ -52,7 +52,7 @@ complete -c gibcert -n __gibcert_no_subcommand -a rename -d 'rename stored certi
 complete -c gibcert -n __gibcert_no_subcommand -a prune -d 'remove stale local state'
 complete -c gibcert -n __gibcert_no_subcommand -a list -d 'list configured certificates and local status'
 complete -c gibcert -n __gibcert_no_subcommand -a show -d 'show certificate config and local status'
-complete -c gibcert -n __gibcert_no_subcommand -a import -d 'import certificate material from another client or PEM files'
+complete -c gibcert -n __gibcert_no_subcommand -a import -d 'import accounts and certificates from another client or files'
 complete -c gibcert -n __gibcert_no_subcommand -a completion -d 'generate shell completion scripts'
 
 # plan flags
@@ -73,10 +73,12 @@ complete -c gibcert -n '__fish_seen_subcommand_from renew' -l no-deploy -d 'rene
 complete -c gibcert -n '__fish_seen_subcommand_from renew' -l verbose -d 'print renewal and deployment activity'
 
 # account subcommands and account name arg
-complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from rotate-key deactivate' -a rotate-key -d 'rotate an ACME account key'
-complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from rotate-key deactivate' -a deactivate -d 'deactivate an ACME account at its CA'
+complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from list show rotate-key deactivate' -a list -d 'list configured and stored ACME accounts'
+complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from list show rotate-key deactivate' -a show -d 'show ACME account details, key type, and thumbprint'
+complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from list show rotate-key deactivate' -a rotate-key -d 'rotate an ACME account key'
+complete -c gibcert -n '__fish_seen_subcommand_from account; and not __fish_seen_subcommand_from list show rotate-key deactivate' -a deactivate -d 'deactivate an ACME account at its CA'
 complete -c gibcert -n '__fish_seen_subcommand_from account; and __fish_seen_subcommand_from deactivate' -l yes -d 'approve deactivation non-interactively'
-complete -c gibcert -n '__fish_seen_subcommand_from account; and __fish_seen_subcommand_from rotate-key deactivate' -a '(gibcert __complete accounts 2>/dev/null)'
+complete -c gibcert -n '__fish_seen_subcommand_from account; and __fish_seen_subcommand_from show rotate-key deactivate' -a '(gibcert __complete accounts 2>/dev/null)'
 
 # ca subcommands and CA name arg
 complete -c gibcert -n '__fish_seen_subcommand_from ca; and not __fish_seen_subcommand_from list show export' -a list -d 'list CA profiles'
@@ -157,26 +159,38 @@ complete -c gibcert -n '__fish_seen_subcommand_from prune' -l dry-run -d 'print 
 complete -c gibcert -n '__fish_seen_subcommand_from prune' -l yes -d 'approve removal non-interactively'
 
 # import source and path
-complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from acme.sh certbot dehydrated lego pem' -a 'acme.sh' -d 'import from acme.sh'
-complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from acme.sh certbot dehydrated lego pem' -a 'certbot' -d 'import from certbot'
-complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from acme.sh certbot dehydrated lego pem' -a 'dehydrated' -d 'import from dehydrated'
-complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from acme.sh certbot dehydrated lego pem' -a 'lego' -d 'import from lego'
-complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from acme.sh certbot dehydrated lego pem' -a 'pem' -d 'import explicit PEM files'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'auto' -d 'auto-detect ACME client directory'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'acme.sh' -d 'import from acme.sh'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'caddy' -d 'import from Caddy/CertMagic'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'certbot' -d 'import from Certbot'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'dehydrated' -d 'import from dehydrated'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'lego' -d 'import from lego'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'uacme' -d 'import from uacme'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'account' -d 'import ACME account private key (PEM or JWK)'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'cert' -d 'import explicit PEM certificate files'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from auto acme.sh caddy certbot dehydrated lego uacme account cert pem' -a 'pem' -d 'import explicit PEM certificate files'
 complete -c gibcert -n '__fish_seen_subcommand_from import' -l dry-run -d 'print what would be imported without writing'
 complete -c gibcert -n '__fish_seen_subcommand_from import' -l force -d 'overwrite existing canonical state'
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from acme.sh' -l only -d 'import only this cert' -r
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from certbot' -l only -d 'import only this cert' -r
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from dehydrated' -l only -d 'import only this cert' -r
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from lego' -l only -d 'import only this cert' -r
-complete -c gibcert -n '__fish_seen_subcommand_from import' -l name -d 'store imported cert under this name' -r
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from pem' -l cert -d 'leaf certificate PEM' -r -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from pem' -l chain -d 'chain certificate PEM' -r -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from pem' -l fullchain -d 'fullchain PEM' -r -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from pem' -l key -d 'private key PEM' -r -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from acme.sh' -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from certbot' -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from dehydrated' -F
-complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from lego' -F
+complete -c gibcert -n '__fish_seen_subcommand_from import' -l print-config -d 'print starter gibcert.scfg blocks to stdout'
+complete -c gibcert -n '__fish_seen_subcommand_from import' -l name -d 'store imported item under this name' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import' -l ca -d 'ACME CA profile name' -x -a '(__gibcert_cas)'
+complete -c gibcert -n '__fish_seen_subcommand_from import' -l directory -d 'ACME directory URL' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -l accounts -d 'import only ACME accounts'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -l certs -d 'import only certificates'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -l only -d 'import only this item' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -l except -d 'skip this item' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -l map -d 'rename discovered item as SRC=DST' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from cert pem' -l verify -d 'verify accounts at their CA and recover missing URLs'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from cert pem' -l proxy -d 'proxy URL for --verify' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from account' -l key -d 'account private key (PEM or JWK JSON)' -r -F
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from account' -l email -d 'ACME account contact email' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from account' -l url -d 'ACME account registration URL' -r
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from cert pem' -l cert -d 'leaf certificate PEM' -r -F
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from cert pem' -l chain -d 'chain certificate PEM' -r -F
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from cert pem' -l fullchain -d 'fullchain PEM' -r -F
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from cert pem' -l key -d 'private key PEM' -r -F
+complete -c gibcert -n '__fish_seen_subcommand_from import; and __fish_seen_subcommand_from cert pem' -l account -d 'associate metadata with this account' -x -a '(gibcert __complete accounts 2>/dev/null)'
+complete -c gibcert -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from account cert pem' -F
 
 # completion shells
 complete -c gibcert -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'

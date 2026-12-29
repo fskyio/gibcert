@@ -253,11 +253,13 @@ Show one certificate with stored metadata, renewal timing, canonical paths, TLSA
 gibcert show example.com
 ```
 
-Show CA profiles:
+Show CA profiles and ACME accounts:
 
 ```sh
 gibcert ca list
 gibcert ca show letsencrypt
+gibcert account list
+gibcert account show letsencrypt
 ```
 
 For local CAs, export the CA certificate:
@@ -383,61 +385,51 @@ Unlike certificate keys, expired ECH private keys are deleted from canonical sta
 
 Deploy tracking state and `deploy.lock` live in `--deploy-state-dir` (default `<state-dir>/deploys`), separated from canonical issuer state so `gibcert deploy` and `gibcert ech deploy` can run against a read-only `--state-dir`.
 
-## Importing Existing Certificates
+## Importing Existing Accounts And Certificates
 
-Importing copies existing certificate material into gibcert's canonical state. It does not create renewal config, ACME account config, challenge config, or deploy targets.
+Importing copies existing ACME accounts and certificate material into gibcert's canonical state. It never edits your configuration file; pass `--print-config` to print starter `account` and `certificate` blocks for review.
 
-Import from an acme.sh state directory:
-
-```sh
-gibcert import acme.sh ~/.acme.sh
-```
-
-Import one acme.sh certificate and choose the gibcert state name:
+By default, `gibcert import` auto-detects the source client (`certbot`, `acme.sh`, `dehydrated`, `lego`, `caddy`, or `uacme`) and imports **both** ACME accounts and certificates:
 
 ```sh
-gibcert import acme.sh --only example.com_ecc --name example.com ~/.acme.sh
+# Preview what would be imported and print starter config blocks:
+gibcert import --dry-run --print-config /etc/letsencrypt
+
+# Import accounts and certificates from Certbot, acme.sh, dehydrated, lego, Caddy, or uacme:
+gibcert import /etc/letsencrypt
+gibcert import ~/.acme.sh
+gibcert import /etc/dehydrated
+gibcert import .lego
+gibcert import /var/lib/caddy/.local/share/caddy
+gibcert import --ca letsencrypt --verify /etc/ssl/uacme
 ```
 
-Import from a Certbot state directory (typically `/etc/letsencrypt`):
+You can also name the client explicitly (`gibcert import certbot /etc/letsencrypt`), limit to one category (`--accounts` or `--certs`), filter items (`--only`, `--except`), or rename items during import (`--map SRC=DST`, or `--name NAME` for a single selected item):
 
 ```sh
-gibcert import certbot /etc/letsencrypt
+gibcert import acme.sh --map letsencrypt=prod-le --map example.com_ecc=example.com ~/.acme.sh
+gibcert import certbot --accounts --verify /etc/letsencrypt
+gibcert import certbot --certs --only example.com /etc/letsencrypt
 ```
 
-Import from a dehydrated base directory:
+To import an individual ACME account key (PEM or Certbot JWK JSON — useful for OpenBSD `acme-client` or backups):
 
 ```sh
-gibcert import dehydrated /etc/dehydrated
+gibcert import account --name letsencrypt --key /etc/acme/letsencrypt-privkey.pem --ca letsencrypt --verify
 ```
 
-Import from a lego state directory:
-
-```sh
-gibcert import lego .lego
-```
-
-All directory-based importers support `--dry-run`, `--only`, `--name`, and `--force`:
-
-```sh
-gibcert import certbot --dry-run /etc/letsencrypt
-gibcert import dehydrated --only example.com /etc/dehydrated
-gibcert import lego --name my-cert .lego
-```
-
-Import explicit PEM files:
+To import explicit PEM certificate files (`import cert` is an alias for `import pem`):
 
 ```sh
 gibcert import pem --name example.com --fullchain fullchain.pem --key privkey.pem
-```
-
-Or import separate leaf and chain files:
-
-```sh
 gibcert import pem --name example.com --cert cert.pem --chain chain.pem --key privkey.pem
 ```
 
-After importing, add a matching `certificate` block to the config and run `gibcert check`. Issuance and renewal use the configured ACME account and challenge settings. The first renewal of an imported certificate omits the ARI `replaces` hint: the imported material does not establish that this account obtained the original certificate, and some CAs reject the hint from another account. The renewal still uses a normal ACME order, subject to the CA's usual authorization and rate limits. After gibcert issues a certificate, it sends `replaces` on subsequent orders when the stored leaf, account, and directory match.
+Inspect imported accounts with `gibcert account list` and `gibcert account show <name>`. After adding matching `account` and `certificate` blocks (with your `challenge` and `deploy` settings) to `gibcert.scfg`, run `gibcert check` and `gibcert plan`.
+
+Imports are offline by default. Adding `--verify` sends a read-only RFC 8555 `onlyReturnExisting` lookup to confirm the account is still valid at the CA and recover any missing account URL or email without ever creating a new account. Even if an account key was imported offline without a URL, `gibcert apply` performs that lookup first so already-registered accounts (including EAB-bound accounts) keep their existing registration.
+
+The first renewal of an imported certificate omits the ARI `replaces` hint: imported material does not establish that this account obtained the original certificate, and some CAs reject the hint from another account. The renewal still uses a normal ACME order, subject to the CA's usual authorization and rate limits. After gibcert issues a certificate, it sends `replaces` on subsequent orders when the stored leaf, account, and directory match.
 
 ## Hooks
 

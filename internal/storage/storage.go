@@ -136,7 +136,7 @@ type AccountMeta struct {
 }
 
 func (s *Store) SaveAccountMeta(name string, meta AccountMeta) error {
-	if err := os.MkdirAll(s.AccountDir(name), 0o755); err != nil {
+	if err := os.MkdirAll(s.AccountDir(name), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(meta, "", "  ")

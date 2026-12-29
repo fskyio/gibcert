@@ -711,3 +711,53 @@ func TestComputePlansECHRemoteRetryAndPendingStage(t *testing.T) {
 		}
 	}
 }
+
+func TestComputePlansAccountLookupWhenURLMissing(t *testing.T) {
+	root := t.TempDir()
+	store := storage.New(filepath.Join(root, "state"))
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(root)
+	if err := store.SaveAccountMeta("letsencrypt", storage.AccountMeta{
+		Directory: "https://example.invalid/directory",
+		Email:     "admin@example.com",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl, err := Compute(cfg, store, time.Now())
+	if err != nil {
+		t.Fatalf("Compute explicit: %v", err)
+	}
+	got := renderActions(pl.Actions)
+	want := "account letsencrypt:lookup:account URL not recorded; will look up or register at CA"
+	if !strings.Contains(got, want) {
+		t.Fatalf("actions:\n%s\nmissing %q", got, want)
+	}
+
+	// Implicit account with missing URL also plans a lookup.
+	if err := store.SaveAccountMeta(config.ImplicitACMEAccountName("letsencrypt"), storage.AccountMeta{
+		Directory: "https://acme-v02.api.letsencrypt.org/directory",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	implicitCfg := &config.Config{
+		Certificates: []*config.Certificate{{
+			Name:  "example.com",
+			CA:    "letsencrypt",
+			Names: []string{"example.com"},
+		}},
+	}
+	pl, err = Compute(implicitCfg, store, time.Now())
+	if err != nil {
+		t.Fatalf("Compute implicit: %v", err)
+	}
+	got = renderActions(pl.Actions)
+	wantImplicit := "account letsencrypt:lookup:implicit ACME account URL not recorded; will look up or register at CA"
+	if !strings.Contains(got, wantImplicit) {
+		t.Fatalf("implicit actions:\n%s\nmissing %q", got, wantImplicit)
+	}
+}

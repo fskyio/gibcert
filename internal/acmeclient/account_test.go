@@ -263,13 +263,19 @@ func TestLoadOrCreateAccountKey(t *testing.T) {
 	if err := os.MkdirAll(store.AccountDir("default"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := loadOrCreateAccountKey(store, "default")
+	first, existed, err := loadOrCreateAccountKey(store, "default")
 	if err != nil {
 		t.Fatalf("loadOrCreateAccountKey create: %v", err)
 	}
-	second, err := loadOrCreateAccountKey(store, "default")
+	if existed {
+		t.Fatal("first loadOrCreateAccountKey reported existed=true")
+	}
+	second, existed, err := loadOrCreateAccountKey(store, "default")
 	if err != nil {
 		t.Fatalf("loadOrCreateAccountKey load: %v", err)
+	}
+	if !existed {
+		t.Fatal("second loadOrCreateAccountKey reported existed=false")
 	}
 	if first.Public() == nil || second.Public() == nil {
 		t.Fatal("account keys missing public key")
@@ -489,5 +495,198 @@ func TestDeactivateAccountWithoutKeyNeverContactsTheCA(t *testing.T) {
 	err := DeactivateAccount(context.Background(), store, "default", srv.URL+"/directory", nil)
 	if err == nil || !strings.Contains(err.Error(), "read account key") {
 		t.Fatalf("DeactivateAccount err = %v, want a read account key error", err)
+	}
+}
+
+func TestLoadOrRegisterRecoversImportedKeyWithoutURLOrEAB(t *testing.T) {
+	var lookupCalls, createCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		switch r.URL.Path {
+		case "/directory":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"newNonce":   srv.URL + "/nonce",
+				"newAccount": srv.URL + "/new-account",
+				"newOrder":   srv.URL + "/new-order",
+				"revokeCert": srv.URL + "/revoke",
+				"keyChange":  srv.URL + "/key-change",
+			})
+		case "/nonce":
+			w.WriteHeader(http.StatusOK)
+		case "/new-account":
+			raw, _ := io.ReadAll(r.Body)
+			var jws struct {
+				Payload string `json:"payload"`
+			}
+			_ = json.Unmarshal(raw, &jws)
+			payload, _ := base64.RawURLEncoding.DecodeString(jws.Payload)
+			var req struct {
+				OnlyReturnExisting bool `json:"onlyReturnExisting"`
+			}
+			_ = json.Unmarshal(payload, &req)
+			if req.OnlyReturnExisting {
+				lookupCalls++
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Location", srv.URL+"/acct/imported")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"status":"valid","contact":["mailto:ops@example.com"]}`)
+				return
+			}
+			createCalls++
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"type":"urn:ietf:params:acme:error:externalAccountRequired","detail":"eab required"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := storage.New(t.TempDir())
+	if err := os.MkdirAll(store.AccountDir("imported"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := storage.GenerateAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(store.AccountKeyPath("imported"), key); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an imported bare account key with no recorded account URL.
+	if err := store.SaveAccountMeta("imported", storage.AccountMeta{
+		Directory: srv.URL + "/directory",
+		Email:     "ops@example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := LoadOrRegister(context.Background(), store, AccountOptions{
+		Name:         "imported",
+		DirectoryURL: srv.URL + "/directory",
+		Email:        "ops@example.com",
+	})
+	if err != nil {
+		t.Fatalf("LoadOrRegister: %v", err)
+	}
+	if lookupCalls != 1 || createCalls != 0 {
+		t.Fatalf("calls got lookup=%d create=%d, want 1/0", lookupCalls, createCalls)
+	}
+	if client.AccountURL() != srv.URL+"/acct/imported" {
+		t.Fatalf("AccountURL got %q", client.AccountURL())
+	}
+	meta, err := store.LoadAccountMeta("imported")
+	if err != nil || meta.URL != srv.URL+"/acct/imported" {
+		t.Fatalf("saved meta got %+v err=%v", meta, err)
+	}
+}
+
+func TestLoadOrRegisterFallsBackWhenAccountDoesNotExist(t *testing.T) {
+	var lookupCalls, createCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		switch r.URL.Path {
+		case "/directory":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"newNonce":   srv.URL + "/nonce",
+				"newAccount": srv.URL + "/new-account",
+				"newOrder":   srv.URL + "/new-order",
+			})
+		case "/nonce":
+			w.WriteHeader(http.StatusOK)
+		case "/new-account":
+			raw, _ := io.ReadAll(r.Body)
+			var jws struct {
+				Payload string `json:"payload"`
+			}
+			_ = json.Unmarshal(raw, &jws)
+			payload, _ := base64.RawURLEncoding.DecodeString(jws.Payload)
+			var req struct {
+				OnlyReturnExisting bool `json:"onlyReturnExisting"`
+			}
+			_ = json.Unmarshal(payload, &req)
+			if req.OnlyReturnExisting {
+				lookupCalls++
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"type":"urn:ietf:params:acme:error:accountDoesNotExist","detail":"not registered"}`)
+				return
+			}
+			createCalls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Location", srv.URL+"/acct/new")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"status":"valid"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := storage.New(t.TempDir())
+	if err := os.MkdirAll(store.AccountDir("fresh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := storage.GenerateAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(store.AccountKeyPath("fresh"), key); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := LoadOrRegister(context.Background(), store, AccountOptions{
+		Name:         "fresh",
+		DirectoryURL: srv.URL + "/directory",
+	})
+	if err != nil {
+		t.Fatalf("LoadOrRegister fallback: %v", err)
+	}
+	if lookupCalls != 1 || createCalls != 1 || client.AccountURL() != srv.URL+"/acct/new" {
+		t.Fatalf("got lookup=%d create=%d url=%q", lookupCalls, createCalls, client.AccountURL())
+	}
+}
+
+func TestLookupAccountAndThumbprint(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		switch r.URL.Path {
+		case "/directory":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"newNonce":   srv.URL + "/nonce",
+				"newAccount": srv.URL + "/new-account",
+				"newOrder":   srv.URL + "/new-order",
+			})
+		case "/nonce":
+			w.WriteHeader(http.StatusOK)
+		case "/new-account":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Location", srv.URL+"/acct/7")
+			_, _ = io.WriteString(w, `{"status":"valid","contact":["mailto:verify@example.com"]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	key, err := storage.GenerateAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := AccountThumbprint(key)
+	if err != nil || tp == "" {
+		t.Fatalf("AccountThumbprint got %q err=%v", tp, err)
+	}
+	got, err := LookupAccount(context.Background(), srv.URL+"/directory", key, nil)
+	if err != nil {
+		t.Fatalf("LookupAccount: %v", err)
+	}
+	if got.URL != srv.URL+"/acct/7" || got.Status != "valid" || got.Email != "verify@example.com" {
+		t.Fatalf("LookupAccount got %+v", got)
 	}
 }

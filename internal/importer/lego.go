@@ -16,183 +16,306 @@
 package importer
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
 type LegoOptions struct {
-	Path   string
-	Only   []string
-	Name   string
-	DryRun bool
-	Force  bool
-	Now    time.Time
+	Path     string
+	Only     []string
+	Name     string
+	Accounts bool
+	Certs    bool
+	DryRun   bool
+	Force    bool
+	Now      time.Time
 }
 
 func ImportLego(store *storage.Store, opts LegoOptions) ([]Result, error) {
-	if opts.Path == "" {
-		return nil, errors.New("import lego: path is required")
-	}
-	info, err := os.Stat(opts.Path)
+	rep, err := ImportClient(context.Background(), store, ClientOptions{
+		Client:   "lego",
+		Path:     opts.Path,
+		Accounts: opts.Accounts,
+		Certs:    opts.Certs,
+		Only:     opts.Only,
+		Name:     opts.Name,
+		DryRun:   opts.DryRun,
+		Force:    opts.Force,
+		Now:      opts.Now,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("import lego: %w", err)
+		return nil, err
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("import lego: %s is not a directory", opts.Path)
-	}
-	if opts.Now.IsZero() {
-		opts.Now = time.Now()
-	}
+	return rep.Results, nil
+}
 
-	certsDir := filepath.Join(opts.Path, "certificates")
-	entries, err := os.ReadDir(certsDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("import lego: %s does not contain a certificates/ directory", opts.Path)
-		}
-		return nil, fmt.Errorf("import lego: read certificates directory: %w", err)
-	}
-
-	var candidates []legoCandidate
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".key") {
-			continue
-		}
-		base := strings.TrimSuffix(e.Name(), ".key")
-		crtPath := filepath.Join(certsDir, base+".crt")
-		if !fileExists(crtPath) {
-			continue
-		}
-		candidates = append(candidates, legoCandidate{
-			base:       base,
-			certsDir:   certsDir,
-			issuerPath: filepath.Join(certsDir, base+".issuer.crt"),
-		})
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].base < candidates[j].base })
-
-	if len(opts.Only) > 0 {
-		want := map[string]bool{}
-		for _, n := range opts.Only {
-			want[n] = true
-		}
-		filtered := candidates[:0]
-		for _, c := range candidates {
-			if want[c.base] {
-				filtered = append(filtered, c)
+func looksLikeLego(root string) bool {
+	certsDir := filepath.Join(root, "certificates")
+	if entries, err := os.ReadDir(certsDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".key") {
+				base := strings.TrimSuffix(e.Name(), ".key")
+				if fileExists(filepath.Join(certsDir, base+".crt")) {
+					return true
+				}
 			}
 		}
-		candidates = filtered
 	}
-	if opts.Name != "" && len(candidates) != 1 {
-		return nil, fmt.Errorf("import lego: --name requires exactly one certificate candidate")
-	}
-
-	if !opts.DryRun {
-		if err := store.Init(); err != nil {
-			return nil, err
+	accountsDir := filepath.Join(root, "accounts")
+	if servers, err := os.ReadDir(accountsDir); err == nil {
+		for _, srv := range servers {
+			if !srv.IsDir() || strings.HasPrefix(srv.Name(), ".") {
+				continue
+			}
+			users, err := os.ReadDir(filepath.Join(accountsDir, srv.Name()))
+			if err != nil {
+				continue
+			}
+			for _, u := range users {
+				if !u.IsDir() || strings.HasPrefix(u.Name(), ".") {
+					continue
+				}
+				if dirExists(filepath.Join(accountsDir, srv.Name(), u.Name(), "keys")) {
+					return true
+				}
+			}
 		}
 	}
-
-	out := make([]Result, 0, len(candidates))
-	for _, c := range candidates {
-		m, r := materialForLegoCandidate(c, opts)
-		if r.Status != "" {
-			out = append(out, r)
-			continue
-		}
-		results, err := ImportCertMaterials(store, []CertMaterial{m}, CertOptions{
-			DryRun: opts.DryRun,
-			Force:  opts.Force,
-			Now:    opts.Now,
-		})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, results...)
-	}
-	return out, nil
+	return false
 }
 
-type legoCandidate struct {
-	base       string
-	certsDir   string
-	issuerPath string
+type legoAccountJSON struct {
+	Email        string `json:"email"`
+	Registration *struct {
+		URI  string `json:"uri"`
+		Body struct {
+			Status  string   `json:"status"`
+			Contact []string `json:"contact"`
+		} `json:"body"`
+	} `json:"registration"`
 }
 
-func materialForLegoCandidate(c legoCandidate, opts LegoOptions) (CertMaterial, Result) {
-	name := c.base
-	if opts.Name != "" {
-		name = opts.Name
+type legoCertJSON struct {
+	CertURL       string `json:"certUrl"`
+	CertStableURL string `json:"certStableUrl"`
+}
+
+func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
+	certsDir := filepath.Join(root, "certificates")
+	accountsDir := filepath.Join(root, "accounts")
+	hasCerts := dirExists(certsDir)
+	hasAccounts := dirExists(accountsDir)
+	if !hasCerts && !hasAccounts {
+		return nil, fmt.Errorf("import lego: %s does not contain a certificates/ or accounts/ directory", root)
 	}
-	r := Result{Source: c.base, Name: name}
 
-	crtPath := filepath.Join(c.certsDir, c.base+".crt")
-	keyPath := filepath.Join(c.certsDir, c.base+".key")
+	disc := &Discovery{Client: "lego", Root: root}
 
-	crtPEM, err := os.ReadFile(crtPath)
+	if hasAccounts {
+		servers, err := os.ReadDir(accountsDir)
+		if err != nil {
+			return nil, fmt.Errorf("import lego: read accounts directory: %w", err)
+		}
+		sort.Slice(servers, func(i, j int) bool { return servers[i].Name() < servers[j].Name() })
+		for _, srv := range servers {
+			if srv.Type()&os.ModeSymlink != 0 || !srv.IsDir() || strings.HasPrefix(srv.Name(), ".") {
+				continue
+			}
+			srvDir := filepath.Join(accountsDir, srv.Name())
+			users, err := os.ReadDir(srvDir)
+			if err != nil {
+				continue
+			}
+			sort.Slice(users, func(i, j int) bool { return users[i].Name() < users[j].Name() })
+			for _, u := range users {
+				if u.Type()&os.ModeSymlink != 0 || !u.IsDir() || strings.HasPrefix(u.Name(), ".") {
+					continue
+				}
+				userDir := filepath.Join(srvDir, u.Name())
+				keyPath := findLegoAccountKey(userDir, u.Name())
+				if keyPath == "" {
+					continue
+				}
+
+				sourceID := srv.Name() + "/" + u.Name()
+				cand := AccountCandidate{SourceID: sourceID}
+				keyRaw, err := os.ReadFile(keyPath)
+				if err != nil {
+					cand.LoadError = fmt.Sprintf("read account key: %v", err)
+					disc.Accounts = append(disc.Accounts, cand)
+					continue
+				}
+
+				var accountURL, email, status string
+				if metaBytes, err := os.ReadFile(filepath.Join(userDir, "account.json")); err == nil {
+					var aj legoAccountJSON
+					if err := json.Unmarshal(metaBytes, &aj); err == nil {
+						email = strings.TrimSpace(aj.Email)
+						if aj.Registration != nil {
+							accountURL = strings.TrimSpace(aj.Registration.URI)
+							status = strings.TrimSpace(aj.Registration.Body.Status)
+							if e := firstMailto(aj.Registration.Body.Contact); e != "" {
+								email = e
+							}
+						}
+					}
+				}
+				if email == "" && strings.Contains(u.Name(), "@") {
+					email = u.Name()
+				}
+
+				directory := DirectoryForHost(srv.Name(), cfg)
+				if directory == "" && accountURL != "" {
+					if parsed, err := url.Parse(accountURL); err == nil && parsed.Host != "" {
+						directory = DirectoryForHost(parsed.Host, cfg)
+					}
+				}
+
+				cand.Material = AccountMaterial{
+					Source:    sourceID,
+					KeyRaw:    keyRaw,
+					Directory: directory,
+					Email:     email,
+					URL:       accountURL,
+					Status:    status,
+				}
+				disc.Accounts = append(disc.Accounts, cand)
+			}
+		}
+	}
+
+	if hasCerts {
+		entries, err := os.ReadDir(certsDir)
+		if err != nil {
+			return nil, fmt.Errorf("import lego: read certificates directory: %w", err)
+		}
+		var bases []string
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".key") {
+				continue
+			}
+			base := strings.TrimSuffix(e.Name(), ".key")
+			if !fileExists(filepath.Join(certsDir, base+".crt")) {
+				continue
+			}
+			bases = append(bases, base)
+		}
+		sort.Strings(bases)
+
+		for _, base := range bases {
+			cand := CertCandidate{
+				SourceID:    base,
+				DefaultName: base,
+			}
+			crtPEM, err := os.ReadFile(filepath.Join(certsDir, base+".crt"))
+			if err != nil {
+				cand.LoadError = fmt.Sprintf("read cert: %v", err)
+				disc.Certs = append(disc.Certs, cand)
+				continue
+			}
+			keyPEM, err := os.ReadFile(filepath.Join(certsDir, base+".key"))
+			if err != nil {
+				cand.LoadError = fmt.Sprintf("read key: %v", err)
+				disc.Certs = append(disc.Certs, cand)
+				continue
+			}
+
+			var leafPEM, chainPEM []byte
+			issuerPath := filepath.Join(certsDir, base+".issuer.crt")
+			if fileExists(issuerPath) {
+				issuerPEM, err := os.ReadFile(issuerPath)
+				if err != nil {
+					cand.LoadError = fmt.Sprintf("read issuer: %v", err)
+					disc.Certs = append(disc.Certs, cand)
+					continue
+				}
+				first, rest, err := splitFirstCert(crtPEM)
+				if err != nil {
+					cand.LoadError = fmt.Sprintf("parse cert: %v", err)
+					disc.Certs = append(disc.Certs, cand)
+					continue
+				}
+				leafPEM = first
+				// Standard lego writes fullchain (leaf + intermediates) to <domain>.crt
+				// and a copy of the issuer chain to <domain>.issuer.crt. Only use
+				// issuerPEM when <domain>.crt contains just the leaf.
+				if len(bytes.TrimSpace(rest)) > 0 {
+					chainPEM = rest
+				} else {
+					chainPEM = issuerPEM
+				}
+			} else {
+				leafPEM, chainPEM, err = SplitFullchainPEM(crtPEM)
+				if err != nil {
+					cand.LoadError = fmt.Sprintf("parse cert: %v", err)
+					disc.Certs = append(disc.Certs, cand)
+					continue
+				}
+			}
+
+			directory := ""
+			if metaBytes, err := os.ReadFile(filepath.Join(certsDir, base+".json")); err == nil {
+				var cj legoCertJSON
+				if err := json.Unmarshal(metaBytes, &cj); err == nil {
+					certURL := cj.CertStableURL
+					if certURL == "" {
+						certURL = cj.CertURL
+					}
+					if parsed, err := url.Parse(certURL); err == nil && parsed.Host != "" {
+						directory = DirectoryForHost(parsed.Host, cfg)
+					}
+				}
+			}
+
+			cand.Material = CertMaterial{
+				Source:     base,
+				Name:       base,
+				CertPEM:    leafPEM,
+				ChainPEM:   chainPEM,
+				KeyPEM:     keyPEM,
+				Directory:  directory,
+				IssuerType: "imported",
+			}
+			disc.Certs = append(disc.Certs, cand)
+		}
+	}
+
+	return disc, nil
+}
+
+func findLegoAccountKey(userDir, userName string) string {
+	keysDir := filepath.Join(userDir, "keys")
+	preferred := filepath.Join(keysDir, userName+".key")
+	if fileExists(preferred) {
+		return preferred
+	}
+	entries, err := os.ReadDir(keysDir)
 	if err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("read cert: %v", err)
-		return CertMaterial{}, r
+		return ""
 	}
-
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("read key: %v", err)
-		return CertMaterial{}, r
-	}
-
-	var leafPEM, chainPEM []byte
-
-	if fileExists(c.issuerPath) {
-		issuerPEM, err := os.ReadFile(c.issuerPath)
-		if err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("read issuer: %v", err)
-			return CertMaterial{}, r
-		}
-		first, rest, err := splitFirstCert(crtPEM)
-		if err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("parse cert: %v", err)
-			return CertMaterial{}, r
-		}
-		leafPEM = first
-		// Standard lego writes fullchain (leaf + intermediates) to <domain>.crt
-		// and a copy of the issuer chain to <domain>.issuer.crt. Only use
-		// issuerPEM when <domain>.crt contains just the leaf.
-		if len(rest) > 0 {
-			chainPEM = rest
-		} else {
-			chainPEM = issuerPEM
-		}
-	} else {
-		leafPEM, chainPEM, err = SplitFullchainPEM(crtPEM)
-		if err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("parse cert: %v", err)
-			return CertMaterial{}, r
+	var keys []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".key") {
+			keys = append(keys, filepath.Join(keysDir, e.Name()))
 		}
 	}
-
-	return CertMaterial{
-		Source:     c.base,
-		Name:       name,
-		CertPEM:    leafPEM,
-		ChainPEM:   chainPEM,
-		KeyPEM:     keyPEM,
-		IssuerType: "imported",
-	}, Result{}
+	if len(keys) == 1 {
+		return keys[0]
+	}
+	return ""
 }
 
 func splitFirstCert(pemBytes []byte) (first []byte, rest []byte, err error) {

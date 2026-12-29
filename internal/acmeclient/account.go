@@ -68,6 +68,55 @@ type EABOptions struct {
 	HMACKeySystemdCredential string
 }
 
+// AccountLookup holds the result of a read-only ACME account lookup
+// (onlyReturnExisting: true, RFC 8555 section 7.3.1).
+type AccountLookup struct {
+	URL     string
+	Status  string
+	Contact []string
+	Email   string
+}
+
+// AccountThumbprint returns the RFC 7638 SHA-256 JWK thumbprint of an ACME
+// account private key.
+func AccountThumbprint(key crypto.Signer) (string, error) {
+	if key == nil {
+		return "", errors.New("account key is nil")
+	}
+	return (&acme.Account{PrivateKey: key}).Thumbprint()
+}
+
+// LookupAccount queries an ACME CA for an existing account bound to key without
+// registering a new account.
+func LookupAccount(ctx context.Context, directoryURL string, key crypto.Signer, httpClient *http.Client) (*AccountLookup, error) {
+	if directoryURL == "" {
+		return nil, errors.New("directory URL is required")
+	}
+	client := newACMEClient(directoryURL, httpClient)
+	acct, err := client.GetAccount(ctx, acme.Account{PrivateKey: key})
+	if err != nil {
+		return nil, err
+	}
+	return &AccountLookup{
+		URL:     acct.Location,
+		Status:  acct.Status,
+		Contact: acct.Contact,
+		Email:   firstContactEmail(acct.Contact),
+	}, nil
+}
+
+func firstContactEmail(contacts []string) string {
+	for _, c := range contacts {
+		c = strings.TrimSpace(c)
+		if len(c) >= len("mailto:") && strings.EqualFold(c[:len("mailto:")], "mailto:") {
+			if addr := strings.TrimSpace(c[len("mailto:"):]); addr != "" {
+				return addr
+			}
+		}
+	}
+	return ""
+}
+
 func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptions) (*Client, error) {
 	accountName := opts.Name
 	directoryURL := opts.DirectoryURL
@@ -77,7 +126,7 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 		return nil, fmt.Errorf("account dir: %w", err)
 	}
 
-	key, err := loadOrCreateAccountKey(store, accountName)
+	key, keyExisted, err := loadOrCreateAccountKey(store, accountName)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +161,38 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 		return &Client{acme: client, account: updated}, nil
 	}
 
+	// If an account key already exists locally without a cached URL for this
+	// directory (for example, an imported bare key), try a read-only lookup
+	// first. That recovers the account URL without needing one-time EAB
+	// credentials and detects deactivated accounts cleanly.
+	if keyExisted {
+		existing, gerr := client.GetAccount(ctx, account)
+		if gerr == nil {
+			if existing.Status != "" && existing.Status != acme.StatusValid {
+				return nil, fmt.Errorf("account %q has status %q at CA", accountName, existing.Status)
+			}
+			if existing.Location != "" {
+				if email != "" && firstContactEmail(existing.Contact) != email {
+					existing.Contact = []string{"mailto:" + email}
+					updated, uerr := client.UpdateAccount(ctx, existing)
+					if uerr != nil {
+						return nil, fmt.Errorf("update account: %w", uerr)
+					}
+					existing = updated
+				}
+				if err := saveAccountMeta(store, accountName, existing.Location, email, directoryURL); err != nil {
+					return nil, err
+				}
+				return &Client{acme: client, account: existing}, nil
+			}
+		} else {
+			var prob acme.Problem
+			if !errors.As(gerr, &prob) || prob.Type != acme.ProblemTypeAccountDoesNotExist {
+				return nil, fmt.Errorf("look up existing account: %w", gerr)
+			}
+		}
+	}
+
 	account.TermsOfServiceAgreed = true
 	if email != "" {
 		account.Contact = []string{"mailto:" + email}
@@ -127,7 +208,7 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 	}
 
 	// NewAccount returns the existing account when the key is already
-	// registered (the server replies 200 per RFC 8555 §7.3), so there is no
+	// registered (the server replies 200 per RFC 8555 section 7.3), so there is no
 	// separate "already exists" path to handle as there was on x/crypto.
 	registered, err := client.NewAccount(ctx, account)
 	if err != nil {
@@ -140,26 +221,26 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 	return &Client{acme: client, account: registered}, nil
 }
 
-func loadOrCreateAccountKey(store *storage.Store, accountName string) (crypto.Signer, error) {
+func loadOrCreateAccountKey(store *storage.Store, accountName string) (crypto.Signer, bool, error) {
 	keyPath := store.AccountKeyPath(accountName)
 	if _, err := os.Stat(keyPath); err == nil {
 		key, err := storage.ReadKey(keyPath)
 		if err != nil {
-			return nil, fmt.Errorf("read account key: %w", err)
+			return nil, true, fmt.Errorf("read account key: %w", err)
 		}
-		return key, nil
+		return key, true, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	}
 
 	key, err := storage.GenerateAccountKey()
 	if err != nil {
-		return nil, fmt.Errorf("generate account key: %w", err)
+		return nil, false, fmt.Errorf("generate account key: %w", err)
 	}
 	if err := storage.WriteKey(keyPath, key); err != nil {
-		return nil, fmt.Errorf("write account key: %w", err)
+		return nil, false, fmt.Errorf("write account key: %w", err)
 	}
-	return key, nil
+	return key, false, nil
 }
 
 // eabFor builds the external-account-binding from the resolved HMAC secret.

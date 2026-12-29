@@ -203,6 +203,13 @@ func accountAction(account *config.Account, store *storage.Store) *Action {
 			Detail:  "account metadata missing",
 		}
 	}
+	if meta.URL == "" {
+		return &Action{
+			Subject: "account " + account.Name,
+			Verb:    "lookup",
+			Detail:  "account URL not recorded; will look up or register at CA",
+		}
+	}
 	var changes []string
 	if meta.Directory != account.Directory {
 		changes = append(changes, "directory differs")
@@ -228,6 +235,13 @@ func implicitAccountAction(ca *config.CA, store *storage.Store) *Action {
 			Subject: "account " + ca.Name,
 			Verb:    "register",
 			Detail:  "implicit ACME account metadata missing",
+		}
+	}
+	if meta.URL == "" {
+		return &Action{
+			Subject: "account " + ca.Name,
+			Verb:    "lookup",
+			Detail:  "implicit ACME account URL not recorded; will look up or register at CA",
 		}
 	}
 	var changes []string

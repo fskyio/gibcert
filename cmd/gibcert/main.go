@@ -37,7 +37,6 @@ import (
 	"gitfield.org/fsky/gibcert/internal/challenge"
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/deploy"
-	"gitfield.org/fsky/gibcert/internal/importer"
 	"gitfield.org/fsky/gibcert/internal/localca"
 	"gitfield.org/fsky/gibcert/internal/lock"
 	"gitfield.org/fsky/gibcert/internal/logging"
@@ -71,7 +70,7 @@ commands:
   prune [flags]         remove stale local state (certs, ECH, accounts, CAs, account keys)
   list                  list configured certificates and local status
   show <certificate>    show certificate config and local status
-  import <source> ...    import certificate material from another client or PEM files
+  import [source] ...   import accounts and certificates from another client or files
   completion <shell>    generate shell completion scripts (bash, zsh, fish)
 
 global flags:
@@ -115,8 +114,13 @@ delete flags:
   --reason REASON       revocation reason for --revoke (default: unspecified)
   --yes                 approve deletion/revocation non-interactively
 
-account deactivate flags:
-  --yes                 approve deactivation non-interactively
+account commands:
+  account list          list configured and stored ACME accounts
+  account show <name>   show ACME account status, URL, key type, and thumbprint
+  account rotate-key <account>
+                        rotate an ACME account key at its CA
+  account deactivate [--yes] <account>
+                        deactivate an ACME account at its CA and delete local state
 
 prune flags:
   --certs               prune orphan certs that are expired, revoked, or unreadable
@@ -131,9 +135,18 @@ prune flags:
   --yes                 approve removal non-interactively (requires a selection)
 
 import flags:
+  --accounts            import only ACME accounts (default: both accounts and certs)
+  --certs               import only certificates
+  --only ID             import only this item (repeatable; e.g. cert/NAME or account/NAME)
+  --except ID           skip this item (repeatable)
+  --map SRC=DST         rename a discovered item (repeatable)
+  --name NAME           store a single selected item under NAME
+  --ca NAME             fallback ACME CA profile when source records no directory
+  --directory URL       fallback ACME directory URL
+  --verify              verify accounts at their CA (onlyReturnExisting) and recover URLs
+  --proxy URL           proxy URL for --verify
+  --print-config        print starter gibcert.scfg blocks to stdout
   --dry-run             print what would be imported without writing
-  --name NAME           store a single imported certificate under NAME
-  --only NAME           import only this cert (repeatable; matches source dir or target name)
   --force               overwrite existing canonical state (archives prior key)
 `
 
@@ -327,7 +340,10 @@ func cmdVersion(args []string) int {
 	return 0
 }
 
-const accountUsage = "usage: gibcert account rotate-key <account>\n       gibcert account deactivate [--yes] <account>"
+const accountUsage = `usage: gibcert account list
+       gibcert account show <account>
+       gibcert account rotate-key <account>
+       gibcert account deactivate [--yes] <account>`
 
 func cmdAccount(p *paths.Paths, args []string) int {
 	if len(args) == 0 {
@@ -335,6 +351,10 @@ func cmdAccount(p *paths.Paths, args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "list":
+		return cmdAccountList(p, args[1:])
+	case "show":
+		return cmdAccountShow(p, args[1:])
 	case "rotate-key":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, accountUsage)
@@ -3295,333 +3315,3 @@ type stringList []string
 
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
-
-func cmdImport(p *paths.Paths, args []string) int {
-	if len(args) == 0 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	if strings.HasPrefix(args[0], "-") {
-		return cmdImportLegacy(p, args)
-	}
-	switch args[0] {
-	case "acme.sh":
-		return cmdImportACMESh(p, args[1:])
-	case "certbot":
-		return cmdImportCertbot(p, args[1:])
-	case "dehydrated":
-		return cmdImportDehydrated(p, args[1:])
-	case "lego":
-		return cmdImportLego(p, args[1:])
-	case "pem":
-		return cmdImportPEM(p, args[1:])
-	default:
-		fmt.Fprintf(os.Stderr, "gibcert: unknown import source %q (supported: acme.sh, certbot, dehydrated, lego, pem)\n", args[0])
-		return 2
-	}
-}
-
-func printImportUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: gibcert import acme.sh [--dry-run] [--only NAME]... [--name NAME] [--force] <path>")
-	fmt.Fprintln(w, "       gibcert import certbot [--dry-run] [--only NAME]... [--name NAME] [--force] <path>")
-	fmt.Fprintln(w, "       gibcert import dehydrated [--dry-run] [--only NAME]... [--name NAME] [--force] <path>")
-	fmt.Fprintln(w, "       gibcert import lego [--dry-run] [--only NAME]... [--name NAME] [--force] <path>")
-	fmt.Fprintln(w, "       gibcert import pem [--dry-run] [--force] --name NAME --key KEY (--cert CERT [--chain CHAIN] | --fullchain FULLCHAIN)")
-}
-
-func cmdImportLegacy(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	var only stringList
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store a single imported certificate under this name")
-	fs.Var(&only, "only", "import only this cert (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 2 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	source, path := fs.Arg(0), fs.Arg(1)
-	if source != "acme.sh" {
-		fmt.Fprintf(os.Stderr, "gibcert: unknown import source %q (supported: acme.sh, certbot, dehydrated, lego, pem)\n", source)
-		return 2
-	}
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportACMESh(store, importer.ACMEShOptions{
-			Path:   path,
-			Only:   only,
-			Name:   name,
-			DryRun: dryRun,
-			Force:  force,
-			Now:    time.Now(),
-		})
-	})
-}
-
-func cmdImportACMESh(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import acme.sh", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	var only stringList
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store a single imported certificate under this name")
-	fs.Var(&only, "only", "import only this cert (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 1 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	path := fs.Arg(0)
-
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportACMESh(store, importer.ACMEShOptions{
-			Path:   path,
-			Only:   only,
-			Name:   name,
-			DryRun: dryRun,
-			Force:  force,
-			Now:    time.Now(),
-		})
-	})
-}
-
-func cmdImportPEM(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import pem", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	certPath := ""
-	chainPath := ""
-	fullchainPath := ""
-	keyPath := ""
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store imported certificate under this name")
-	fs.StringVar(&certPath, "cert", "", "path to leaf certificate PEM")
-	fs.StringVar(&chainPath, "chain", "", "path to chain certificate PEM")
-	fs.StringVar(&fullchainPath, "fullchain", "", "path to fullchain PEM")
-	fs.StringVar(&keyPath, "key", "", "path to private key PEM")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 0 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	if name == "" {
-		fmt.Fprintln(os.Stderr, "gibcert: import pem requires --name")
-		return 2
-	}
-	if keyPath == "" {
-		fmt.Fprintln(os.Stderr, "gibcert: import pem requires --key")
-		return 2
-	}
-	hasCert := certPath != ""
-	hasFullchain := fullchainPath != ""
-	if hasCert == hasFullchain {
-		fmt.Fprintln(os.Stderr, "gibcert: import pem requires exactly one of --cert or --fullchain")
-		return 2
-	}
-	if hasFullchain && chainPath != "" {
-		fmt.Fprintln(os.Stderr, "gibcert: import pem cannot use --chain with --fullchain")
-		return 2
-	}
-
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportPEM(store, importer.PEMOptions{
-			Name:          name,
-			CertPath:      certPath,
-			ChainPath:     chainPath,
-			FullchainPath: fullchainPath,
-			KeyPath:       keyPath,
-			DryRun:        dryRun,
-			Force:         force,
-			Now:           time.Now(),
-		})
-	})
-}
-
-func cmdImportCertbot(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import certbot", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	var only stringList
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store a single imported certificate under this name")
-	fs.Var(&only, "only", "import only this cert (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 1 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	path := fs.Arg(0)
-
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportCertbot(store, importer.CertbotOptions{
-			Path:   path,
-			Only:   only,
-			Name:   name,
-			DryRun: dryRun,
-			Force:  force,
-			Now:    time.Now(),
-		})
-	})
-}
-
-func cmdImportDehydrated(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import dehydrated", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	var only stringList
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store a single imported certificate under this name")
-	fs.Var(&only, "only", "import only this cert (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 1 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	path := fs.Arg(0)
-
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportDehydrated(store, importer.DehydratedOptions{
-			Path:   path,
-			Only:   only,
-			Name:   name,
-			DryRun: dryRun,
-			Force:  force,
-			Now:    time.Now(),
-		})
-	})
-}
-
-func cmdImportLego(p *paths.Paths, args []string) int {
-	fs := flag.NewFlagSet("import lego", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		printImportUsage(os.Stderr)
-	}
-	dryRun := false
-	force := false
-	name := ""
-	var only stringList
-	fs.BoolVar(&dryRun, "dry-run", false, "print what would be imported without writing")
-	fs.BoolVar(&force, "force", false, "overwrite existing canonical state")
-	fs.StringVar(&name, "name", "", "store a single imported certificate under this name")
-	fs.Var(&only, "only", "import only this cert (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 1 {
-		printImportUsage(os.Stderr)
-		return 2
-	}
-	path := fs.Arg(0)
-
-	return runImport(p, dryRun, func(store *storage.Store) ([]importer.Result, error) {
-		return importer.ImportLego(store, importer.LegoOptions{
-			Path:   path,
-			Only:   only,
-			Name:   name,
-			DryRun: dryRun,
-			Force:  force,
-			Now:    time.Now(),
-		})
-	})
-}
-
-func runImport(p *paths.Paths, dryRun bool, fn func(*storage.Store) ([]importer.Result, error)) int {
-	store := newStore(p)
-	if err := store.Init(); err != nil {
-		logError(err)
-		return 1
-	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
-	if err != nil {
-		logError(err)
-		return 1
-	}
-	defer lk.Release()
-
-	results, err := fn(store)
-	if err != nil {
-		logError(err)
-		return 1
-	}
-
-	imported, planned, skipped, failed := 0, 0, 0, 0
-	for _, r := range results {
-		label := r.Source
-		if r.Name != "" && r.Name != r.Source {
-			label = fmt.Sprintf("%s -> %s", r.Source, r.Name)
-		}
-		fmt.Printf("  %s: %s", label, r.Status)
-		if r.Detail != "" {
-			fmt.Printf(" (%s)", r.Detail)
-		}
-		fmt.Println()
-		switch r.Status {
-		case importer.StatusImported:
-			imported++
-		case importer.StatusPlanned:
-			planned++
-		case importer.StatusSkipped:
-			skipped++
-		case importer.StatusFailed:
-			failed++
-		}
-	}
-	if len(results) == 0 {
-		fmt.Println("no certificates found to import")
-		return 0
-	}
-	if dryRun {
-		fmt.Printf("dry-run: %d planned, %d skipped, %d failed\n", planned, skipped, failed)
-	} else {
-		fmt.Printf("imported %d, skipped %d, failed %d\n", imported, skipped, failed)
-		if imported > 0 {
-			fmt.Println("next: add `certificate` blocks referencing these names to your config, then run `gibcert check`")
-		}
-	}
-	if failed > 0 {
-		return 1
-	}
-	return 0
-}

@@ -42,6 +42,9 @@ _gibcert() {
 			case $state in
 			accountargs)
 				case $words[1] in
+				show)
+					_arguments '1: :_gibcert_accounts'
+					;;
 				rotate-key)
 					_arguments '1: :_gibcert_accounts'
 					;;
@@ -198,47 +201,50 @@ _gibcert() {
             case $state in
             importargs)
                 case $words[1] in
-                acme.sh)
+                auto|acme.sh|caddy|certbot|dehydrated|lego|uacme)
                     _arguments \
+                        '--accounts[import only ACME accounts]' \
+                        '--certs[import only certificates]' \
+                        '*--only[import only this item]:item' \
+                        '*--except[skip this item]:item' \
+                        '*--map[rename discovered item as SRC=DST]:mapping' \
+                        '--name[store a single selected item under this name]:name' \
+                        '--ca[fallback ACME CA profile]:ca:_gibcert_cas' \
+                        '--directory[fallback ACME directory URL]:url' \
+                        '--verify[verify accounts at their CA and recover missing URLs]' \
+                        '--proxy[proxy URL for --verify]:url' \
+                        '--print-config[print starter gibcert.scfg blocks to stdout]' \
                         '--dry-run[print what would be imported without writing]' \
                         '--force[overwrite existing canonical state]' \
-                        '--name[store a single imported certificate under this name]:name' \
-                        '*--only[import only this cert]:cert name:_gibcert_certs' \
                         '1:path:_files -/'
                     ;;
-                certbot)
+                account)
                     _arguments \
+                        '--name[store imported account under this name]:name' \
+                        '--key[account private key (PEM or JWK JSON)]:file:_files' \
+                        '--ca[ACME CA profile]:ca:_gibcert_cas' \
+                        '--directory[ACME directory URL]:url' \
+                        '--email[ACME account contact email]:email' \
+                        '--url[ACME account registration URL]:url' \
+                        '--verify[verify account at its CA and recover missing URL/email]' \
+                        '--proxy[proxy URL for --verify]:url' \
+                        '--print-config[print starter gibcert.scfg block to stdout]' \
                         '--dry-run[print what would be imported without writing]' \
-                        '--force[overwrite existing canonical state]' \
-                        '--name[store a single imported certificate under this name]:name' \
-                        '*--only[import only this cert]:cert name:_gibcert_certs' \
-                        '1:path:_files -/'
+                        '--force[overwrite existing canonical state]'
                     ;;
-                dehydrated)
+                cert|pem)
                     _arguments \
-                        '--dry-run[print what would be imported without writing]' \
-                        '--force[overwrite existing canonical state]' \
-                        '--name[store a single imported certificate under this name]:name' \
-                        '*--only[import only this cert]:cert name:_gibcert_certs' \
-                        '1:path:_files -/'
-                    ;;
-                lego)
-                    _arguments \
-                        '--dry-run[print what would be imported without writing]' \
-                        '--force[overwrite existing canonical state]' \
-                        '--name[store a single imported certificate under this name]:name' \
-                        '*--only[import only this cert]:cert name:_gibcert_certs' \
-                        '1:path:_files -/'
-                    ;;
-                pem)
-                    _arguments \
-                        '--dry-run[print what would be imported without writing]' \
-                        '--force[overwrite existing canonical state]' \
                         '--name[store imported certificate under this name]:name' \
                         '--cert[leaf certificate PEM]:file:_files' \
                         '--chain[chain certificate PEM]:file:_files' \
                         '--fullchain[fullchain PEM]:file:_files' \
-                        '--key[private key PEM]:file:_files'
+                        '--key[private key PEM]:file:_files' \
+                        '--account[associate metadata with this account]:account:_gibcert_accounts' \
+                        '--ca[ACME CA profile]:ca:_gibcert_cas' \
+                        '--directory[ACME directory URL]:url' \
+                        '--print-config[print starter gibcert.scfg block to stdout]' \
+                        '--dry-run[print what would be imported without writing]' \
+                        '--force[overwrite existing canonical state]'
                     ;;
                 esac
                 ;;
@@ -278,7 +284,7 @@ _gibcert_commands() {
         'prune:remove stale local state'
         'list:list configured certificates and local status'
         'show:show certificate config and local status'
-        'import:import certificate material from another client or PEM files'
+        'import:import accounts and certificates from another client or files'
         'completion:generate shell completion scripts'
     )
     _describe 'command' commands
@@ -310,7 +316,12 @@ _gibcert_ca_subcmds() {
 
 _gibcert_account_subcmds() {
     local -a subcmds
-    subcmds=('rotate-key:rotate an ACME account key' 'deactivate:deactivate an ACME account at its CA')
+    subcmds=(
+        'list:list configured and stored ACME accounts'
+        'show:show ACME account details, key type, and thumbprint'
+        'rotate-key:rotate an ACME account key'
+        'deactivate:deactivate an ACME account at its CA'
+    )
     _describe 'subcommand' subcmds
 }
 
@@ -358,7 +369,21 @@ _gibcert_hosts() {
 }
 
 _gibcert_import_sources() {
-    _describe 'source' '(acme.sh:import from acme.sh certbot:import from certbot dehydrated:import from dehydrated lego:import from lego pem:import explicit PEM files)'
+    local -a sources
+    sources=(
+        'auto:auto-detect ACME client directory'
+        'acme.sh:import accounts and certificates from acme.sh'
+        'caddy:import accounts and certificates from Caddy/CertMagic'
+        'certbot:import accounts and certificates from Certbot'
+        'dehydrated:import accounts and certificates from dehydrated'
+        'lego:import accounts and certificates from lego'
+        'uacme:import account and certificates from uacme'
+        'account:import an ACME account private key (PEM or JWK)'
+        'cert:import explicit PEM certificate files'
+        'pem:import explicit PEM certificate files'
+    )
+    _describe 'source' sources
+    _files -/
 }
 
 _gibcert

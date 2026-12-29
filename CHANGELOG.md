@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Overhauled `gibcert import` with ACME account key import across Certbot (JWK),
+  acme.sh, dehydrated, lego, Caddy/CertMagic, uacme, and explicit account key
+  files (`gibcert import account`, PEM or JWK).
+- Added client layout auto-detection (`gibcert import [flags] <path>`),
+  category/item filtering (`--accounts`, `--certs`, `--only`, `--except`,
+  `--map`), opt-in CA account verification (`--verify`, `onlyReturnExisting`),
+  starter config generation (`--print-config`), and `gibcert account list` /
+  `gibcert account show`.
 - Certificates can cover zones at different DNS providers. `provider` in
   `challenge dns-01`, `challenge dns-persist-01`, and `tlsa` blocks is now
   repeatable and accepts the domains each provider serves, for example
@@ -16,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single `provider` work unchanged.
 
 ### Changed
+- `gibcert import <client> <path>` now imports both ACME accounts and
+  certificates by default (use `--accounts` or `--certs` to select one), drops
+  the legacy pre-subcommand flag order (`gibcert import --dry-run acme.sh ...`),
+  errors on unmatched `--only`/`--except`/`--map` filters, and keeps `--dry-run`
+  strictly read-only on `--state-dir`. `--name` counts accounts too, so add
+  `--certs` to name the only certificate of a client directory. `gibcert import`
+  now reads the config file if there is one and fails if it is invalid.
+- `LoadOrRegister` tries a read-only `GetAccount` (`onlyReturnExisting`) before
+  `NewAccount` when an existing account key has no cached account URL (preserving
+  already-registered EAB accounts), and `gibcert plan` reports missing account
+  URLs as `lookup`.
 - Listing `provider` twice without domains in the same `challenge` or `tlsa`
   block is now an error. Previously the last one silently won.
 - Stale TLSA records are removed through the provider that published them. If

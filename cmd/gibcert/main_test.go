@@ -187,7 +187,7 @@ func TestImportPEMUsageErrors(t *testing.T) {
 		{"--name", "example.com", "--key", "privkey.pem", "--chain", "chain.pem", "--fullchain", "fullchain.pem"},
 	}
 	for _, args := range tests {
-		if got := cmdImportPEM(p, args); got != 2 {
+		if got := cmdImportPEM(p, "pem", args); got != 2 {
 			t.Fatalf("cmdImportPEM(%v) got %d, want 2", args, got)
 		}
 	}
