@@ -100,11 +100,11 @@ gibcert plan
 ```
 
 `check` validates the config; `plan` shows pending actions. Imported
-certificates already exist in state, so plan reports them as current and
-schedules their renewal from the imported expiry, not as new issuance. If an
-imported account has no recorded URL yet (for example after an offline
-import), plan reports an account lookup, which `apply` performs read-only
-before any issuance.
+certificates already exist in state, so plan lists their deploy targets but no
+issuance until they are due for renewal. If an imported account has no recorded
+URL yet (for example after an offline import), plan reports an account lookup.
+`apply` performs it before any issuance and registers the key only if the CA
+does not know it.
 
 ### 5. Cut over
 
@@ -128,11 +128,23 @@ reload commands.
 
 Nothing about the migration is destructive to the source: the old client's
 state directory is intact and its accounts still exist at the CA. To roll
-back, re-enable the old client's timer and stop gibcert's. If you also want
-gibcert to forget the imported items, `gibcert prune` removes them from
-canonical state (prune only deletes local state; it does not revoke
-certificates or deactivate accounts). See the
-[CLI reference](cli-reference.md) for prune's dependency handling.
+back, re-enable the old client's timer and stop gibcert's.
+
+If you also want gibcert to forget the imported items, remove their blocks from
+`gibcert.scfg`, preview what would be deleted, and then prune:
+
+```sh
+gibcert prune --certs --accounts --include-valid --dry-run
+gibcert prune --certs --accounts --include-valid
+```
+
+Without `--include-valid`, prune keeps certificates that have not expired and
+the accounts they use. Prune only deletes local state and does not revoke
+certificates. Do not add `--deactivate`: it deactivates the accounts at the CA,
+and the old client still needs them. Prune refuses to run when the config
+declares no certificates or ECH blocks, so if gibcert manages nothing else,
+delete its state directory instead. See the [CLI reference](cli-reference.md)
+for prune's dependency handling.
 
 ## Certbot
 
@@ -201,9 +213,12 @@ Notes:
 
 - Certificates issued by Caddy's internal CA are imported without an ACME
   account.
-- Caddy releases up to 2.6 do not record the ACME directory URL in their
-  account JSON. If your import reports a missing directory, pass `--ca
-  letsencrypt` (or `--directory URL` for a custom CA).
+- Public CAs such as Let's Encrypt are recognised from the storage path. The
+  directory URL of a custom CA is read from the certificate metadata
+  (`<domain>.json`), which Caddy 2.6 and older do not record. If the report
+  shows an account or certificate without a `directory`, pass
+  `--directory URL`. The URL applies to every item without one, so with several
+  custom CAs, import each CA separately with `--only`.
 - Any other tool embedding CertMagic and using its default storage layout
   (the same `acme/` and `certificates/` trees) can be imported the same way
   with `gibcert import caddy <storage-dir>`.
@@ -231,13 +246,15 @@ Notes:
   not transfer. Configure the equivalent as a gibdns `exec` provider; see
   [External DNS providers](exec-dns-providers.md).
 - Cut over by disabling whatever cron job or systemd timer runs
-  `lego ... renew`, then install the gibcert timer.
+  `lego ... renew` (v4) or `lego run` (v5), then install the gibcert timer.
 
 ## dehydrated
 
-dehydrated keeps accounts under `accounts/<base64url-ca>/`, certificates
-under `certs/<alias>/`, and reads its `config` for CA resolution, so point
-gibcert at the dehydrated base directory (commonly `/etc/dehydrated`).
+dehydrated keeps accounts under `accounts/<base64url-ca>/` and certificates
+under `certs/<alias>/` in its base directory. That is the `BASEDIR` set in its
+`config`, or else the directory containing `config`, commonly
+`/etc/dehydrated`. The Debian and Ubuntu packages set it to
+`/var/lib/dehydrated`.
 
 ```sh
 gibcert import --dry-run --print-config /etc/dehydrated
@@ -246,6 +263,9 @@ gibcert import --verify --print-config /etc/dehydrated
 
 Notes:
 
+- gibcert reads the CA of the certificates from a `config` in the directory you
+  pass. If yours is elsewhere, as on Debian and Ubuntu, and the report shows
+  certificates without an account, pass `--ca NAME` or `--directory URL`.
 - Certificate names come from the `certs/<alias>/` directory names, which
   dehydrated derives from `domains.txt` aliases, so the names you manage in
   gibcert match the aliases you already know.
@@ -270,9 +290,9 @@ gibcert import --verify --print-config --ca letsencrypt /etc/ssl/uacme
 
 Notes:
 
-- uacme hooks (in `/etc/uacme` hookscripts) do not transfer. Rebuild deploy
-  steps as gibcert `deploy` targets; DNS challenge scripts become gibdns
-  `exec` providers.
+- uacme hook scripts, such as the `uacme.sh` shipped with it, do not transfer.
+  Rebuild deploy steps as gibcert `deploy` targets; DNS challenge scripts
+  become gibdns `exec` providers.
 - Cut over by disabling the cron job or systemd timer that runs uacme
   renewals, then install the gibcert timer.
 
@@ -288,24 +308,37 @@ Any other ACME client can be migrated with the two file-level importers:
   `--chain`.
 
 ```sh
-gibcert import account --name letsencrypt --key /etc/acme/private/privkey.pem --ca letsencrypt --verify
-gibcert import pem --name example.com --key privkey.pem --fullchain fullchain.pem
+gibcert import account --name letsencrypt --key account.key --ca letsencrypt --verify
+gibcert import pem --name example.com --key privkey.pem --fullchain fullchain.pem --account letsencrypt --ca letsencrypt
 ```
 
-Both accept `--print-config` and `--dry-run`, and both record metadata
-(`--account`, `--ca`, `--directory`) so `revoke` and `prune` stay accurate.
-The [CLI reference](cli-reference.md) lists every flag.
+Both accept `--print-config` and `--dry-run`, and both record the CA given with
+`--ca` or `--directory`. `import pem --account` also links the certificate to
+its account, so `revoke` and `prune` stay accurate. The
+[CLI reference](cli-reference.md) lists every flag.
 
 Common cases:
 
-- **OpenBSD `acme-client`**: import the account key from
-  `/etc/acme/private/privkey.pem`, then either import each certificate with
-  `import pem` or simply let gibcert re-issue them fresh.
-- **Traefik**: stores account keys and certificates as base64 PEM inside
-  `acme.json`. Extract them to PEM files and import with `import account` and
-  `import pem`, or re-issue fresh.
-- **win-acme**: writes PEM files and the account key inside its program
-  directory. Import them with `import account` and `import pem`.
+- **OpenBSD `acme-client`**: import the file named by `account key` in
+  `/etc/acme-client.conf` (`/etc/acme/letsencrypt-privkey.pem` in the example
+  config), then either import each certificate with `import pem` or simply let
+  gibcert re-issue them fresh.
+- **Traefik**: stores everything base64-encoded in `acme.json`, under the name
+  of each certificate resolver. Certificates and their keys are PEM, but the
+  account key is DER and has to be converted:
+
+  ```sh
+  umask 077
+  jq -r '."myresolver".Account.PrivateKey' acme.json | base64 -d | openssl rsa -inform DER -out account.key
+  jq -r '."myresolver".Certificates[] | select(.domain.main == "example.com") | .key' acme.json | base64 -d > privkey.pem
+  jq -r '."myresolver".Certificates[] | select(.domain.main == "example.com") | .certificate' acme.json | base64 -d > fullchain.pem
+  ```
+
+  Then import the files with `import account` and `import pem`, or re-issue
+  fresh.
+- **win-acme**: re-issue fresh. It encrypts its account key by default and
+  stores certificates in the Windows certificate store. Only certificates
+  written by its PEM files store can be imported, with `import pem`.
 - **getssl**: keeps PEM state in its working directory. Import with
   `import pem`; import the account key with `import account` if you want to
   keep the existing registration.
