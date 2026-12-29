@@ -64,7 +64,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bind9 \
             bind9-dnsutils \
-            caddy \
             certbot \
             dehydrated \
             knot \
@@ -87,6 +86,9 @@ jobs:
           GOBIN=/tmp/lego4 go install github.com/go-acme/lego/v4/cmd/lego@v4.35.2
           sudo install -m 0755 /tmp/lego4/lego /usr/local/bin/lego4
           go install github.com/go-acme/lego/v5@v5.10.2
+          # Distribution packages are Caddy 2.6, which does not record the CA
+          # directory URL that the import test relies on.
+          go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
           curl -fsSL https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz \
             | sudo tar -xz -C /usr/local/share
           sudo ln -sf /usr/local/share/acme.sh-3.1.8/acme.sh /usr/local/bin/acme.sh

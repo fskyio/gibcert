@@ -356,7 +356,6 @@ type pebbleOptions struct {
 	EABRequired     bool
 	EABKeys         map[string]string // kid -> raw HMAC secret (base64url encoded in config)
 	DomainBlocklist []string          // identifiers Pebble refuses to order
-	NoRetryAfter    bool              // Pebble otherwise picks integer or HTTP-date at random
 	Strict          bool
 }
 
@@ -419,11 +418,6 @@ func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
 		macKeys[kid] = base64.RawURLEncoding.EncodeToString([]byte(rawSecret))
 	}
 
-	retryAfter := 1
-	if opts.NoRetryAfter {
-		retryAfter = 0
-	}
-
 	cfg := map[string]any{
 		"pebble": map[string]any{
 			"listenAddress":                  fmt.Sprintf("127.0.0.1:%d", dirPort),
@@ -436,7 +430,7 @@ func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
 			"externalAccountBindingRequired": opts.EABRequired,
 			"externalAccountMACKeys":         macKeys,
 			"domainBlocklist":                opts.DomainBlocklist,
-			"retryAfter":                     map[string]int{"authz": retryAfter, "order": retryAfter},
+			"retryAfter":                     map[string]int{"authz": 1, "order": 1},
 			"profiles": map[string]any{
 				"default": map[string]any{
 					"description":    "default profile",

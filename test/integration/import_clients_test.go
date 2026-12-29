@@ -18,7 +18,6 @@
 package integration
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -461,8 +460,7 @@ esac
 func TestImportRealCaddyAndRenew(t *testing.T) {
 	caddyBin := requireBin(t, "caddy")
 	chall := startChallTestSrv(t)
-	// Caddy 2.6 (Debian, Ubuntu) rejects an HTTP-date Retry-After.
-	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr, NoRetryAfter: true})
+	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr})
 
 	work := t.TempDir()
 	storageDir := filepath.Join(work, "caddy-storage")
@@ -490,7 +488,6 @@ caddy.example.test {
 	}, "run", "--config", caddyfile, "--adapter", "caddyfile")
 
 	// Caddy writes the metadata JSON last, so it marks a complete certificate.
-	var metadataPath string
 	waitUntil(t, 60*time.Second, "caddy certificate", func() error {
 		matches, err := filepath.Glob(filepath.Join(storageDir, "certificates", "*", "caddy.example.test", "caddy.example.test.json"))
 		if err != nil {
@@ -499,7 +496,6 @@ caddy.example.test {
 		if len(matches) != 1 {
 			return fmt.Errorf("certificate metadata matches = %v", matches)
 		}
-		metadataPath = matches[0]
 		return nil
 	})
 
@@ -518,25 +514,13 @@ caddy.example.test {
 	startWebrootServer(t, pebble.HTTPPort, webroot)
 
 	stateDir := filepath.Join(work, "gibcert-state")
-	importArgs := []string{
+	// Without --directory, the import depends on the CA directory URL that
+	// Caddy records. Distribution packages of Caddy 2.6 do not record it.
+	stdout, stderr, err := runGibcertSplit(t, pebble.Env(),
 		"--config", filepath.Join(work, "nonexistent.scfg"),
 		"--state-dir", stateDir,
-		"import", "--verify", "--print-config",
-	}
-	var metadata struct {
-		IssuerData struct {
-			CA string `json:"ca"`
-		} `json:"issuer_data"`
-	}
-	if err := json.Unmarshal(readFile(t, metadataPath), &metadata); err != nil {
-		t.Fatalf("parse %s: %v", metadataPath, err)
-	}
-	// Caddy 2.6 does not record the CA directory, and its storage slug cannot
-	// be reversed for a CA on a custom port.
-	if metadata.IssuerData.CA == "" {
-		importArgs = append(importArgs, "--directory", pebble.DirectoryURL)
-	}
-	stdout, stderr, err := runGibcertSplit(t, pebble.Env(), append(importArgs, storageDir)...)
+		"import", "--verify", "--print-config", storageDir,
+	)
 	if err != nil {
 		t.Fatalf("gibcert import caddy: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 	}
