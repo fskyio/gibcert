@@ -146,6 +146,11 @@ certificate mail {
 				}
 			}
 
+			publicKey := func() string {
+				t.Helper()
+				return mustOpenSSL(t, "x509", "-in", certPath, "-pubkey", "-noout")
+			}
+
 			gibcert("apply", "--yes")
 			before := records()
 			verifyServed(before)
@@ -161,12 +166,12 @@ certificate mail {
 
 			// Roll the key once the TTL has passed. A client still holding the
 			// previous RRset in its cache must accept the new certificate.
-			oldCert := readFile(t, certPath)
+			oldKey := publicKey()
 			time.Sleep(1200 * time.Millisecond)
 			gibcert("issue", "mail")
 			gibcert("deploy", "mail")
-			if bytes.Equal(oldCert, readFile(t, certPath)) {
-				t.Fatal("issue and deploy did not replace the certificate")
+			if publicKey() == oldKey {
+				t.Fatal("issue and deploy did not roll the certificate key")
 			}
 			verifyServed(before)
 			verifyServed(records())
