@@ -17,12 +17,14 @@ package deploy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"gitfield.org/fsky/gibcert/internal/config"
@@ -101,5 +103,94 @@ func TestECHRequestRejectsWorldReadablePrivateMode(t *testing.T) {
 	}
 	if err := req.Validate(); err == nil {
 		t.Fatal("expected Validate to reject 0644 on ech-current")
+	}
+}
+
+type stubECHRemote struct {
+	failHosts map[string]error
+	calls     []string
+}
+
+func (s *stubECHRemote) Apply(host *config.Host, req Request, _ io.Writer) (Result, error) {
+	s.calls = append(s.calls, host.Name+":"+req.Target)
+	if err := s.failHosts[host.Name]; err != nil {
+		return Result{Target: req.Target, Host: host.Name}, err
+	}
+	var changed []string
+	for _, f := range req.Files {
+		changed = append(changed, f.Kind)
+	}
+	return Result{Target: req.Target, Host: host.Name, Changed: changed}, nil
+}
+
+func (s *stubECHRemote) Check(host *config.Host, req Request, _ io.Writer) (Result, error) {
+	return Result{Target: req.Target, Host: host.Name}, nil
+}
+
+func TestDeployECHRemoteTracksStateAndFailures(t *testing.T) {
+	store := storage.New(t.TempDir())
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	e := &config.ECH{
+		Name: "edge",
+		Deploys: []*config.ECHDeploy{{
+			Name:    "nginx",
+			Hosts:   []string{"edge1", "edge2"},
+			Current: "/etc/nginx/ech/current.ech",
+		}},
+	}
+	hosts := []*config.Host{
+		{Name: "edge1", Address: "192.0.2.1"},
+		{Name: "edge2", Address: "192.0.2.2"},
+	}
+	mat := ECHMaterial{Current: []byte("ech-pem-v1")}
+
+	if ECHMaterialDeployed(e, nil, mat) {
+		t.Fatal("nil state should not report deployed")
+	}
+
+	remote := &stubECHRemote{failHosts: map[string]error{"edge2": errors.New("ssh refused")}}
+	results, err := DeployECH(e, store, mat, io.Discard, WithRemote(remote, hosts))
+	if err == nil || !strings.Contains(err.Error(), "edge2") {
+		t.Fatalf("DeployECH err = %v, want edge2 failure", err)
+	}
+	if len(results) != 1 || results[0].Host != "edge1" {
+		t.Fatalf("results = %+v, want edge1 success", results)
+	}
+	st, err := store.LoadECHDeployState("edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ECHMaterialDeployed(e, st, mat) {
+		t.Fatal("ECHMaterialDeployed should be false while edge2 has a recorded failure")
+	}
+	req := NewECHRequest("edge", e.Deploys[0], mat)
+	if unseen := UnseenECHKinds(st, req, "edge1"); len(unseen) != 0 {
+		t.Fatalf("edge1 unseen = %v, want empty", unseen)
+	}
+	if unseen := UnseenECHKinds(st, req, "edge2"); !slices.Equal(unseen, []string{"ech-current"}) {
+		t.Fatalf("edge2 unseen = %v, want [ech-current]", unseen)
+	}
+
+	// Retry once edge2 recovers: edge1 is skipped from recorded state, edge2 installs.
+	remote.failHosts = nil
+	remote.calls = nil
+	results, err = DeployECH(e, store, mat, io.Discard, WithRemote(remote, hosts))
+	if err != nil {
+		t.Fatalf("DeployECH retry: %v", err)
+	}
+	if !slices.Equal(remote.calls, []string{"edge2:nginx"}) {
+		t.Fatalf("retry calls = %v, want only edge2:nginx", remote.calls)
+	}
+	if len(results) != 2 {
+		t.Fatalf("retry results = %+v", results)
+	}
+	st, err = store.LoadECHDeployState("edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ECHMaterialDeployed(e, st, mat) {
+		t.Fatal("ECHMaterialDeployed should be true after both hosts succeed")
 	}
 }

@@ -58,7 +58,9 @@ func fakeSSH(t *testing.T, body string) (program, argsFile string) {
 
 func receiverSSH(t *testing.T) (string, string) {
 	t.Helper()
-	return fakeSSH(t, `GIBCERT_TEST_RECEIVE_HELPER=1 exec "`+os.Args[0]+`" -test.run=TestReceiveHelper`)
+	// Give the re-execed test binary a GOCOVERDIR so go test -cover does not
+	// emit a coverage warning to stderr after subenv.SSH scrubs the parent env.
+	return fakeSSH(t, `GOCOVERDIR="`+t.TempDir()+`" GIBCERT_TEST_RECEIVE_HELPER=1 exec "`+os.Args[0]+`" -test.run=TestReceiveHelper`)
 }
 
 func testHost() *config.Host {

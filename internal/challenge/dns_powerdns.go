@@ -199,10 +199,13 @@ func planPowerDNSEdits(zones []string, server string, ops []EditOp) ([]*powerDNS
 func (p *powerDNSRRsetPlan) rrset(existing powerDNSExistingRRset, defaultTTL int) powerDNSRRset {
 	records := slices.Clone(existing.Records)
 	for _, op := range p.ops {
+		content := formatPowerDNSContent(p.recordType, op.RData)
 		if op.Remove {
-			records = slices.DeleteFunc(records, func(r powerDNSRecord) bool { return r.Content == op.RData })
-		} else if !containsRecord(records, op.RData) {
-			records = append(records, powerDNSRecord{Content: op.RData})
+			records = slices.DeleteFunc(records, func(r powerDNSRecord) bool {
+				return r.Content == content || r.Content == op.RData
+			})
+		} else if !containsRecord(records, content) {
+			records = append(records, powerDNSRecord{Content: content})
 		}
 	}
 	ttl := defaultTTL
@@ -360,7 +363,7 @@ func (d *DNSPowerDNS) ReplaceRRSets(ctx context.Context, ops []RRSetReplaceOp) (
 			}
 			recs := make([]powerDNSRecord, len(item.op.RRSet.RData))
 			for j, rd := range item.op.RRSet.RData {
-				recs[j] = powerDNSRecord{Content: rd}
+				recs[j] = powerDNSRecord{Content: formatPowerDNSContent(typ, rd)}
 			}
 			rrsets = append(rrsets, powerDNSRRset{
 				Name:       name,
@@ -376,6 +379,16 @@ func (d *DNSPowerDNS) ReplaceRRSets(ctx context.Context, ops []RRSetReplaceOp) (
 		}
 	}
 	return ttls, nil
+}
+
+func formatPowerDNSContent(recordType, rdata string) string {
+	switch strings.ToUpper(recordType) {
+	case "HTTPS", "SVCB":
+		if rec, err := ParseSVCB(rdata); err == nil {
+			return rec.powerDNSString()
+		}
+	}
+	return rdata
 }
 
 func powerDNSRevision(owner, recordType string, ttl int, rdata []string) string {

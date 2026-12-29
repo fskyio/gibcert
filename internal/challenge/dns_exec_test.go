@@ -509,7 +509,7 @@ func runGibDNSTestProvider(mode, logPath string) int {
 				methods = append(methods, "rrset.get")
 				p["rrset.patch"] = map[string]string{"if_revision": "check_then_write", "if_absent": "check_then_write"}
 			}
-			if mode == "batch-https" {
+			if mode == "batch-https" || mode == "batch-cross-zone" {
 				methods = append(methods, "rrset.get", "rrset.replace", "rrset.batch")
 				p["rrset.patch"] = map[string]string{"if_revision": "atomic", "if_absent": "atomic"}
 				p["rrset.replace"] = map[string]string{"if_revision": "atomic", "if_absent": "atomic"}
@@ -522,7 +522,7 @@ func runGibDNSTestProvider(mode, logPath string) int {
 			"preconditions":         preconditions,
 		}
 		recordTypes := []string{"TXT", "TLSA"}
-		if mode == "batch-https" {
+		if mode == "batch-https" || mode == "batch-cross-zone" {
 			recordTypes = append(recordTypes, "HTTPS", "SVCB")
 			features["batch"] = map[string]any{"atomic": true}
 		}
@@ -575,6 +575,9 @@ func runGibDNSTestProvider(mode, logPath string) int {
 		return writeGibDNSTestSuccessVersion(req.Version, req.ID, testReplaceResult(params, testEffectiveZone(params.Zone)))
 	}
 	if req.Method == "rrset.batch" {
+		if mode == "batch-cross-zone" {
+			return writeGibDNSTestError(req.ID, "invalid_request", "batch ops span multiple zones", false)
+		}
 		var params gibDNSBatchParams
 		if json.Unmarshal(req.Params, &params) != nil {
 			return 2
@@ -651,7 +654,7 @@ func runGibDNSTestProvider(mode, logPath string) int {
 			"rdata": params.Add,
 		},
 	}
-	if mode == "unsafe-cas" {
+	if mode == "unsafe-cas" || mode == "batch-https" || mode == "batch-cross-zone" {
 		result["revision"] = "revision-1"
 	}
 	return writeGibDNSTestSuccessVersion(req.Version, req.ID, result)
@@ -798,6 +801,82 @@ func TestDNSExecDraft02BatchAndReplaceHTTPS(t *testing.T) {
 	}
 	if !batch.Atomic || len(batch.Ops) != 2 {
 		t.Fatalf("batch params = %+v", batch)
+	}
+}
+
+func TestDNSExecApplyEditsBatchesAndConsolidatesOps(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	d := &DNSExec{Provider: gibDNSTestProvider("batch-https", logPath)}
+
+	ops := []EditOp{
+		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 0011", TTL: 300}, Remove: true},
+		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 aabb", TTL: 300}},
+		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 aabb", TTL: 300}},
+		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 ccdd", TTL: 300}},
+		{EditRequest: EditRequest{Owner: "_443._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 ccdd", TTL: 300}, Remove: true},
+		{EditRequest: EditRequest{Owner: "_25._tcp.example.com", RecordType: "TLSA", RData: "3 1 1 eeff", TTL: 120}},
+	}
+	if err := d.ApplyEdits(context.Background(), ops); err != nil {
+		t.Fatalf("ApplyEdits: %v", err)
+	}
+
+	requests := readGibDNSTestRequests(t, logPath)
+	if len(requests) != 2 || requests[1].Method != "rrset.batch" {
+		t.Fatalf("requests = %+v, want capabilities + rrset.batch", requests)
+	}
+	var batch gibDNSBatchParams
+	if err := json.Unmarshal(requests[1].Params, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Ops) != 2 {
+		t.Fatalf("batch ops = %d, want 2", len(batch.Ops))
+	}
+	rawOp0, _ := json.Marshal(batch.Ops[0].Params)
+	var p0 gibDNSPatchParams
+	if err := json.Unmarshal(rawOp0, &p0); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p0.Add, []string{"3 1 1 aabb"}) || !slices.Equal(p0.Remove, []string{"3 1 1 0011", "3 1 1 ccdd"}) {
+		t.Fatalf("op[0] add=%v remove=%v", p0.Add, p0.Remove)
+	}
+	if p0.TTL == nil || *p0.TTL != 300 || p0.TTLPolicy != "exact" {
+		t.Fatalf("op[0] ttl=%v policy=%q", p0.TTL, p0.TTLPolicy)
+	}
+}
+
+func TestDNSExecApplyEditsFallsBackOnCrossZoneBatch(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	d := &DNSExec{Provider: gibDNSTestProvider("batch-cross-zone", logPath)}
+
+	ops := []EditOp{
+		{EditRequest: EditRequest{Owner: "_443._tcp.one.example.com", RecordType: "TLSA", RData: "3 1 1 aabb", TTL: 300}},
+		{EditRequest: EditRequest{Owner: "_443._tcp.two.example.com", RecordType: "TLSA", RData: "3 1 1 ccdd", TTL: 300}},
+	}
+	if err := d.ApplyEdits(context.Background(), ops); err != nil {
+		t.Fatalf("ApplyEdits cross-zone fallback: %v", err)
+	}
+	requests := readGibDNSTestRequests(t, logPath)
+	var methods []string
+	for _, r := range requests {
+		methods = append(methods, r.Method)
+	}
+	want := []string{"capabilities", "rrset.batch", "rrset.patch", "rrset.patch"}
+	if !slices.Equal(methods, want) {
+		t.Fatalf("methods = %v, want %v", methods, want)
+	}
+}
+
+func TestDNSExecApplyEditsJoinsSequentialErrors(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	d := &DNSExec{Provider: gibDNSTestProvider("provider-error", logPath)}
+
+	ops := []EditOp{
+		{EditRequest: EditRequest{Owner: "_443._tcp.one.example.com", RecordType: "TLSA", RData: "3 1 1 aabb"}},
+		{EditRequest: EditRequest{Owner: "_443._tcp.two.example.com", RecordType: "TLSA", RData: "3 1 1 ccdd"}},
+	}
+	err := d.ApplyEdits(context.Background(), ops)
+	if err == nil || !strings.Contains(err.Error(), "_443._tcp.one.example.com.") || !strings.Contains(err.Error(), "_443._tcp.two.example.com.") {
+		t.Fatalf("ApplyEdits error = %v, want joined errors for both owners", err)
 	}
 }
 
