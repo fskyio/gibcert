@@ -194,6 +194,34 @@ func TestImportAccountsFromRetiredLetsEncryptEndpoint(t *testing.T) {
 	})
 }
 
+func TestImportCaddyCustomCADirectoryFromCertMetadata(t *testing.T) {
+	const recorded = "https://ca.corp.example:9000/acme/acme/directory"
+	for _, tc := range []struct {
+		name, slug, want string
+	}{
+		{"recorded URL matches slug", "ca.corp.example-9000-acme-acme-directory", recorded},
+		{"recorded URL from another CA is ignored", "other.example-9000-directory", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, store := t.TempDir(), storage.New(t.TempDir())
+			fc := validCert(t, "app.corp.example")
+			certDir := "certificates/" + tc.slug + "/app.corp.example/app.corp.example"
+			writeTree(t, src, map[string]string{
+				"acme/" + tc.slug + "/users/ops@example.com/ops.key":  accountKeyPEM(t),
+				"acme/" + tc.slug + "/users/ops@example.com/ops.json": `{"status":"valid"}`,
+				certDir + ".crt":  string(fc.leafPEM),
+				certDir + ".key":  string(fc.keyPEM),
+				certDir + ".json": `{"issuer_data":{"ca":"` + recorded + `"}}`,
+			})
+			importClient(t, store, ClientOptions{Path: src})
+			meta, err := store.LoadCertMeta("app.corp.example")
+			if err != nil || meta.Directory != tc.want {
+				t.Fatalf("meta=%+v err=%v, want directory %q", meta, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestImportCaddyInternalCertIsNotLinked(t *testing.T) {
 	src, store := t.TempDir(), storage.New(t.TempDir())
 	fc := validCert(t, "nas.lan")
