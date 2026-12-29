@@ -17,179 +17,271 @@ package importer
 
 import (
 	"bufio"
-	"errors"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
 type CertbotOptions struct {
-	Path   string
-	Only   []string
-	Name   string
-	DryRun bool
-	Force  bool
-	Now    time.Time
+	Path     string
+	Only     []string
+	Name     string
+	Accounts bool
+	Certs    bool
+	DryRun   bool
+	Force    bool
+	Now      time.Time
 }
 
 func ImportCertbot(store *storage.Store, opts CertbotOptions) ([]Result, error) {
-	if opts.Path == "" {
-		return nil, errors.New("import certbot: path is required")
-	}
-	info, err := os.Stat(opts.Path)
+	rep, err := ImportClient(context.Background(), store, ClientOptions{
+		Client:   "certbot",
+		Path:     opts.Path,
+		Accounts: opts.Accounts,
+		Certs:    opts.Certs,
+		Only:     opts.Only,
+		Name:     opts.Name,
+		DryRun:   opts.DryRun,
+		Force:    opts.Force,
+		Now:      opts.Now,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("import certbot: %w", err)
+		return nil, err
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("import certbot: %s is not a directory", opts.Path)
+	return rep.Results, nil
+}
+
+func looksLikeCertbot(root string) bool {
+	if dirExists(filepath.Join(root, "live")) {
+		return true
 	}
-	if opts.Now.IsZero() {
-		opts.Now = time.Now()
+	accountsDir := filepath.Join(root, "accounts")
+	if !dirExists(accountsDir) {
+		return false
+	}
+	if dirExists(filepath.Join(root, "renewal")) {
+		return true
+	}
+	found := false
+	_ = walkAccountDirsBounded(accountsDir, "private_key.json", 8, func(_, _ string) {
+		found = true
+	})
+	return found
+}
+
+type certbotRenewalParams struct {
+	server  string
+	account string
+}
+
+type certbotRegrJSON struct {
+	URI  string `json:"uri"`
+	Body struct {
+		Status  string   `json:"status"`
+		Contact []string `json:"contact"`
+	} `json:"body"`
+}
+
+type certbotMetaJSON struct {
+	CreationDT string `json:"creation_dt"`
+}
+
+func discoverCertbot(root string, _ *config.Config) (*Discovery, error) {
+	liveDir := filepath.Join(root, "live")
+	accountsDir := filepath.Join(root, "accounts")
+	hasLive := dirExists(liveDir)
+	hasAccounts := dirExists(accountsDir)
+	if !hasLive && !hasAccounts {
+		return nil, fmt.Errorf("import certbot: %s does not contain a live/ or accounts/ directory", root)
 	}
 
-	liveDir := filepath.Join(opts.Path, "live")
-	entries, err := os.ReadDir(liveDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("import certbot: %s does not contain a live/ directory", opts.Path)
-		}
-		return nil, fmt.Errorf("import certbot: read live directory: %w", err)
-	}
+	disc := &Discovery{Client: "certbot", Root: root}
 
-	var candidates []certbotCandidate
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if strings.HasPrefix(name, ".") || name == "README" {
-			continue
-		}
-		dir := filepath.Join(liveDir, name)
-		certPath := filepath.Join(dir, "cert.pem")
-		keyPath := filepath.Join(dir, "privkey.pem")
-		if !fileExists(certPath) || !fileExists(keyPath) {
-			continue
-		}
-		candidates = append(candidates, certbotCandidate{
-			dir:      dir,
-			certName: name,
-		})
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].certName < candidates[j].certName })
-
-	if len(opts.Only) > 0 {
-		want := map[string]bool{}
-		for _, n := range opts.Only {
-			want[n] = true
-		}
-		filtered := candidates[:0]
-		for _, c := range candidates {
-			if want[c.certName] {
-				filtered = append(filtered, c)
+	// Read all renewal/*.conf files up front so accounts can recover exact
+	// server URLs (including non-HTTPS or custom-port directories) and certs
+	// can link to their account ID.
+	renewals := map[string]certbotRenewalParams{}
+	accountServerByID := map[string]string{}
+	renewalDir := filepath.Join(root, "renewal")
+	if entries, err := os.ReadDir(renewalDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+				continue
+			}
+			certName := strings.TrimSuffix(e.Name(), ".conf")
+			params, err := readCertbotRenewalParams(filepath.Join(renewalDir, e.Name()))
+			if err != nil {
+				continue
+			}
+			renewals[certName] = params
+			if params.account != "" && params.server != "" && accountServerByID[params.account] == "" {
+				accountServerByID[params.account] = params.server
 			}
 		}
-		candidates = filtered
-	}
-	if opts.Name != "" && len(candidates) != 1 {
-		return nil, fmt.Errorf("import certbot: --name requires exactly one certificate candidate")
 	}
 
-	if !opts.DryRun {
-		if err := store.Init(); err != nil {
-			return nil, err
+	if hasAccounts {
+		type rawAcct struct {
+			dir     string
+			rel     string
+			acctID  string
+			srvPath string
+		}
+		var found []rawAcct
+		if err := walkAccountDirsBounded(accountsDir, "private_key.json", 8, func(dir, rel string) {
+			srvPath, acctID := path.Split(rel)
+			srvPath = strings.TrimSuffix(srvPath, "/")
+			found = append(found, rawAcct{
+				dir:     dir,
+				rel:     rel,
+				acctID:  acctID,
+				srvPath: srvPath,
+			})
+		}); err != nil {
+			return nil, fmt.Errorf("import certbot: read accounts directory: %w", err)
+		}
+
+		idCounts := map[string]int{}
+		for _, a := range found {
+			idCounts[a.acctID]++
+		}
+		for _, a := range found {
+			sourceID := a.acctID
+			if idCounts[a.acctID] > 1 || sourceID == "" {
+				sourceID = a.rel
+			}
+			cand := AccountCandidate{SourceID: sourceID}
+			keyRaw, err := os.ReadFile(filepath.Join(a.dir, "private_key.json"))
+			if err != nil {
+				cand.LoadError = fmt.Sprintf("read private_key.json: %v", err)
+				disc.Accounts = append(disc.Accounts, cand)
+				continue
+			}
+
+			var accountURL, email, status string
+			if regrBytes, err := os.ReadFile(filepath.Join(a.dir, "regr.json")); err == nil {
+				var regr certbotRegrJSON
+				if err := json.Unmarshal(regrBytes, &regr); err == nil {
+					accountURL = strings.TrimSpace(regr.URI)
+					email = firstMailto(regr.Body.Contact)
+					status = strings.TrimSpace(regr.Body.Status)
+				}
+			}
+
+			var createdAt time.Time
+			if metaBytes, err := os.ReadFile(filepath.Join(a.dir, "meta.json")); err == nil {
+				var meta certbotMetaJSON
+				if err := json.Unmarshal(metaBytes, &meta); err == nil && meta.CreationDT != "" {
+					if t, err := time.Parse(time.RFC3339, meta.CreationDT); err == nil {
+						createdAt = t
+					}
+				}
+			}
+
+			directory := accountServerByID[a.acctID]
+			if directory == "" && a.srvPath != "" {
+				directory = "https://" + a.srvPath
+			}
+			directory = NormalizeDirectoryURL(directory)
+
+			cand.Material = AccountMaterial{
+				Source:    sourceID,
+				KeyRaw:    keyRaw,
+				Directory: directory,
+				Email:     email,
+				URL:       accountURL,
+				Status:    status,
+				CreatedAt: createdAt,
+			}
+			disc.Accounts = append(disc.Accounts, cand)
 		}
 	}
 
-	out := make([]Result, 0, len(candidates))
-	for _, c := range candidates {
-		m, r := materialForCertbotCandidate(c, opts)
-		if r.Status != "" {
-			out = append(out, r)
-			continue
-		}
-		results, err := ImportCertMaterials(store, []CertMaterial{m}, CertOptions{
-			DryRun: opts.DryRun,
-			Force:  opts.Force,
-			Now:    opts.Now,
-		})
+	if hasLive {
+		entries, err := os.ReadDir(liveDir)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("import certbot: read live directory: %w", err)
 		}
-		out = append(out, results...)
-	}
-	return out, nil
-}
+		var names []string
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") || name == "README" {
+				continue
+			}
+			dir := filepath.Join(liveDir, name)
+			if !fileExists(filepath.Join(dir, "cert.pem")) || !fileExists(filepath.Join(dir, "privkey.pem")) {
+				continue
+			}
+			names = append(names, name)
+		}
+		sort.Strings(names)
 
-type certbotCandidate struct {
-	dir      string
-	certName string
-}
-
-func materialForCertbotCandidate(c certbotCandidate, opts CertbotOptions) (CertMaterial, Result) {
-	name := c.certName
-	if opts.Name != "" {
-		name = opts.Name
-	}
-	r := Result{Source: c.certName, Name: name}
-
-	certPath := filepath.Join(c.dir, "cert.pem")
-	keyPath := filepath.Join(c.dir, "privkey.pem")
-	chainPath := filepath.Join(c.dir, "chain.pem")
-
-	leafPEM, err := os.ReadFile(certPath)
-	if err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("read leaf: %v", err)
-		return CertMaterial{}, r
-	}
-
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("read key: %v", err)
-		return CertMaterial{}, r
-	}
-
-	var chainPEM []byte
-	if fileExists(chainPath) {
-		chainPEM, err = os.ReadFile(chainPath)
-		if err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("read chain: %v", err)
-			return CertMaterial{}, r
+		for _, name := range names {
+			dir := filepath.Join(liveDir, name)
+			params := renewals[name]
+			cand := CertCandidate{
+				SourceID:        name,
+				DefaultName:     name,
+				AccountSourceID: params.account,
+			}
+			leafPEM, err := os.ReadFile(filepath.Join(dir, "cert.pem"))
+			if err != nil {
+				cand.LoadError = fmt.Sprintf("read leaf: %v", err)
+				disc.Certs = append(disc.Certs, cand)
+				continue
+			}
+			keyPEM, err := os.ReadFile(filepath.Join(dir, "privkey.pem"))
+			if err != nil {
+				cand.LoadError = fmt.Sprintf("read key: %v", err)
+				disc.Certs = append(disc.Certs, cand)
+				continue
+			}
+			var chainPEM []byte
+			chainPath := filepath.Join(dir, "chain.pem")
+			if fileExists(chainPath) {
+				chainPEM, err = os.ReadFile(chainPath)
+				if err != nil {
+					cand.LoadError = fmt.Sprintf("read chain: %v", err)
+					disc.Certs = append(disc.Certs, cand)
+					continue
+				}
+			}
+			cand.Material = CertMaterial{
+				Source:     name,
+				Name:       name,
+				CertPEM:    leafPEM,
+				ChainPEM:   chainPEM,
+				KeyPEM:     keyPEM,
+				Directory:  NormalizeDirectoryURL(params.server),
+				IssuerType: "imported",
+			}
+			disc.Certs = append(disc.Certs, cand)
 		}
 	}
 
-	directory := ""
-	confPath := filepath.Join(opts.Path, "renewal", c.certName+".conf")
-	if fileExists(confPath) {
-		directory, _ = readCertbotServer(confPath)
-	}
-
-	return CertMaterial{
-		Source:     c.certName,
-		Name:       name,
-		CertPEM:    leafPEM,
-		ChainPEM:   chainPEM,
-		KeyPEM:     keyPEM,
-		Directory:  directory,
-		IssuerType: "imported",
-	}, Result{}
+	return disc, nil
 }
 
-func readCertbotServer(path string) (string, error) {
+func readCertbotRenewalParams(path string) (certbotRenewalParams, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return certbotRenewalParams{}, err
 	}
 	defer f.Close()
 
+	var params certbotRenewalParams
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
 	inRenewalParams := false
@@ -203,19 +295,21 @@ func readCertbotServer(path string) (string, error) {
 			inRenewalParams = false
 			continue
 		}
-		if inRenewalParams {
-			eq := strings.IndexByte(line, '=')
-			if eq < 0 {
-				continue
-			}
-			key := strings.TrimSpace(line[:eq])
-			if key != "server" {
-				continue
-			}
-			val := strings.TrimSpace(line[eq+1:])
-			val = strings.Trim(val, `"'`)
-			return val, nil
+		if !inRenewalParams {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.Trim(strings.TrimSpace(line[eq+1:]), `"'`)
+		switch key {
+		case "server":
+			params.server = val
+		case "account":
+			params.account = val
 		}
 	}
-	return "", scanner.Err()
+	return params, scanner.Err()
 }

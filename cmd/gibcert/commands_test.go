@@ -233,9 +233,9 @@ func TestImportDispatchAndRunImportOutput(t *testing.T) {
 	if code != 2 || !strings.Contains(errOut, "unknown import source") {
 		t.Fatalf("cmdImport unknown got code=%d stderr=%q", code, errOut)
 	}
-	_, errOut, code = captureCommand(t, func() int { return cmdImportACMESh(p, nil) })
+	_, errOut, code = captureCommand(t, func() int { return cmdImportClient(p, "acme.sh", nil) })
 	if code != 2 || !strings.Contains(errOut, "usage: gibcert import") {
-		t.Fatalf("cmdImportACMESh usage got code=%d stderr=%q", code, errOut)
+		t.Fatalf("cmdImportClient usage got code=%d stderr=%q", code, errOut)
 	}
 	var only stringList
 	if only.String() != "" {
@@ -249,23 +249,32 @@ func TestImportDispatchAndRunImportOutput(t *testing.T) {
 	}
 
 	out, errOut, code := captureCommand(t, func() int {
-		return runImport(p, true, func(*storage.Store) ([]importer.Result, error) {
-			return []importer.Result{
-				{Source: "example.com", Name: "stored.example", Status: importer.StatusPlanned, Detail: "dry run"},
-				{Source: "skip.example", Status: importer.StatusSkipped},
+		return runImportReport(p, true, false, func(*storage.Store) (*importer.ImportReport, error) {
+			return &importer.ImportReport{
+				Client:   "certbot",
+				Detected: true,
+				Results: []importer.Result{
+					{Kind: importer.KindAccount, Source: "abc123", Name: "letsencrypt", NameReason: "matched config", Status: importer.StatusPlanned, Detail: "ECDSA P-256"},
+					{Kind: importer.KindCert, Source: "example.com", Name: "stored.example", Status: importer.StatusPlanned, Detail: "dry run"},
+					{Kind: importer.KindCert, Source: "skip.example", Status: importer.StatusSkipped},
+				},
 			}, nil
 		})
 	})
-	if code != 0 || !strings.Contains(out, "example.com -> stored.example") || !strings.Contains(out, "dry-run: 1 planned") {
-		t.Fatalf("runImport dry run got code=%d stdout=%q stderr=%q", code, out, errOut)
+	if code != 0 ||
+		!strings.Contains(out, "detected client: certbot") ||
+		!strings.Contains(out, "account/abc123 -> letsencrypt [matched config]") ||
+		!strings.Contains(out, "cert/example.com -> stored.example") ||
+		!strings.Contains(out, "dry-run: 1 account, 1 certificate planned") {
+		t.Fatalf("runImportReport dry run got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 	_, errOut, code = captureCommand(t, func() int {
-		return runImport(p, false, func(*storage.Store) ([]importer.Result, error) {
+		return runImportReport(p, false, false, func(*storage.Store) (*importer.ImportReport, error) {
 			return nil, errors.New("boom")
 		})
 	})
 	if code != 1 || !strings.Contains(errOut, "boom") {
-		t.Fatalf("runImport error got code=%d stderr=%q", code, errOut)
+		t.Fatalf("runImportReport error got code=%d stderr=%q", code, errOut)
 	}
 }
 

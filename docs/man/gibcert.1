@@ -114,6 +114,16 @@ its dependents. When renew stops early because the state lock could not be
 acquired, it still runs reloads already queued earlier in that run. Configured
 ECH blocks are reconciled after certificates (without ACME jitter).
 .TP
+.B account list
+List configured ACME accounts (including implicit ca:<ca-name> accounts used
+by configured certificates) and any orphaned stored accounts, with status, key
+algorithm, email, and ACME directory.
+.TP
+.B account show \fIACCOUNT\fR
+Show one ACME account's configuration status, CA directory, redacted proxy,
+email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint,
+canonical file paths, and archived keys.
+.TP
 .B account rotate-key \fIACCOUNT\fR
 Rotate an existing ACME account key using ACME account key rollover. The
 account must already be registered locally. gibcert archives the previous
@@ -272,36 +282,35 @@ any redacted proxy URL and Tor .onion configuration), renewal timing, stored
 metadata, canonical paths, TLSA state, and deploy targets with per\-file status.
 A failed remote target shows FAILED since TIME: ERROR.
 .TP
-.B import acme.sh [\fB\-\-dry\-run\fR] [\fB\-\-only\fR \fINAME\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-force\fR] \fIPATH\fR
-Import certificate material from an acme.sh state directory. The
-\fB\-\-only\fR selector matches either the acme.sh directory name or the
-default gibcert target name, such as example.com_ecc or example.com-ecc.
-\fB\-\-name\fR overrides the gibcert state name when exactly one certificate
-is selected.
+.B import [\fICLIENT\fR] [\fB\-\-accounts\fR] [\fB\-\-certs\fR] [\fB\-\-only\fR \fIID\fR]... [\fB\-\-except\fR \fIID\fR]... [\fB\-\-map\fR \fISRC=DST\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-ca\fR \fICA\fR | \fB\-\-directory\fR \fIURL\fR] [\fB\-\-verify\fR] [\fB\-\-proxy\fR \fIURL\fR] [\fB\-\-print\-config\fR] [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] \fIPATH\fR
+Import ACME accounts and certificate material from another ACME client's state
+directory. When \fICLIENT\fR is omitted or \fBauto\fR, gibcert detects the
+layout (\fBacme.sh\fR, \fBcaddy\fR, \fBcertbot\fR, \fBdehydrated\fR,
+\fBlego\fR, or \fBuacme\fR). Without \fB\-\-accounts\fR or \fB\-\-certs\fR,
+both accounts and certificates are imported.
+.IP
+Target account names match \fB\-\-config\fR when unambiguous, otherwise derive
+from the CA profile or hostname, and can be overridden with \fB\-\-map\fR or
+\fB\-\-name\fR (including ca:<ca-name> for implicit accounts).
+\fB\-\-only\fR and \fB\-\-except\fR accept typed IDs (account/NAME, cert/NAME)
+or bare source/target names; unmatched filters are an error.
+\fB\-\-verify\fR performs a read\-only onlyReturnExisting lookup at the CA to
+confirm the account is valid and recover missing account URLs and emails.
+\fB\-\-print\-config\fR writes starter gibcert.scfg blocks to stdout (status
+goes to stderr) without modifying config files.
+\fB\-\-dry\-run\fR is read\-only and does not create state directories.
+\fB\-\-force\fR overwrites existing canonical state after archiving the prior
+account or certificate key.
 .TP
-.B import certbot [\fB\-\-dry\-run\fR] [\fB\-\-only\fR \fINAME\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-force\fR] \fIPATH\fR
-Import certificate material from a Certbot state directory (typically
-/etc/letsencrypt). Scans live/ for certificate directories, reads the
-leaf certificate, private key, and chain from symlinks, and extracts
-the ACME directory URL from renewal/<name>.conf.
+.B import account [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] [\fB\-\-verify\fR] [\fB\-\-proxy\fR \fIURL\fR] [\fB\-\-print\-config\fR] \fB\-\-name\fR \fINAME\fR \fB\-\-key\fR \fIFILE\fR [\fB\-\-ca\fR \fICA\fR | \fB\-\-directory\fR \fIURL\fR] [\fB\-\-email\fR \fIEMAIL\fR] [\fB\-\-url\fR \fIURI\fR]
+Import an individual ACME account private key (PEM or Certbot JWK JSON) into
+canonical account storage. Accepts RSA and ECDSA (P\-256, P\-384, P\-521) keys.
 .TP
-.B import dehydrated [\fB\-\-dry\-run\fR] [\fB\-\-only\fR \fINAME\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-force\fR] \fIPATH\fR
-Import certificate material from a dehydrated base directory. Scans
-certs/ for per-certificate directories, reads cert.pem, privkey.pem,
-and chain.pem following symlinks, and extracts the ACME directory URL
-from the config file.
-.TP
-.B import lego [\fB\-\-dry\-run\fR] [\fB\-\-only\fR \fINAME\fR]... [\fB\-\-name\fR \fINAME\fR] [\fB\-\-force\fR] \fIPATH\fR
-Import certificate material from a lego state directory (typically .lego).
-Scans certificates/ for key files and reads companion .crt and .issuer.crt
-files. When .issuer.crt is present, it is used as the chain; otherwise
-the .crt file is split into leaf and chain.
-.TP
-.B import pem [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] \fB\-\-name\fR \fINAME\fR \fB\-\-key\fR \fIKEY\fR (\fB\-\-cert\fR \fICERT\fR [\fB\-\-chain\fR \fICHAIN\fR] | \fB\-\-fullchain\fR \fIFULLCHAIN\fR)
-Import explicit PEM certificate material. gibcert derives names, serial
-number, validity, and expiry from the leaf certificate. Renewal configuration,
-ACME account settings, challenges, and deploy targets still come from the
-configuration file.
+.B import pem|cert [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] [\fB\-\-print\-config\fR] \fB\-\-name\fR \fINAME\fR \fB\-\-key\fR \fIKEY\fR (\fB\-\-cert\fR \fICERT\fR [\fB\-\-chain\fR \fICHAIN\fR] | \fB\-\-fullchain\fR \fIFULLCHAIN\fR) [\fB\-\-account\fR \fIACCOUNT\fR] [\fB\-\-ca\fR \fICA\fR | \fB\-\-directory\fR \fIURL\fR]
+Import explicit PEM certificate material (\fBimport cert\fR is an alias for
+\fBimport pem\fR). gibcert derives names, serial number, validity, and expiry
+from the leaf certificate. Renewal configuration, ACME account settings,
+challenges, and deploy targets still come from the configuration file.
 .PP
 For all import methods, the first ACME renewal uses the configured account
 without an ARI \fBreplaces\fR hint: imported metadata does not identify

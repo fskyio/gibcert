@@ -29,14 +29,51 @@ import (
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
+const (
+	KindAccount = "account"
+	KindCert    = "cert"
+)
+
+// Result describes the outcome for a single imported account or certificate.
+type Result struct {
+	Kind       string
+	Source     string
+	Name       string
+	NameReason string
+	Status     string
+	Detail     string
+}
+
+// ID returns the typed identifier for this result (e.g. "cert/example.com" or
+// "account/letsencrypt").
+func (r Result) ID() string {
+	name := r.Name
+	if name == "" {
+		name = r.Source
+	}
+	if r.Kind == "" {
+		return name
+	}
+	return r.Kind + "/" + name
+}
+
+const (
+	StatusImported = "imported"
+	StatusSkipped  = "skipped"
+	StatusFailed   = "failed"
+	StatusPlanned  = "planned"
+)
+
 // CertMaterial is one certificate/key pair ready to be copied into gibcert's
 // canonical certificate store.
 type CertMaterial struct {
 	Source     string
 	Name       string
+	NameReason string
 	CertPEM    []byte
 	ChainPEM   []byte
 	KeyPEM     []byte
+	Account    string
 	Directory  string
 	IssuerType string
 }
@@ -67,7 +104,12 @@ func ImportCertMaterials(store *storage.Store, materials []CertMaterial, opts Ce
 }
 
 func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) Result {
-	r := Result{Source: m.Source, Name: m.Name}
+	r := Result{
+		Kind:       KindCert,
+		Source:     m.Source,
+		Name:       m.Name,
+		NameReason: m.NameReason,
+	}
 	if r.Source == "" {
 		r.Source = m.Name
 	}
@@ -93,7 +135,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		r.Detail = "key is required"
 		return r
 	}
-	signer, err := parsePrivateKey(m.KeyPEM)
+	signer, err := ParsePEMPrivateKey(m.KeyPEM)
 	if err != nil {
 		r.Status = StatusFailed
 		r.Detail = fmt.Sprintf("key does not match cert: %v", err)
@@ -124,10 +166,12 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		return r
 	}
 
+	directory := NormalizeDirectoryURL(m.Directory)
 	expired := leaf.NotAfter.Before(opts.Now)
+	detail := describeCert(leaf, m.Account, directory, expired)
 	if opts.DryRun {
 		r.Status = StatusPlanned
-		r.Detail = describePlanned(leaf, m.Directory, expired)
+		r.Detail = detail
 		return r
 	}
 
@@ -187,8 +231,9 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 	}
 	meta := storage.CertMeta{
 		Name:         m.Name,
+		Account:      m.Account,
 		IssuerType:   issuerType,
-		Directory:    m.Directory,
+		Directory:    directory,
 		Names:        certNames(leaf),
 		SerialNumber: leaf.SerialNumber.String(),
 		NotBefore:    leaf.NotBefore,
@@ -207,7 +252,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 	}
 
 	r.Status = StatusImported
-	r.Detail = describeImported(leaf, m.Directory, expired)
+	r.Detail = detail
 	return r
 }
 
@@ -222,8 +267,16 @@ func certNames(cert *x509.Certificate) []string {
 	return names
 }
 
-func describePlanned(leaf *x509.Certificate, directory string, expired bool) string {
-	parts := []string{fmt.Sprintf("expires %s", leaf.NotAfter.UTC().Format(time.RFC3339))}
+func describeCert(leaf *x509.Certificate, account, directory string, expired bool) string {
+	parts := []string{DescribeKey(leaf.PublicKey)}
+	names := certNames(leaf)
+	if len(names) > 0 {
+		parts = append(parts, formatSANPreview(names))
+	}
+	parts = append(parts, fmt.Sprintf("expires %s", leaf.NotAfter.UTC().Format(time.RFC3339)))
+	if account != "" {
+		parts = append(parts, "account "+account)
+	}
 	if directory != "" {
 		parts = append(parts, "directory "+directory)
 	}
@@ -233,8 +286,12 @@ func describePlanned(leaf *x509.Certificate, directory string, expired bool) str
 	return strings.Join(parts, "; ")
 }
 
-func describeImported(leaf *x509.Certificate, directory string, expired bool) string {
-	return describePlanned(leaf, directory, expired)
+func formatSANPreview(names []string) string {
+	const limit = 3
+	if len(names) <= limit {
+		return "names " + strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("names %s (+%d more)", strings.Join(names[:limit], ", "), len(names)-limit)
 }
 
 func parseSingleCert(pemBytes []byte) (*x509.Certificate, error) {
@@ -270,45 +327,6 @@ func parseCerts(pemBytes []byte) ([]*x509.Certificate, error) {
 		return nil, errors.New("no certificates in chain")
 	}
 	return out, nil
-}
-
-func parsePrivateKey(keyPEM []byte) (crypto.Signer, error) {
-	var block *pem.Block
-	rest := keyPEM
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
-		}
-		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
-			block = b
-			break
-		}
-	}
-	if block == nil {
-		return nil, errors.New("no PEM private key block in key")
-	}
-	var priv any
-	var err error
-	switch block.Type {
-	case "RSA PRIVATE KEY":
-		priv, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-	case "EC PRIVATE KEY":
-		priv, err = x509.ParseECPrivateKey(block.Bytes)
-	case "PRIVATE KEY":
-		priv, err = x509.ParsePKCS8PrivateKey(block.Bytes)
-	default:
-		return nil, fmt.Errorf("unsupported PEM key type %q", block.Type)
-	}
-	if err != nil {
-		return nil, err
-	}
-	signer, ok := priv.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("unsupported private key type %T", priv)
-	}
-	return signer, nil
 }
 
 func signerMatchesCert(signer crypto.Signer, cert *x509.Certificate) error {

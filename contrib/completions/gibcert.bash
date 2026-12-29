@@ -56,8 +56,14 @@ _gibcert() {
         ;;
     account)
         case $cword in
-        2) COMPREPLY=($(compgen -W "rotate-key deactivate" -- "$cur")) ;;
-        3) [[ ${words[2]} == @(rotate-key|deactivate) ]] && COMPREPLY=($(compgen -W "$(gibcert __complete accounts 2>/dev/null)" -- "$cur")) ;;
+        2) COMPREPLY=($(compgen -W "list show rotate-key deactivate" -- "$cur")) ;;
+        *)
+            if [[ ${words[2]} == "deactivate" && $cur == -* ]]; then
+                COMPREPLY=($(compgen -W "--yes" -- "$cur"))
+            elif [[ ${words[2]} == @(show|rotate-key|deactivate) ]]; then
+                COMPREPLY=($(compgen -W "$(gibcert __complete accounts 2>/dev/null)" -- "$cur"))
+            fi
+            ;;
         esac
         ;;
     ca)
@@ -135,9 +141,49 @@ _gibcert() {
         esac
         ;;
     import)
+        local client_flags="--accounts --certs --only --except --map --name --ca --directory --verify --proxy --print-config --dry-run --force"
         case $cword in
-        2) COMPREPLY=($(compgen -W "acme.sh certbot dehydrated lego pem" -- "$cur")) ;;
-        *) [[ ${words[2]} == @(acme.sh|certbot|dehydrated|lego) ]] && COMPREPLY=($(compgen -d -- "$cur")) ;;
+        2)
+            if [[ $cur == -* ]]; then
+                COMPREPLY=($(compgen -W "$client_flags" -- "$cur"))
+            else
+                COMPREPLY=($(compgen -W "auto acme.sh caddy certbot dehydrated lego uacme account cert pem" -- "$cur"))
+                COMPREPLY+=($(compgen -d -- "$cur"))
+            fi
+            ;;
+        *)
+            case ${words[2]} in
+            auto|acme.sh|caddy|certbot|dehydrated|lego|uacme|-*)
+                if [[ $prev == --ca ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "$client_flags" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -d -- "$cur"))
+                fi
+                ;;
+            account)
+                if [[ $prev == --ca ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+                elif [[ $prev == --key ]]; then
+                    COMPREPLY=($(compgen -f -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--name --key --ca --directory --email --url --verify --proxy --print-config --dry-run --force" -- "$cur"))
+                fi
+                ;;
+            cert|pem)
+                if [[ $prev == --ca ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+                elif [[ $prev == --account ]]; then
+                    COMPREPLY=($(compgen -W "$(gibcert __complete accounts 2>/dev/null)" -- "$cur"))
+                elif [[ $prev == @(--cert|--chain|--fullchain|--key) ]]; then
+                    COMPREPLY=($(compgen -f -- "$cur"))
+                elif [[ $cur == -* ]]; then
+                    COMPREPLY=($(compgen -W "--name --cert --chain --fullchain --key --account --ca --directory --print-config --dry-run --force" -- "$cur"))
+                fi
+                ;;
+            esac
+            ;;
         esac
         ;;
     completion)
