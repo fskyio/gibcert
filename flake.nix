@@ -46,23 +46,37 @@
         pkgs.callPackage ./nix/package.nix {
           inherit version commit date;
         };
+
+      mkReceivePackage =
+        pkgs:
+        pkgs.callPackage ./nix/package.nix {
+          inherit version commit date;
+          onlyReceive = true;
+        };
+
+      gibcertLib = import ./nix/lib { lib = nixpkgs.lib; };
     in
     {
+      lib = gibcertLib;
+
       packages = forAllSystems (
         pkgs:
         let
           gibcert = mkPackage pkgs;
+          gibcert-receive = mkReceivePackage pkgs;
         in
         {
           default = gibcert;
-          inherit gibcert;
+          inherit gibcert gibcert-receive;
         }
       );
 
       apps = forAllSystems (
         pkgs:
         let
-          gibcert = self.packages.${pkgs.stdenv.hostPlatform.system}.gibcert;
+          system = pkgs.stdenv.hostPlatform.system;
+          gibcert = self.packages.${system}.gibcert;
+          gibcert-receive = self.packages.${system}.gibcert-receive;
         in
         {
           default = {
@@ -72,7 +86,7 @@
           };
           gibcert-receive = {
             type = "app";
-            program = "${gibcert}/bin/gibcert-receive";
+            program = nixpkgs.lib.getExe gibcert-receive;
             meta.description = "Run gibcert-receive";
           };
         }
@@ -80,6 +94,23 @@
 
       overlays.default = final: _prev: {
         gibcert = mkPackage final;
+        gibcert-receive = mkReceivePackage final;
+      };
+
+      nixosModules = {
+        default = import ./nix/modules/nixos { inherit self; };
+        gibcert = import ./nix/modules/nixos/controller.nix { inherit self; };
+        gibcert-receive = import ./nix/modules/nixos/receiver.nix { inherit self; };
+      };
+
+      homeManagerModules = {
+        default = import ./nix/modules/home-manager { inherit self; };
+        gibcert = import ./nix/modules/home-manager { inherit self; };
+      };
+
+      darwinModules = {
+        default = import ./nix/modules/darwin { inherit self; };
+        gibcert = import ./nix/modules/darwin { inherit self; };
       };
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
@@ -143,8 +174,20 @@
         }
       );
 
-      checks = forAllSystems (pkgs: {
-        gibcert = self.packages.${pkgs.stdenv.hostPlatform.system}.gibcert;
-      });
+      checks = forAllSystems (
+        pkgs:
+        let
+          system = pkgs.stdenv.hostPlatform.system;
+        in
+        {
+          gibcert = self.packages.${system}.gibcert;
+          gibcert-receive = self.packages.${system}.gibcert-receive;
+          nix-eval = import ./nix/checks/eval.nix { inherit self pkgs nixpkgs; };
+        }
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          vm-local-ca = import ./nix/checks/vm-local-ca.nix { inherit self pkgs; };
+          vm-remote-deploy = import ./nix/checks/vm-remote-deploy.nix { inherit self pkgs; };
+        }
+      );
     };
 }

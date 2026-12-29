@@ -217,6 +217,8 @@ func TestBuildSiteEndToEnd(t *testing.T) {
 		"docs/exec-dns-providers.md",
 		"docs/systemd/index.html",
 		"docs/systemd.md",
+		"docs/nix/index.html",
+		"docs/nix.md",
 	}
 	for _, rel := range expected {
 		p := filepath.Join(outDir, filepath.FromSlash(rel))

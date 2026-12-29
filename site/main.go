@@ -246,6 +246,16 @@ var markdownPages = []docSpec{
 		InDocsIndex: true,
 	},
 	{
+		Src:         "docs/nix.md",
+		Out:         "docs/nix/index.html",
+		Group:       "Operations",
+		Title:       "Nix Integration",
+		Summary:     "Nix packages, pure SCFG config library, NixOS controller and gibcert-receive modules, Home Manager, and nix-darwin support.",
+		TOCMaxLevel: 2,
+		NavSection:  "docs",
+		InDocsIndex: true,
+	},
+	{
 		Src:         "CHANGELOG.md",
 		Out:         "changelog/index.html",
 		Title:       "Changelog",
