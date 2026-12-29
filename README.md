@@ -138,6 +138,7 @@ For systemd timer users, the systemd unit examples are available in `contrib/sys
 - [CLI Reference](docs/cli-reference.md)
 - [Configuration Reference](docs/configuration.md)
 - [Comparison And Fit](docs/comparison.md)
+- [Migration Guide](docs/migration.md)
 - [Remote Deploy](docs/remote-deploy.md)
 - [External DNS Providers](docs/exec-dns-providers.md)
 - [Systemd Setup](docs/systemd.md)

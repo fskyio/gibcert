@@ -69,7 +69,9 @@ client.
 
 gibcert can import existing certificate material from several common ACME client
 state directories, but import does not turn old renewal configuration into
-gibcert config. The desired config remains explicit.
+gibcert config. The desired config remains explicit. For a complete walkthrough
+of moving accounts and certificates over, see the
+[Migration guide](migration.md).
 
 ## Operating system tools
 

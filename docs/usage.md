@@ -387,7 +387,7 @@ Deploy tracking state and `deploy.lock` live in `--deploy-state-dir` (default `<
 
 ## Importing Existing Accounts And Certificates
 
-Importing copies existing ACME accounts and certificate material into gibcert's canonical state. It never edits your configuration file; pass `--print-config` to print starter `account` and `certificate` blocks for review.
+Importing copies existing ACME accounts and certificate material into gibcert's canonical state. It never edits your configuration file; pass `--print-config` to print starter `account` and `certificate` blocks for review. For a complete migration walkthrough, including cutting a previous client over and rolling back, see the [Migration guide](migration.md).
 
 By default, `gibcert import` auto-detects the source client (`certbot`, `acme.sh`, `dehydrated`, `lego`, `caddy`, or `uacme`) and imports **both** ACME accounts and certificates:
 

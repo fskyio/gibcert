@@ -374,7 +374,7 @@ Show one configured certificate, its issuer/account context (including any redac
 
 ### `gibcert import [client] [flags] <path>`
 
-Import ACME accounts and certificate material from another ACME client's state directory into gibcert's canonical state.
+Import ACME accounts and certificate material from another ACME client's state directory into gibcert's canonical state. For a complete migration walkthrough, see the [Migration guide](migration.md).
 
 When `<client>` is omitted (or set to `auto`), gibcert detects the client layout from `<path>` (`acme.sh`, `caddy`, `certbot`, `dehydrated`, `lego`, or `uacme`). By default, **both accounts and certificates** are imported; pass `--accounts` or `--certs` to limit the run to one category.
 
