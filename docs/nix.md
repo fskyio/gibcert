@@ -135,6 +135,22 @@ Import `gibcert.nixosModules.gibcert` (or `gibcert.nixosModules.default` for bot
 }
 ```
 
+### First Issuance
+
+`nixos-rebuild switch` enables the timer but does not issue anything, and the first timer run can be up to a day away. Until then the deployed files do not exist, so a service that needs them (such as nginx in the example above) fails to start. After the first switch, issue the certificates and start the service:
+
+```sh
+sudo systemctl start gibcert.service
+sudo systemctl reset-failed nginx.service
+sudo systemctl restart nginx.service
+```
+
+`reloadServices` only reloads services that are already running, so it does not start nginx for you. Later renewals need no manual steps.
+
+### Runtime Includes
+
+Build-time validation runs in a sandbox that cannot see files on the target machine. A literal path in `includes` that only exists there fails the build; use a glob such as `/etc/gibcert/conf.d/*.scfg`, which matches nothing in the sandbox, or set `validateConfig = false`. Included files are not validated at build time.
+
 ### Secrets Hygiene
 
 Rendered `gibcert.scfg` files are stored in the world-readable `/nix/store`. Never put real API tokens, EAB HMAC keys, or Tor hidden service keys in `value`, and always pass secret file paths as **strings** (such as `"/run/secrets/cloudflare-token"` or `config.sops.secrets.<name>.path`), never Nix path literals (`./token`), which would copy the file into `/nix/store`.
@@ -148,7 +164,8 @@ When `services.gibcert.privilegeSeparation.enable = true`:
 - `gibcert-issue.service` runs as the dedicated unprivileged `gibcert` user (`ProtectSystem=strict`, `ProtectHome=yes`), holds all `LoadCredential=` entries, and executes `gibcert renew --no-deploy`. When any standalone `http-01` or `tls-alpn-01` listener binds a privileged port (`< 1024`), `CAP_NET_BIND_SERVICE` is granted automatically.
 - `gibcert-deploy.service` runs with `ReadOnlyPaths=/var/lib/gibcert`, zero issuer credentials, and `StateDirectory=gibcert-deploy`, executing `gibcert deploy --all`.
 - When ECH blocks define both `deploy` and `dns` targets, `gibcert-ech-publish.service` runs after `gibcert-deploy.service` to publish newly staged keys in DNS and promote them.
-- `gibcert.service` coordinates the phases in order (`gibcert-issue` -> `gibcert-deploy` -> optional `gibcert-ech-publish`), while each phase can still be invoked independently.
+- `gibcert.service` coordinates the phases in order (`gibcert-issue` -> `gibcert-deploy` -> optional `gibcert-ech-publish`), while each phase can still be invoked independently. A failed phase does not stop the later ones, but `gibcert.service` then fails too, so monitoring that unit is enough.
+- `/var/lib/gibcert` is handed over to the `gibcert` user on activation, so the mode can be enabled on an existing single-service installation.
 - The system `gibcert` binary is wrapped with default `GIBCERT_DEPLOY_STATE_DIR` (and `GIBCERT_STATE_DIR` if customized) so interactive `sudo gibcert list` / `plan` / `show` commands read the same state without extra flags.
 
 ### Timers and ECH Cadence
@@ -163,7 +180,7 @@ The base `gibcert` package stays minimal and does not wrap heavy tools. The NixO
 
 ## NixOS Remote Receiver (`services.gibcert-receive`)
 
-On target hosts that only receive certificates and ECH material over SSH (see [Remote Deploy](remote-deploy.md)), import `gibcert.nixosModules.gibcert-receive`. It installs only the standalone zero-dependency `gibcert-receive` package, creates the dedicated deploy user, sets up setgid destination directories with POSIX ACLs via `systemd-tmpfiles`, and generates `restrict,command="gibcert-receive ..."` forced commands in `authorized_keys`:
+On target hosts that only receive certificates and ECH material over SSH (see [Remote Deploy](remote-deploy.md)), import `gibcert.nixosModules.gibcert-receive`. It installs only the standalone zero-dependency `gibcert-receive` package, creates the dedicated deploy user, sets up setgid destination directories with POSIX ACLs via `systemd-tmpfiles`, and generates `restrict,command="gibcert-receive ..."` forced commands in `authorized_keys`. Every policy must set `allowDirs` and either `allowHooks` or `noHooks = true`:
 
 ```nix
 { ... }:
