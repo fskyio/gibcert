@@ -87,6 +87,22 @@
       devShells = forAllSystems (
         pkgs:
         let
+          # nixpkgs ships lego v5. The importer also supports the v4 storage
+          # layout, so the integration shell provides both.
+          lego4 = pkgs.buildGoModule rec {
+            pname = "lego4";
+            version = "4.35.2";
+            src = pkgs.fetchFromGitHub {
+              owner = "go-acme";
+              repo = "lego";
+              rev = "v${version}";
+              hash = "sha256-NBCvVlMDEEhlfWWG7X5T1Udg+42+ibS1Ph6F+/yrXF0=";
+            };
+            vendorHash = "sha256-Q85McGGSILE8BPwreCtih6my1nih9ameLKHFe1dgNWQ=";
+            subPackages = [ "cmd/lego" ];
+            doCheck = false;
+            postInstall = "mv $out/bin/lego $out/bin/lego4";
+          };
           basePackages = with pkgs; [
             go
             gnumake
@@ -108,14 +124,17 @@
               ++ (with pkgs; [
                 pebble
                 knot-dns
+                bind
                 bind.dnsutils
                 pdns
                 sqlite
                 acme-sh
                 lego
+                lego4
                 dehydrated
                 uacme
                 certbot
+                caddy
                 openssh
                 openssl
                 socat

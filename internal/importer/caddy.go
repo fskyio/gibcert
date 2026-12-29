@@ -34,6 +34,49 @@ type caddyAccountJSON struct {
 	URI      string   `json:"uri"`
 }
 
+type caddyCertJSON struct {
+	IssuerData struct {
+		CA string `json:"ca"`
+	} `json:"issuer_data"`
+}
+
+// caddyDirectories maps CertMagic CA slugs to the ACME directory URL recorded
+// in their certificate metadata. The slug alone flattens ports and paths, so a
+// custom CA cannot be recovered from it. A recorded URL is used only when it
+// yields the slug it is stored under.
+func caddyDirectories(certsDir string, cfg *config.Config) map[string]string {
+	out := map[string]string{}
+	cas, err := os.ReadDir(certsDir)
+	if err != nil {
+		return out
+	}
+	for _, ca := range cas {
+		if !ca.IsDir() || strings.HasPrefix(ca.Name(), ".") {
+			continue
+		}
+		domains, err := os.ReadDir(filepath.Join(certsDir, ca.Name()))
+		if err != nil {
+			continue
+		}
+		for _, d := range domains {
+			if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(certsDir, ca.Name(), d.Name(), d.Name()+".json"))
+			if err != nil {
+				continue
+			}
+			var cj caddyCertJSON
+			if json.Unmarshal(raw, &cj) != nil || CertMagicSlug(cj.IssuerData.CA) != strings.ToLower(ca.Name()) {
+				continue
+			}
+			out[ca.Name()] = CanonicalDirectoryURL(cj.IssuerData.CA, cfg)
+			break
+		}
+	}
+	return out
+}
+
 func looksLikeCaddy(root string) bool {
 	acmeDir := filepath.Join(root, "acme")
 	if entries, err := os.ReadDir(acmeDir); err == nil {
@@ -82,6 +125,13 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 
 	disc := &Discovery{Client: "caddy", Root: root}
 	caSlugAccounts := map[string][]string{}
+	recorded := caddyDirectories(certsDir, cfg)
+	directoryFor := func(slug string) string {
+		if directory := recorded[slug]; directory != "" {
+			return directory
+		}
+		return DirectoryForCertMagicSlug(slug, cfg)
+	}
 
 	if hasACME {
 		cas, err := os.ReadDir(acmeDir)
@@ -139,7 +189,7 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 					email = u.Name()
 				}
 
-				directory := DirectoryForCertMagicSlug(ca.Name(), cfg)
+				directory := directoryFor(ca.Name())
 				if directory == "" && accountURL != "" {
 					if parsed, err := url.Parse(accountURL); err == nil && parsed.Host != "" {
 						directory = DirectoryForHost(parsed.Host, cfg)
@@ -235,7 +285,7 @@ func discoverCaddy(root string, cfg *config.Config) (*Discovery, error) {
 				disc.Certs = append(disc.Certs, cand)
 				continue
 			}
-			directory := DirectoryForCertMagicSlug(f.caSlug, cfg)
+			directory := directoryFor(f.caSlug)
 			cand.Material = CertMaterial{
 				Source:     sourceID,
 				Name:       defaultName,

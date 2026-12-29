@@ -76,7 +76,7 @@ help:
 		'Examples:' \
 		'  make run ARGS="--config testdata/example.scfg check"' \
 		'  make config-check CONFIG=testdata/example.scfg' \
-		'  make test-integration-nix INTEGRATION_RUN=TestKnot' \
+		'  make test-integration-nix INTEGRATION_RUN=TestRFC2136' \
 		'  make test-integration-container CONTAINER=docker' \
 		'  make test-pebble-eab CONTAINER=docker' \
 		'  make test-pebble-eab PEBBLE_MODE=go-run' \

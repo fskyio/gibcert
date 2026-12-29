@@ -393,7 +393,7 @@ When an imported certificate belongs to an account that gibcert holds the key of
 Supported client layouts:
 
 - `acme.sh`: walks `ca/` (and legacy root `account.key`) for `account.key`, `ca.conf` (`ACCOUNT_URL`, `CA_EMAIL`), `account.json`, and `account.conf` (`ACCOUNT_EMAIL`), plus per-domain certificate directories (`example.com_ecc` defaults to `example.com-ecc`).
-- `caddy`: reads CertMagic storage under `acme/<ca-slug>/users/<user>/` (`*.key`, `*.json`) and `certificates/<ca-slug>/<domain>/` (`<domain>.crt`, `<domain>.key`). Certificates from Caddy's internal CA are imported without an account.
+- `caddy`: reads CertMagic storage under `acme/<ca-slug>/users/<user>/` (`*.key`, `*.json`) and `certificates/<ca-slug>/<domain>/` (`<domain>.crt`, `<domain>.key`). The directory URL of a custom CA is read from `<domain>.json`; older Caddy releases such as 2.6 do not record it, so pass `--directory URL` for those. Certificates from Caddy's internal CA are imported without an account.
 - `certbot`: walks `accounts/` for `private_key.json` (JWK), `regr.json`, and `meta.json`, cross-referenced with `renewal/*.conf` (`account` and `server`), plus `live/<name>/`.
 - `dehydrated`: reads `accounts/<base64url-ca>/` (`account_key.pem`, `account_id.json`, `registration_info.json`, `deactivated`) and `certs/<alias>/` using `config` for CA resolution.
 - `lego`: reads `accounts/<server>/<user>/` (`keys/<user>.key`, `account.json`) and `certificates/` (`*.key`, `*.crt`, optional `*.issuer.crt` and `*.json`).

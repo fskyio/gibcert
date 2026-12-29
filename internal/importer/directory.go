@@ -17,6 +17,7 @@ package importer
 
 import (
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -205,20 +206,26 @@ func DirectoryForHost(host string, cfg *config.Config) string {
 	return ""
 }
 
+// The replacements and removals CertMagic applies to storage key components.
+var (
+	certMagicReplacer = strings.NewReplacer(" ", "_", "+", "_plus_", "*", "wildcard_", ":", "-", "..", "")
+	certMagicUnsafeRE = regexp.MustCompile(`[^\w@.-]`)
+)
+
 // CertMagicSlug computes Caddy/CertMagic's directory slug for an ACME
-// directory URL (e.g. "acme-v02.api.letsencrypt.org-directory").
+// directory URL (e.g. "acme-v02.api.letsencrypt.org-directory"). It must match
+// CertMagic's ACMEIssuer.IssuerKey followed by KeyBuilder.Safe.
 func CertMagicSlug(directory string) string {
 	u, err := url.Parse(strings.TrimSpace(directory))
 	if err != nil || u.Host == "" {
 		return ""
 	}
-	host := strings.ToLower(u.Host)
-	host = strings.ReplaceAll(host, ":", "-")
-	path := strings.Trim(strings.ToLower(u.Path), "/")
-	if path == "" {
-		return host
+	key := u.Host
+	if path := strings.Trim(strings.NewReplacer("/", "-", `\`, "-").Replace(u.Path), "-"); path != "" {
+		key += "-" + path
 	}
-	return host + "-" + strings.ReplaceAll(path, "/", "-")
+	key = certMagicReplacer.Replace(strings.TrimSpace(strings.ToLower(key)))
+	return certMagicUnsafeRE.ReplaceAllLiteralString(key, "")
 }
 
 // DirectoryForCertMagicSlug maps a Caddy/CertMagic CA directory slug back to a
