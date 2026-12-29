@@ -3,20 +3,24 @@
 #
 # Self-contained integration test environment for gibcert. Runs the same
 # //go:build integration suite as `nix develop .#integration`, with real
-# Pebble, Knot DNS, BIND nsupdate, PowerDNS, OpenSSH, and ACME clients.
+# Pebble, Knot DNS, BIND named and nsupdate, PowerDNS, OpenSSH, OpenSSL, and
+# ACME clients.
 
 FROM docker.io/library/golang:1.27-trixie
 
 ARG PEBBLE_VERSION=v2.10.3
-ARG LEGO_VERSION=v4.35.2
+ARG LEGO4_VERSION=v4.35.2
+ARG LEGO_VERSION=v5.10.2
 ARG ACMESH_VERSION=3.1.8
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bind9 \
     bind9-dnsutils \
     ca-certificates \
+    caddy \
     certbot \
     curl \
     dehydrated \
@@ -39,7 +43,10 @@ RUN GOBIN=/usr/local/bin go install \
     github.com/letsencrypt/pebble/v2/cmd/pebble@${PEBBLE_VERSION} \
     github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@${PEBBLE_VERSION} \
     && GOBIN=/usr/local/bin go install \
-    github.com/go-acme/lego/v4/cmd/lego@${LEGO_VERSION} \
+    github.com/go-acme/lego/v4/cmd/lego@${LEGO4_VERSION} \
+    && mv /usr/local/bin/lego /usr/local/bin/lego4 \
+    && GOBIN=/usr/local/bin go install \
+    github.com/go-acme/lego/v5@${LEGO_VERSION} \
     && rm -rf /root/go/pkg /root/.cache/go-build
 
 RUN curl -fsSL "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACMESH_VERSION}.tar.gz" \

@@ -349,13 +349,15 @@ func generateLocalTLS(t *testing.T, dir string) (caPath, certPath, keyPath strin
 }
 
 type pebbleOptions struct {
-	DNSServer   string
-	HTTPPort    int
-	TLSPort     int
-	AlwaysValid bool
-	EABRequired bool
-	EABKeys     map[string]string // kid -> raw HMAC secret (base64url encoded in config)
-	Strict      bool
+	DNSServer       string
+	HTTPPort        int
+	TLSPort         int
+	AlwaysValid     bool
+	EABRequired     bool
+	EABKeys         map[string]string // kid -> raw HMAC secret (base64url encoded in config)
+	DomainBlocklist []string          // identifiers Pebble refuses to order
+	NoRetryAfter    bool              // Pebble otherwise picks integer or HTTP-date at random
+	Strict          bool
 }
 
 type pebbleInstance struct {
@@ -417,6 +419,11 @@ func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
 		macKeys[kid] = base64.RawURLEncoding.EncodeToString([]byte(rawSecret))
 	}
 
+	retryAfter := 1
+	if opts.NoRetryAfter {
+		retryAfter = 0
+	}
+
 	cfg := map[string]any{
 		"pebble": map[string]any{
 			"listenAddress":                  fmt.Sprintf("127.0.0.1:%d", dirPort),
@@ -428,7 +435,8 @@ func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
 			"ocspResponderURL":               "",
 			"externalAccountBindingRequired": opts.EABRequired,
 			"externalAccountMACKeys":         macKeys,
-			"retryAfter":                     map[string]int{"authz": 1, "order": 1},
+			"domainBlocklist":                opts.DomainBlocklist,
+			"retryAfter":                     map[string]int{"authz": retryAfter, "order": retryAfter},
 			"profiles": map[string]any{
 				"default": map[string]any{
 					"description":    "default profile",
@@ -538,12 +546,13 @@ func startChallTestSrv(t *testing.T) *challTestSrvInstance {
 	return inst
 }
 
-type knotZoneSpec struct {
+type zoneSpec struct {
 	Name    string   // e.g. "example.test."
 	Records []string // zone file lines appended after SOA/NS/A
 }
 
-type knotInstance struct {
+// rfc2136Instance is an authoritative server accepting TSIG-signed updates.
+type rfc2136Instance struct {
 	Addr        string // "127.0.0.1:<port>"
 	Host        string
 	Port        int
@@ -571,11 +580,19 @@ func shortTempDir(t *testing.T, prefix string) string {
 	return dir
 }
 
-func startKnot(t *testing.T, zones ...knotZoneSpec) *knotInstance {
+func startKnot(t *testing.T, zones ...zoneSpec) *rfc2136Instance {
+	t.Helper()
+	return startKnotForwarding(t, 0, zones...)
+}
+
+// startKnotForwarding is startKnot with queries for names outside its zones
+// proxied to the DNS server on 127.0.0.1:fallbackPort (0 disables), so one
+// resolver address can cover zones split across two authoritative servers.
+func startKnotForwarding(t *testing.T, fallbackPort int, zones ...zoneSpec) *rfc2136Instance {
 	t.Helper()
 	knotdBin := requireBin(t, "knotd")
 	if len(zones) == 0 {
-		zones = []knotZoneSpec{{Name: "example.test."}}
+		zones = []zoneSpec{{Name: "example.test."}}
 	}
 
 	dir := t.TempDir()
@@ -585,78 +602,122 @@ func startKnot(t *testing.T, zones ...knotZoneSpec) *knotInstance {
 		t.Fatal(err)
 	}
 
+	inst := newRFC2136Instance(t, dir)
+	var conf strings.Builder
+	fmt.Fprintf(&conf, "server:\n    rundir: %q\n    listen: 127.0.0.1@%d\n", runDir, inst.Port)
+	fmt.Fprintf(&conf, "database:\n    storage: %q\n", dbDir)
+	fmt.Fprintf(&conf, "key:\n  - id: %s\n    algorithm: hmac-sha256\n    secret: %s\n", inst.KeyName, inst.Secret)
+	fmt.Fprintf(&conf, "acl:\n  - id: update_acl\n    key: %s\n    action: update\n", inst.KeyName)
+	if fallbackPort != 0 {
+		fmt.Fprintf(&conf, "remote:\n  - id: fallback\n    address: 127.0.0.1@%d\n", fallbackPort)
+		conf.WriteString("mod-dnsproxy:\n  - id: fallback\n    remote: fallback\n    fallback: on\n")
+	}
+	fmt.Fprintf(&conf, "template:\n  - id: default\n    storage: %q\n    zonefile-sync: 0\n    zonefile-load: whole\n", dir)
+	if fallbackPort != 0 {
+		conf.WriteString("    global-module: mod-dnsproxy/fallback\n")
+	}
+	conf.WriteString("zone:\n")
+
+	for _, z := range zones {
+		zoneName, fileName := writeZoneFile(t, dir, z)
+		fmt.Fprintf(&conf, "  - domain: %s\n    file: %s\n    acl: update_acl\n", zoneName, fileName)
+	}
+
+	confPath := writeFile(t, filepath.Join(dir, "knot.conf"), conf.String())
+	_, inst.Logs = startDaemon(t, "knotd", knotdBin, nil, "-c", confPath)
+	inst.waitForZone(t, "knotd", zones[0].Name)
+	return inst
+}
+
+// startNamed runs BIND named as a primary for zones, accepting updates signed
+// with the instance's TSIG key.
+func startNamed(t *testing.T, zones ...zoneSpec) *rfc2136Instance {
+	t.Helper()
+	namedBin := requireBin(t, "named")
+	if len(zones) == 0 {
+		zones = []zoneSpec{{Name: "example.test."}}
+	}
+
+	dir := t.TempDir()
+	inst := newRFC2136Instance(t, dir)
+	var conf strings.Builder
+	fmt.Fprintf(&conf, "include %q;\n", inst.BINDKeyFile)
+	fmt.Fprintf(&conf, `options {
+	directory %q;
+	pid-file %q;
+	session-keyfile %q;
+	listen-on port %d { 127.0.0.1; };
+	listen-on-v6 { none; };
+	recursion no;
+	dnssec-validation no;
+	notify no;
+};
+controls { };
+`, dir, filepath.Join(dir, "named.pid"), filepath.Join(dir, "session.key"), inst.Port)
+	for _, z := range zones {
+		zoneName, fileName := writeZoneFile(t, dir, z)
+		fmt.Fprintf(&conf, "zone %q {\n\ttype primary;\n\tfile %q;\n\tallow-update { key %q; };\n};\n",
+			zoneName, fileName, inst.KeyName)
+	}
+
+	confPath := writeFile(t, filepath.Join(dir, "named.conf"), conf.String())
+	_, inst.Logs = startDaemon(t, "named", namedBin, nil, "-g", "-n", "1", "-c", confPath)
+	inst.waitForZone(t, "named", zones[0].Name)
+	return inst
+}
+
+// newRFC2136Instance picks a port and writes a fresh TSIG key in both the BIND
+// and the Knot key file format.
+func newRFC2136Instance(t *testing.T, dir string) *rfc2136Instance {
+	t.Helper()
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
 		t.Fatal(err)
 	}
 	secret := base64.StdEncoding.EncodeToString(secretBytes)
 	keyName := "gibcert-tsig."
-
-	bindKeyFile := filepath.Join(dir, "bind-tsig.key")
-	bindKey := fmt.Sprintf("key %q {\n\talgorithm hmac-sha256;\n\tsecret %q;\n};\n", keyName, secret)
-	if err := os.WriteFile(bindKeyFile, []byte(bindKey), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	knotKeyFile := filepath.Join(dir, "knot-tsig.key")
-	knotKey := fmt.Sprintf("hmac-sha256:%s:%s\n", keyName, secret)
-	if err := os.WriteFile(knotKeyFile, []byte(knotKey), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	port := freeDNSPort(t)
-	var conf strings.Builder
-	fmt.Fprintf(&conf, "server:\n    rundir: %q\n    listen: 127.0.0.1@%d\n", runDir, port)
-	fmt.Fprintf(&conf, "database:\n    storage: %q\n", dbDir)
-	fmt.Fprintf(&conf, "key:\n  - id: %s\n    algorithm: hmac-sha256\n    secret: %s\n", keyName, secret)
-	fmt.Fprintf(&conf, "acl:\n  - id: update_acl\n    key: %s\n    action: update\n", keyName)
-	fmt.Fprintf(&conf, "template:\n  - id: default\n    storage: %q\n    zonefile-sync: 0\n    zonefile-load: whole\n", dir)
-	conf.WriteString("zone:\n")
-
-	for _, z := range zones {
-		zoneName := z.Name
-		if !strings.HasSuffix(zoneName, ".") {
-			zoneName += "."
-		}
-		fileName := strings.TrimSuffix(zoneName, ".") + ".zone"
-		var zf strings.Builder
-		fmt.Fprintf(&zf, "$ORIGIN %s\n$TTL 60\n", zoneName)
-		fmt.Fprintf(&zf, "@ IN SOA ns1.%s hostmaster.%s 1 3600 600 86400 60\n", zoneName, zoneName)
-		fmt.Fprintf(&zf, "@ IN NS ns1.%s\n", zoneName)
-		fmt.Fprintf(&zf, "ns1 IN A 127.0.0.1\n")
-		fmt.Fprintf(&zf, "@ IN A 127.0.0.1\n")
-		for _, rec := range z.Records {
-			zf.WriteString(rec)
-			zf.WriteByte('\n')
-		}
-		if err := os.WriteFile(filepath.Join(dir, fileName), []byte(zf.String()), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&conf, "  - domain: %s\n    file: %s\n    acl: update_acl\n", zoneName, fileName)
-	}
-
-	confPath := filepath.Join(dir, "knot.conf")
-	if err := os.WriteFile(confPath, []byte(conf.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	_, logs := startDaemon(t, "knotd", knotdBin, nil, "-c", confPath)
-
-	inst := &knotInstance{
+	return &rfc2136Instance{
 		Addr:        fmt.Sprintf("127.0.0.1:%d", port),
 		Host:        "127.0.0.1",
 		Port:        port,
 		ServerField: fmt.Sprintf("127.0.0.1 %d", port),
 		KeyName:     keyName,
 		Secret:      secret,
-		BINDKeyFile: bindKeyFile,
-		KnotKeyFile: knotKeyFile,
-		Logs:        logs,
+		BINDKeyFile: writeFile(t, filepath.Join(dir, "bind-tsig.key"),
+			fmt.Sprintf("key %q {\n\talgorithm hmac-sha256;\n\tsecret %q;\n};\n", keyName, secret)),
+		KnotKeyFile: writeFile(t, filepath.Join(dir, "knot-tsig.key"),
+			fmt.Sprintf("hmac-sha256:%s:%s\n", keyName, secret)),
 	}
+}
 
-	firstZone := zones[0].Name
-	waitUntil(t, 10*time.Second, "knotd SOA", func() error {
-		recs, err := digShort(t, inst.Host, inst.Port, firstZone, "SOA")
+// writeZoneFile writes a minimal zone file for z into dir and returns the
+// fully qualified zone name and the file name.
+func writeZoneFile(t *testing.T, dir string, z zoneSpec) (zoneName, fileName string) {
+	t.Helper()
+	zoneName = z.Name
+	if !strings.HasSuffix(zoneName, ".") {
+		zoneName += "."
+	}
+	fileName = strings.TrimSuffix(zoneName, ".") + ".zone"
+	var zf strings.Builder
+	fmt.Fprintf(&zf, "$ORIGIN %s\n$TTL 60\n", zoneName)
+	fmt.Fprintf(&zf, "@ IN SOA ns1.%s hostmaster.%s 1 3600 600 86400 60\n", zoneName, zoneName)
+	fmt.Fprintf(&zf, "@ IN NS ns1.%s\n", zoneName)
+	fmt.Fprintf(&zf, "ns1 IN A 127.0.0.1\n")
+	fmt.Fprintf(&zf, "@ IN A 127.0.0.1\n")
+	for _, rec := range z.Records {
+		zf.WriteString(rec)
+		zf.WriteByte('\n')
+	}
+	writeFile(t, filepath.Join(dir, fileName), zf.String())
+	return zoneName, fileName
+}
+
+func (i *rfc2136Instance) waitForZone(t *testing.T, server, zone string) {
+	t.Helper()
+	waitUntil(t, 10*time.Second, server+" SOA", func() error {
+		recs, err := digShort(t, i.Host, i.Port, zone, "SOA")
 		if err != nil {
 			return err
 		}
@@ -665,7 +726,6 @@ func startKnot(t *testing.T, zones ...knotZoneSpec) *knotInstance {
 		}
 		return nil
 	})
-	return inst
 }
 
 type pdnsRecordSeed struct {
@@ -851,6 +911,7 @@ type sshdOptions struct {
 	ForcedCommand  string // optional forced command in authorized_keys
 	KnownHostsName string // optional filename (e.g. "known hosts" with space)
 	BannerText     string // optional Banner file content
+	TCPForwarding  bool   // allow forwarding, for use as a SOCKS proxy
 }
 
 type sshdInstance struct {
@@ -925,7 +986,11 @@ func startSSHD(t *testing.T, opts sshdOptions) *sshdInstance {
 	cfg.WriteString("PasswordAuthentication no\n")
 	cfg.WriteString("KbdInteractiveAuthentication no\n")
 	cfg.WriteString("PubkeyAuthentication yes\n")
-	cfg.WriteString("AllowTcpForwarding no\n")
+	if opts.TCPForwarding {
+		cfg.WriteString("AllowTcpForwarding yes\n")
+	} else {
+		cfg.WriteString("AllowTcpForwarding no\n")
+	}
 	cfg.WriteString("X11Forwarding no\n")
 	cfg.WriteString("PrintMotd no\n")
 	cfg.WriteString("Subsystem sftp internal-sftp\n")
@@ -1008,6 +1073,23 @@ func verifyFullchainPEM(t *testing.T, fullchainPath string, wantDNSNames []strin
 		}
 	}
 	return leaf
+}
+
+func writeFile(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func copyDir(t *testing.T, src, dst string) {

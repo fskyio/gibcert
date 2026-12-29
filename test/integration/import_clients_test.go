@@ -18,13 +18,16 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
@@ -238,7 +241,18 @@ func TestImportRealACMEShAndRenew(t *testing.T) {
 }
 
 func TestImportRealLegoAndRenew(t *testing.T) {
-	legoBin := requireBin(t, "lego")
+	// The two major versions differ in command line and storage layout.
+	for _, lego := range []struct{ bin, major string }{
+		{"lego4", "4"},
+		{"lego", "5"},
+	} {
+		t.Run("v"+lego.major, func(t *testing.T) {
+			testImportLego(t, requireBin(t, lego.bin), lego.major)
+		})
+	}
+}
+
+func testImportLego(t *testing.T, legoBin, major string) {
 	chall := startChallTestSrv(t)
 	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr})
 
@@ -250,7 +264,10 @@ func TestImportRealLegoAndRenew(t *testing.T) {
 		"SSL_CERT_FILE":        pebble.CACertPath,
 	}
 	legoVer, _ := runCmd(t, legoBin, nil, work, "--version")
-	isLegoV5 := strings.Contains(legoVer, "version 5.") || strings.Contains(legoVer, "version v5.")
+	if !strings.Contains(legoVer, "version "+major+".") && !strings.Contains(legoVer, "version v"+major+".") {
+		t.Fatalf("%s is not lego v%s: %s", legoBin, major, legoVer)
+	}
+	isLegoV5 := major == "5"
 	var legoArgs []string
 	if isLegoV5 {
 		// lego v5 moved options onto the `run` subcommand and renamed --http.port to --http.address.
@@ -438,6 +455,99 @@ esac
 	verifyImportedAndRenewed(t, pebble, stateDir, stdout, challengeBlock,
 		[]string{"uacme.example.test"},
 		"uacme@example.test",
+	)
+}
+
+func TestImportRealCaddyAndRenew(t *testing.T) {
+	caddyBin := requireBin(t, "caddy")
+	chall := startChallTestSrv(t)
+	// Caddy 2.6 (Debian, Ubuntu) rejects an HTTP-date Retry-After.
+	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr, NoRetryAfter: true})
+
+	work := t.TempDir()
+	storageDir := filepath.Join(work, "caddy-storage")
+	caddyfile := writeFile(t, filepath.Join(work, "Caddyfile"), fmt.Sprintf(`{
+	admin off
+	skip_install_trust
+	default_bind 127.0.0.1
+	http_port %d
+	https_port %d
+	storage file_system %q
+	acme_ca %s
+	acme_ca_root %q
+	email caddy@example.test
+}
+
+caddy.example.test {
+	respond "ok"
+}
+`, pebble.HTTPPort, pebble.TLSPort, storageDir, pebble.DirectoryURL, pebble.CACertPath))
+
+	cmd, _ := startDaemon(t, "caddy", caddyBin, map[string]string{
+		"HOME":            work,
+		"XDG_DATA_HOME":   filepath.Join(work, "xdg-data"),
+		"XDG_CONFIG_HOME": filepath.Join(work, "xdg-config"),
+	}, "run", "--config", caddyfile, "--adapter", "caddyfile")
+
+	// Caddy writes the metadata JSON last, so it marks a complete certificate.
+	var metadataPath string
+	waitUntil(t, 60*time.Second, "caddy certificate", func() error {
+		matches, err := filepath.Glob(filepath.Join(storageDir, "certificates", "*", "caddy.example.test", "caddy.example.test.json"))
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 {
+			return fmt.Errorf("certificate metadata matches = %v", matches)
+		}
+		metadataPath = matches[0]
+		return nil
+	})
+
+	// Stop Caddy to free the HTTP-01 port for the renewal below.
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop caddy: %v", err)
+	}
+	waitUntil(t, 10*time.Second, "caddy shutdown", func() error {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pebble.HTTPPort))
+		if err != nil {
+			return err
+		}
+		return ln.Close()
+	})
+	webroot := filepath.Join(work, "webroot")
+	startWebrootServer(t, pebble.HTTPPort, webroot)
+
+	stateDir := filepath.Join(work, "gibcert-state")
+	importArgs := []string{
+		"--config", filepath.Join(work, "nonexistent.scfg"),
+		"--state-dir", stateDir,
+		"import", "--verify", "--print-config",
+	}
+	var metadata struct {
+		IssuerData struct {
+			CA string `json:"ca"`
+		} `json:"issuer_data"`
+	}
+	if err := json.Unmarshal(readFile(t, metadataPath), &metadata); err != nil {
+		t.Fatalf("parse %s: %v", metadataPath, err)
+	}
+	// Caddy 2.6 does not record the CA directory, and its storage slug cannot
+	// be reversed for a CA on a custom port.
+	if metadata.IssuerData.CA == "" {
+		importArgs = append(importArgs, "--directory", pebble.DirectoryURL)
+	}
+	stdout, stderr, err := runGibcertSplit(t, pebble.Env(), append(importArgs, storageDir)...)
+	if err != nil {
+		t.Fatalf("gibcert import caddy: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "caddy") {
+		t.Fatalf("expected auto-detection of caddy in stderr:\n%s", stderr)
+	}
+
+	challengeBlock := fmt.Sprintf("challenge http-01 {\n\twebroot %q\n}", webroot)
+	verifyImportedAndRenewed(t, pebble, stateDir, stdout, challengeBlock,
+		[]string{"caddy.example.test"},
+		"caddy@example.test",
 	)
 }
 

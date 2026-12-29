@@ -10,7 +10,7 @@ For anything beyond a small bug fix, open an issue first so we can agree on the 
 - Match the existing style and package structure.
 - Avoid adding new dependencies unless genuinely necessary.
 - Run `make check` before submitting. All checks must pass.
-- For changes affecting ACME flows, DNS providers (RFC 2136/Knot, PowerDNS), importers, or SSH remote deploy, also run the real-software integration suite via `make test-integration-nix` (Nix) or `make test-integration-container` (Podman/Docker).
+- For changes affecting ACME flows, DNS providers (RFC 2136 with Knot and BIND, PowerDNS), importers, or SSH remote deploy, also run the real-software integration suite via `make test-integration-nix` (Nix) or `make test-integration-container` (Podman/Docker).
 - If you use Nix, `nix develop` provides the build, lint, and test tools, `nix develop .#integration` adds the external integration test tools, and `nix flake check` builds and tests the package.
 - Update docs and generated files where relevant.
 
