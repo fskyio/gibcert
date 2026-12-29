@@ -279,6 +279,67 @@ func TestImportLegoAccountCertAndTrailingNewlineFix(t *testing.T) {
 	}
 }
 
+func TestImportLegoV5LayoutAndCustomServerDirectory(t *testing.T) {
+	src := t.TempDir()
+	store := storage.New(t.TempDir())
+
+	k, keyPEM := makeECKeyPEM(t, elliptic.P384())
+	userDir := filepath.Join(src, "accounts", "ca.corp.example_9000", "lego@corp.example")
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "lego@corp.example.key"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "account.json"), []byte(`{
+		"id": "lego@corp.example",
+		"email": "lego@corp.example",
+		"server": "https://ca.corp.example:9000/dir",
+		"registration": {
+			"status": "valid",
+			"contact": ["mailto:lego@corp.example"],
+			"accountURL": "https://ca.corp.example:9000/acme/acct/99"
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fc := makeCert(t, true, []string{"app.corp.example"}, time.Now().Add(60*24*time.Hour))
+	certsDir := filepath.Join(src, "certificates")
+	if err := os.MkdirAll(certsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certsDir, "app.corp.example.crt"), fc.leafPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certsDir, "app.corp.example.key"), fc.keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certsDir, "app.corp.example.json"), []byte(`{"certStableUrl":"https://ca.corp.example:9000/acme/cert/7"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := ImportClient(context.Background(), store, ClientOptions{Path: src, Now: time.Now()})
+	if err != nil {
+		t.Fatalf("ImportClient lego v5: %v", err)
+	}
+	if !rep.Detected || rep.Client != "lego" {
+		t.Fatalf("detected=%v client=%q, want lego", rep.Detected, rep.Client)
+	}
+	acctMeta, err := store.LoadAccountMeta("ca.corp.example-9000")
+	if err != nil || acctMeta.URL != "https://ca.corp.example:9000/acme/acct/99" || acctMeta.Directory != "https://ca.corp.example:9000/dir" || acctMeta.Email != "lego@corp.example" {
+		t.Fatalf("acctMeta=%+v err=%v", acctMeta, err)
+	}
+	storedKey, err := storage.ReadKey(store.AccountKeyPath("ca.corp.example-9000"))
+	if err != nil || !k.PublicKey.Equal(storedKey.Public()) {
+		t.Fatalf("stored key mismatch: err=%v", err)
+	}
+	certMeta, err := store.LoadCertMeta("app.corp.example")
+	if err != nil || certMeta.Account != "ca.corp.example-9000" || certMeta.Directory != "https://ca.corp.example:9000/dir" {
+		t.Fatalf("certMeta=%+v err=%v", certMeta, err)
+	}
+}
+
 func TestImportCaddyAccountAndCert(t *testing.T) {
 	src := t.TempDir()
 	store := storage.New(t.TempDir())

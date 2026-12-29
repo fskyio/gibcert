@@ -215,6 +215,17 @@ func (r *SVCBRecord) Wire() ([]byte, error) {
 
 // String renders r into canonical RFC 9460 presentation format.
 func (r *SVCBRecord) String() string {
+	return r.format(false)
+}
+
+// powerDNSString renders r in the presentation format expected by PowerDNS
+// Authoritative Server's strict zone PATCH parser: unquoted simple alpn values
+// (e.g. alpn=h2,h3) and quoted ech base64 values (e.g. ech="...").
+func (r *SVCBRecord) powerDNSString() string {
+	return r.format(true)
+}
+
+func (r *SVCBRecord) format(powerDNS bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d %s", r.Priority, r.Target)
 	params := append([]SVCBParam(nil), r.Params...)
@@ -229,7 +240,11 @@ func (r *SVCBRecord) String() string {
 	})
 	for _, p := range params {
 		b.WriteByte(' ')
-		b.WriteString(formatSVCBParam(p))
+		if powerDNS {
+			b.WriteString(formatPowerDNSSVCBParam(p))
+		} else {
+			b.WriteString(formatSVCBParam(p))
+		}
 	}
 	return b.String()
 }
@@ -825,6 +840,52 @@ func formatSVCBParam(p SVCBParam) string {
 			return name
 		}
 		return name + "=" + quoteSVCBString(p.Value)
+	}
+}
+
+func formatPowerDNSSVCBParam(p SVCBParam) string {
+	switch p.Key {
+	case SVCBKeyALPN:
+		var inner strings.Builder
+		needsQuote := false
+		first := true
+		for off := 0; off < len(p.Value); {
+			n := int(p.Value[off])
+			off++
+			if off+n > len(p.Value) {
+				break
+			}
+			if !first {
+				inner.WriteByte(',')
+			}
+			first = false
+			for _, c := range p.Value[off : off+n] {
+				if c <= 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == ',' || c == ';' || c == '(' || c == ')' {
+					needsQuote = true
+				}
+				switch {
+				case c == ',':
+					inner.WriteString(`\\,`)
+				case c == '\\':
+					inner.WriteString(`\\\\`)
+				case c == '"':
+					inner.WriteString(`\"`)
+				case c < 0x20 || c >= 0x7f:
+					fmt.Fprintf(&inner, "\\%03d", c)
+				default:
+					inner.WriteByte(c)
+				}
+			}
+			off += n
+		}
+		if needsQuote {
+			return `alpn="` + inner.String() + `"`
+		}
+		return "alpn=" + inner.String()
+	case SVCBKeyECH:
+		return `ech="` + base64.StdEncoding.EncodeToString(p.Value) + `"`
+	default:
+		return formatSVCBParam(p)
 	}
 }
 

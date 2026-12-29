@@ -469,13 +469,21 @@ func TestDNSPowerDNSGetAndReplaceRRSet(t *testing.T) {
 		t.Fatalf("stale ReplaceRRSet err = %v, want ErrConflict", err)
 	}
 
-	// Matching revision replaces atomically.
+	// Matching revision replaces atomically and formats HTTPS RDATA in PowerDNS's
+	// canonical syntax (unquoted simple alpn, quoted ech).
 	ttl, err := d.ReplaceRRSet(context.Background(), RRSet{
 		Owner: "example.com", Type: "HTTPS", TTL: 300,
 		RData: []string{`1 . alpn="h2,h3" ipv4hint=192.0.2.1 ech=AQIDBA==`},
 	}, ReplaceOptions{IfRevision: cur.Revision})
 	if err != nil || ttl != 300 {
 		t.Fatalf("ReplaceRRSet ttl=%d err=%v", ttl, err)
+	}
+	updated, err := d.GetRRSet(context.Background(), "example.com", "HTTPS")
+	if err != nil || !updated.Exists || len(updated.RData) != 1 {
+		t.Fatalf("after replace = %+v, err=%v", updated, err)
+	}
+	if want := `1 . alpn=h2,h3 ipv4hint=192.0.2.1 ech="AQIDBA=="`; updated.RData[0] != want {
+		t.Fatalf("PowerDNS HTTPS content = %q, want %q", updated.RData[0], want)
 	}
 
 	// Empty RData deletes the RRset.

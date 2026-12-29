@@ -88,7 +88,10 @@ func looksLikeLego(root string) bool {
 				if !u.IsDir() || strings.HasPrefix(u.Name(), ".") {
 					continue
 				}
-				if dirExists(filepath.Join(accountsDir, srv.Name(), u.Name(), "keys")) {
+				userDir := filepath.Join(accountsDir, srv.Name(), u.Name())
+				if dirExists(filepath.Join(userDir, "keys")) ||
+					fileExists(filepath.Join(userDir, "account.json")) ||
+					findLegoAccountKey(userDir, u.Name()) != "" {
 					return true
 				}
 			}
@@ -99,9 +102,13 @@ func looksLikeLego(root string) bool {
 
 type legoAccountJSON struct {
 	Email        string `json:"email"`
+	Server       string `json:"server"`
 	Registration *struct {
-		URI  string `json:"uri"`
-		Body struct {
+		URI        string   `json:"uri"`
+		AccountURL string   `json:"accountURL"`
+		Status     string   `json:"status"`
+		Contact    []string `json:"contact"`
+		Body       struct {
 			Status  string   `json:"status"`
 			Contact []string `json:"contact"`
 		} `json:"body"`
@@ -123,6 +130,8 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 	}
 
 	disc := &Discovery{Client: "lego", Root: root}
+
+	hostDirectories := map[string]string{}
 
 	if hasAccounts {
 		servers, err := os.ReadDir(accountsDir)
@@ -159,15 +168,24 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 					continue
 				}
 
-				var accountURL, email, status string
+				var accountURL, email, status, directory string
 				if metaBytes, err := os.ReadFile(filepath.Join(userDir, "account.json")); err == nil {
 					var aj legoAccountJSON
 					if err := json.Unmarshal(metaBytes, &aj); err == nil {
 						email = strings.TrimSpace(aj.Email)
+						directory = strings.TrimSpace(aj.Server)
 						if aj.Registration != nil {
 							accountURL = strings.TrimSpace(aj.Registration.URI)
+							if accountURL == "" {
+								accountURL = strings.TrimSpace(aj.Registration.AccountURL)
+							}
 							status = strings.TrimSpace(aj.Registration.Body.Status)
+							if status == "" {
+								status = strings.TrimSpace(aj.Registration.Status)
+							}
 							if e := firstMailto(aj.Registration.Body.Contact); e != "" {
+								email = e
+							} else if e := firstMailto(aj.Registration.Contact); e != "" {
 								email = e
 							}
 						}
@@ -177,10 +195,17 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 					email = u.Name()
 				}
 
-				directory := DirectoryForHost(srv.Name(), cfg)
+				if directory == "" {
+					directory = DirectoryForHost(srv.Name(), cfg)
+				}
 				if directory == "" && accountURL != "" {
 					if parsed, err := url.Parse(accountURL); err == nil && parsed.Host != "" {
 						directory = DirectoryForHost(parsed.Host, cfg)
+					}
+				}
+				if directory != "" {
+					if parsed, err := url.Parse(directory); err == nil && parsed.Host != "" {
+						hostDirectories[strings.ToLower(parsed.Host)] = directory
 					}
 				}
 
@@ -276,6 +301,9 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 					}
 					if parsed, err := url.Parse(certURL); err == nil && parsed.Host != "" {
 						directory = DirectoryForHost(parsed.Host, cfg)
+						if directory == "" {
+							directory = hostDirectories[strings.ToLower(parsed.Host)]
+						}
 					}
 				}
 			}
@@ -297,23 +325,26 @@ func discoverLego(root string, cfg *config.Config) (*Discovery, error) {
 }
 
 func findLegoAccountKey(userDir, userName string) string {
-	keysDir := filepath.Join(userDir, "keys")
-	preferred := filepath.Join(keysDir, userName+".key")
-	if fileExists(preferred) {
-		return preferred
-	}
-	entries, err := os.ReadDir(keysDir)
-	if err != nil {
-		return ""
-	}
-	var keys []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".key") {
-			keys = append(keys, filepath.Join(keysDir, e.Name()))
+	// lego v4 stores keys under <userDir>/keys/<user>.key; lego v5 stores them
+	// directly under <userDir>/<user>.key.
+	for _, dir := range []string{filepath.Join(userDir, "keys"), userDir} {
+		preferred := filepath.Join(dir, userName+".key")
+		if fileExists(preferred) {
+			return preferred
 		}
-	}
-	if len(keys) == 1 {
-		return keys[0]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		var keys []string
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".key") {
+				keys = append(keys, filepath.Join(dir, e.Name()))
+			}
+		}
+		if len(keys) == 1 {
+			return keys[0]
+		}
 	}
 	return ""
 }
