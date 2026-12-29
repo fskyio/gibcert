@@ -9,8 +9,11 @@ on:
       - main
   pull_request:
 
+# A new push to a pull request replaces the previous run. Pushes to main each get
+# their own group: a run there only looks at its own push, so cancelling it could
+# leave code untested behind a docs-only push that skips the integration tests.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -62,12 +65,14 @@ jobs:
           # tests, and detection failures fail safe to running them.
           case "${{ github.event_name }}" in
             pull_request)
+              # Three dots leave out changes made on main since the branch
+              # forked.
               BASE="${{ github.event.pull_request.base.sha }}"
-              HEAD="${{ github.event.pull_request.head.sha }}"
+              RANGE="$BASE...${{ github.event.pull_request.head.sha }}"
               ;;
             push)
               BASE="${{ github.event.before }}"
-              HEAD="${{ github.sha }}"
+              RANGE="$BASE..${{ github.sha }}"
               ;;
             *)
               echo "code=true" >> "$GITHUB_OUTPUT"
@@ -78,13 +83,16 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CHANGED="$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null)" || CHANGED=""
+          # --no-renames also lists the old path of a file moved into docs/.
+          CHANGED="$(git diff --name-only --no-renames "$RANGE" 2>/dev/null)" || CHANGED=""
           if [ -z "$CHANGED" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           DOCS_ONLY='^(docs/|site/|contrib/examples/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|SECURITY\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.mailmap$)'
-          if printf '%s\n' "$CHANGED" | grep -qvE "$DOCS_ONLY"; then
+          # site/go.mod sets the Go version these tests run with.
+          if printf '%s\n' "$CHANGED" | grep -qx 'site/go\.mod' ||
+            printf '%s\n' "$CHANGED" | grep -qvE "$DOCS_ONLY"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
