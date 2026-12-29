@@ -16,6 +16,9 @@ _gibcert() {
     fi
 
     case ${words[1]} in
+    check)
+        COMPREPLY=($(compgen -W "--no-preflight" -- "$cur"))
+        ;;
     plan)
         COMPREPLY=($(compgen -W "--no-deploy" -- "$cur"))
         ;;

@@ -142,6 +142,7 @@ For systemd timer users, the systemd unit examples are available in `contrib/sys
 - [Remote Deploy](docs/remote-deploy.md)
 - [External DNS Providers](docs/exec-dns-providers.md)
 - [Systemd Setup](docs/systemd.md)
+- [Nix Integration](docs/nix.md)
 - [Manpages](docs/man/)
 
 Example configurations are in `contrib/examples/`.

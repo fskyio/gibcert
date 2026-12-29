@@ -278,3 +278,52 @@ func TestDNSNSUpdateReplaceRRSet(t *testing.T) {
 		t.Fatalf("nsupdate script:\n%s\nwant:\n%s", raw, want)
 	}
 }
+
+func TestDNSNSUpdateSystemdCredentialKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "nsupdate.log")
+	script := filepath.Join(dir, "nsupdate-stub.sh")
+	body := "#!/bin/sh\n" +
+		"echo \"args=$*\" >> \"" + logPath + "\"\n" +
+		"echo \"creds=$CREDENTIALS_DIRECTORY\" >> \"" + logPath + "\"\n" +
+		"cat >/dev/null\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	provider := &config.Provider{
+		Name:   "rfc2136-cred",
+		Type:   "dns",
+		Driver: "rfc2136",
+		Fields: map[string][]string{
+			"command": {script},
+			"server":  {"192.0.2.53"},
+			"zone":    {"example.com"},
+		},
+		Secrets: []*config.Secret{{Name: "tsig-key", SystemdCredential: "tsig.key"}},
+	}
+
+	d := &DNSNSUpdate{Provider: provider}
+
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	if _, err := d.Present(context.Background(), Request{FQDN: "_acme-challenge.example.com", Value: "txt"}); err == nil || !strings.Contains(err.Error(), "CREDENTIALS_DIRECTORY") {
+		t.Fatalf("Present without CREDENTIALS_DIRECTORY got %v, want CREDENTIALS_DIRECTORY error", err)
+	}
+
+	credDir := filepath.Join(dir, "creds")
+	t.Setenv("CREDENTIALS_DIRECTORY", credDir)
+	cleanup, err := d.Present(context.Background(), Request{FQDN: "_acme-challenge.example.com", Value: "txt"})
+	if err != nil {
+		t.Fatalf("Present: %v", err)
+	}
+	cleanup()
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArg := "args=-k " + filepath.Join(credDir, "tsig.key")
+	if !strings.Contains(string(raw), wantArg) || !strings.Contains(string(raw), "creds=\n") {
+		t.Fatalf("log missing expected -k or scrubbed creds:\n%s", raw)
+	}
+}

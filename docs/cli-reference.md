@@ -32,9 +32,13 @@ Print build version information.
 
 Generate a shell completion script and write it to stdout. Supported shells are `bash`, `zsh`, and `fish`.
 
-### `gibcert check`
+### `gibcert check [--no-preflight]`
 
 Parse and validate the config, then run preflight checks for root-only ownership settings, HTTP-01 webroot writability, standalone listen address syntax, and Tor v3 `.onion` key-to-address verification (when `onion` is configured). Non-fatal warnings are logged when an `ech` block's `public-name` is not covered by any configured certificate, and for RFC 9799 section 8.9 `.onion` privacy and Certificate Transparency advisories (missing `proxy`, mixed `.onion`/clearnet SANs, email contact, or shared ACME accounts across distinct `.onion` services).
+
+| Flag | Description |
+| --- | --- |
+| `--no-preflight` | Skip host-environment preflight checks (root ownership checks, HTTP-01 webroot writability, and reading `.onion` key files from disk). Syntax validation, cross-reference checks, listen address validation, and non-fatal advisories still run. Useful for build-time config validation in Nix, Guix, or CI sandboxes. |
 
 Success output includes the number of configured accounts, providers, certificates, and (when configured) ECH blocks.
 

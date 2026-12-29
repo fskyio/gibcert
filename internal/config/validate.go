@@ -191,6 +191,10 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("global challenge: only http-01 supported at top level, got %q", gc.Type))
 		} else if (gc.Webroot == "") == (gc.Listen == "") {
 			errs = append(errs, fmt.Errorf("global challenge http-01: exactly one of webroot or listen is required"))
+		} else if gc.Listen != "" {
+			if _, _, err := net.SplitHostPort(gc.Listen); err != nil {
+				errs = append(errs, fmt.Errorf("global challenge http-01: listen %q: %w", gc.Listen, err))
+			}
 		}
 	}
 
@@ -788,9 +792,17 @@ func validateChallenge(cert *Certificate, providers map[string]*Provider, gc *Gl
 		if webroot != "" && listen != "" {
 			return fmt.Errorf("challenge http-01: webroot and listen are mutually exclusive")
 		}
+		if listen != "" {
+			if _, _, err := net.SplitHostPort(listen); err != nil {
+				return fmt.Errorf("challenge http-01: listen %q: %w", listen, err)
+			}
+		}
 	case "tls-alpn-01":
 		if ch.Listen == "" {
 			return fmt.Errorf("challenge tls-alpn-01: listen is required")
+		}
+		if _, _, err := net.SplitHostPort(ch.Listen); err != nil {
+			return fmt.Errorf("challenge tls-alpn-01: listen %q: %w", ch.Listen, err)
 		}
 		if len(ch.Providers) != 0 {
 			return fmt.Errorf("challenge tls-alpn-01: provider is only valid for dns challenges")

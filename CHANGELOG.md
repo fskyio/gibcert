@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `provider desec example.net`. The longest matching domain wins, and a
   `provider` without domains is the default. Existing configurations with a
   single `provider` work unchanged.
+- Nix flake modules for NixOS (`services.gibcert` and
+  `services.gibcert-receive`), Home Manager, and nix-darwin, plus a config
+  library (`lib.mkConfigFile`) that validates the generated `gibcert.scfg` at
+  build time. The flake also provides a standalone `gibcert-receive` package.
+  See `docs/nix.md`.
+- `gibcert check --no-preflight` validates the config without checking the host
+  (root ownership, webroot writability, `.onion` key files), for build sandboxes
+  and CI.
+- `rfc2136`/`nsupdate` providers accept a TSIG key file from a
+  `systemd-credential` secret.
 
 ### Changed
 - `gibcert import <client> <path>` now imports both ACME accounts and
@@ -37,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URLs as `lookup`.
 - Listing `provider` twice without domains in the same `challenge` or `tlsa`
   block is now an error. Previously the last one silently won.
+- An invalid `listen` address is now a config error for every command, not only
+  for `gibcert check`.
 - Stale TLSA records are removed through the provider that published them. If
   that provider is no longer configured and the record cannot be removed,
   gibcert logs a warning with the record to delete by hand and stops tracking

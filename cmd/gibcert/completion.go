@@ -59,6 +59,9 @@ _gibcert() {
     fi
 
     case ${words[1]} in
+    check)
+        COMPREPLY=($(compgen -W "--no-preflight" -- "$cur"))
+        ;;
     plan)
         COMPREPLY=($(compgen -W "--no-deploy" -- "$cur"))
         ;;
@@ -259,6 +262,9 @@ _gibcert() {
     case $state in
     args)
         case $words[1] in
+        check)
+            _arguments '--no-preflight[skip host preflight checks (ownership, webroot, onion keys)]'
+            ;;
         plan)
             _arguments '--no-deploy[omit deploy and hook actions]'
             ;;
@@ -687,6 +693,9 @@ complete -c gibcert -n __gibcert_no_subcommand -a list -d 'list configured certi
 complete -c gibcert -n __gibcert_no_subcommand -a show -d 'show certificate config and local status'
 complete -c gibcert -n __gibcert_no_subcommand -a import -d 'import accounts and certificates from another client or files'
 complete -c gibcert -n __gibcert_no_subcommand -a completion -d 'generate shell completion scripts'
+
+# check flags
+complete -c gibcert -n '__fish_seen_subcommand_from check' -l no-preflight -d 'skip host preflight checks'
 
 # plan flags
 complete -c gibcert -n '__fish_seen_subcommand_from plan' -l no-deploy -d 'omit deploy and hook actions'

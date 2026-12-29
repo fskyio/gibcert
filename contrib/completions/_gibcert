@@ -17,6 +17,9 @@ _gibcert() {
     case $state in
     args)
         case $words[1] in
+        check)
+            _arguments '--no-preflight[skip host preflight checks (ownership, webroot, onion keys)]'
+            ;;
         plan)
             _arguments '--no-deploy[omit deploy and hook actions]'
             ;;
