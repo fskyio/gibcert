@@ -329,12 +329,18 @@ Revoke an ACME certificate:
 gibcert revoke --reason key-compromise --yes example.com
 ```
 
-gibcert does not deploy a revoked certificate again. If it is still in the config, the next `renew` or `apply` replaces it, with a new key after `key-compromise`. To retire it instead, remove it from the config and run `gibcert delete --undeploy example.com`. See [`gibcert revoke`](cli-reference.md#gibcert-revoke---reason-reason---reissue---yes-certificate).
+gibcert does not deploy a revoked certificate again. If it is still in the config, the next `renew` or `apply` replaces it, with a new key after `key-compromise` or `--cert-key`. To retire it instead, remove it from the config and run `gibcert delete --undeploy example.com`. See [`gibcert revoke`](cli-reference.md#gibcert-revoke-flags-certificate).
 
 Revoke and immediately issue a replacement with a new key:
 
 ```sh
 gibcert revoke --reason key-compromise --reissue --yes example.com
+```
+
+If the ACME account is lost, or the certificate was imported without one, sign the request with the certificate key instead. The CA may then block that key for good, so prefer the account while it works:
+
+```sh
+gibcert revoke --cert-key --yes example.com
 ```
 
 Delete local certificate state:

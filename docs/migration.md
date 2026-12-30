@@ -27,6 +27,7 @@ client's state directory into gibcert's canonical state:
   private key, fullchain, and metadata that records the serial number,
   validity, expiry, and (when the account key was also imported) the linked
   account, so `gibcert revoke` and `gibcert prune` recognise the relationship.
+  Without the account, `gibcert revoke --cert-key` can still revoke them.
 
 Importing never modifies the source directory. It also never edits your
 configuration file: with `--print-config`, gibcert prints starter `account`

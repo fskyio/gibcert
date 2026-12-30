@@ -34,8 +34,9 @@ type fakeCA struct {
 	srv   *httptest.Server
 	reply func(w http.ResponseWriter)
 
-	mu    sync.Mutex
-	posts []string
+	mu          sync.Mutex
+	posts       []string
+	revocations int
 }
 
 func newFakeCA(t *testing.T, reply func(w http.ResponseWriter)) *fakeCA {
@@ -48,7 +49,12 @@ func newFakeCA(t *testing.T, reply func(w http.ResponseWriter)) *fakeCA {
 			w.Header().Set("Content-Type", "application/json")
 			u := ca.srv.URL
 			io.WriteString(w, `{"newNonce":"`+u+`/nonce","newAccount":"`+u+`/new-account","newOrder":"`+u+`/new-order","revokeCert":"`+u+`/revoke","keyChange":"`+u+`/key-change"}`)
-		case r.URL.Path == "/nonce", r.URL.Path == "/revoke":
+		case r.URL.Path == "/nonce":
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/revoke":
+			ca.mu.Lock()
+			ca.revocations++
+			ca.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		case strings.HasPrefix(r.URL.Path, "/acct/"):
 			ca.mu.Lock()
@@ -80,6 +86,12 @@ func (ca *fakeCA) accountPosts() []string {
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 	return append([]string(nil), ca.posts...)
+}
+
+func (ca *fakeCA) revocationCount() int {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	return ca.revocations
 }
 
 // saveLiveAccount stores an account registered at the fake CA, with a real key.

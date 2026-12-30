@@ -144,7 +144,7 @@ The new key is stored as `account.key.next` before the CA is contacted, and stay
 
 ### `gibcert account deactivate [--yes] <account>`
 
-Deactivate an ACME account at its CA, then delete its local state. This cannot be undone: the CA refuses every further request signed by the account key, and ACME has no way to reactivate an account. Certificates the account issued stay valid, but the account key can no longer revoke them.
+Deactivate an ACME account at its CA, then delete its local state. This cannot be undone: the CA refuses every further request signed by the account key, and ACME has no way to reactivate an account. Certificates the account issued stay valid, but the account key can no longer revoke them. Only [`gibcert revoke --cert-key`](#gibcert-revoke-flags-certificate) still can.
 
 The account is refused while anything still needs it: a declaration in the config, a configured certificate that issues through it as primary or failover issuer, or any stored certificate that records it, even an expired one. Remove it from the config and revoke or delete those certificates first; `gibcert prune --certs --accounts --deactivate` can do the deleting and the deactivation in one run. The CA is the ACME directory recorded when the account was registered, so accounts that are no longer in the config can be deactivated. For implicit accounts, pass `ca:<ca-name>`.
 
@@ -277,7 +277,7 @@ The command never installs files and never runs hooks. Exit status is `0` only i
 
 Remote target hosts run the standalone `gibcert-receive` binary over SSH rather than a subcommand of `gibcert`. See [Remote deploy](remote-deploy.md#gibcert-receive) and `gibcert-receive(1)`.
 
-### `gibcert revoke [--reason REASON] [--reissue] [--yes] <certificate>`
+### `gibcert revoke [flags] <certificate>`
 
 Revoke a stored ACME certificate at the CA.
 
@@ -288,7 +288,7 @@ A revoked certificate is never deployed again, neither by `apply` and `renew` no
 - **The certificate is still configured**: it is due. The next `renew` or `apply` issues and deploys a replacement, and tries again on every run until that succeeds. Pass `--reissue` to do it right away. Copies that are already deployed stay in place until then, because removing them would take the service down.
 - **You want to retire it**: remove it from the config, then run `gibcert delete --undeploy` to remove the local state and the deployed files. `gibcert delete --revoke --undeploy` does all of it in one step. `gibcert prune --certs` also deletes the state of revoked certificates that are not in the config, but not the deployed files.
 
-After a revocation for `key-compromise` the replacement always gets a new key, even with `key { reuse }`. For `tlsa` certificates this skips the pre-publish wait, like `issue --new-key`. After any other reason the usual key settings apply, unless `--reissue` is given.
+After a revocation for `key-compromise` or with `--cert-key` the replacement always gets a new key, even with `key { reuse }`. For `tlsa` certificates this skips the pre-publish wait, like `issue --new-key`. After any other reason the usual key settings apply, unless `--reissue` is given.
 
 If the CA reports that the certificate is already revoked, for example because the reply to an earlier attempt was lost, gibcert records the revocation and succeeds.
 
@@ -296,6 +296,9 @@ If the CA reports that the certificate is already revoked, for example because t
 | --- | --- |
 | `--reason REASON` | Revocation reason. Default is `unspecified`. |
 | `--reissue` | Issue and deploy a replacement after revocation. Uses a new certificate key. |
+| `--cert-key` | Sign the request with the certificate key instead of the ACME account. See below. |
+| `--ca NAME` | ACME CA profile that issued the certificate. Requires `--cert-key`. |
+| `--directory URL` | ACME directory that issued the certificate. Requires `--cert-key`, mutually exclusive with `--ca`. |
 | `--yes` | Approve revocation non-interactively. |
 
 Supported revocation reasons:
@@ -310,6 +313,21 @@ Supported revocation reasons:
 - `privilege-withdrawn`
 - `aa-compromise`
 
+CAs can refuse some of them. Let's Encrypt only accepts `unspecified`, `key-compromise`, `superseded`, and `cessation-of-operation`.
+
+#### Revoking without the account
+
+Normally the ACME account that issued a certificate revokes it. With `--cert-key` the request is signed with the private key of the certificate instead ([RFC 8555 section 7.6](https://datatracker.ietf.org/doc/html/rfc8555#section-7.6)), so it works if the account is lost, deactivated, or was never known, for example for an imported certificate:
+
+```sh
+gibcert import pem --name old --fullchain fullchain.pem --key privkey.pem
+gibcert revoke --cert-key --ca letsencrypt --reason key-compromise old
+```
+
+- **Only use it if you can give up the key.** The CA can treat the request as proof that the key is compromised, whatever `--reason` says. Let's Encrypt always records `keyCompromise`, never issues for that key again, and revokes other certificates that use it. If the account still works, revoke without `--cert-key`.
+- **The CA** is the one recorded with the certificate, unless `--ca` or `--directory` names another. If none is recorded, gibcert asks the CA that the config has for the certificate. A CA refuses certificates that it did not issue.
+- **The key** must be stored with the certificate and belong to it. gibcert checks this before it contacts the CA. RSA and ECDSA keys work. gibcert cannot sign ACME requests with ML-DSA keys.
+
 ### `gibcert delete [--undeploy] [--revoke] [--reason REASON] [--yes] <certificate>`
 
 Remove local certificate state. Optional flags can revoke the certificate first and remove previously deployed files.
@@ -317,7 +335,7 @@ Remove local certificate state. Optional flags can revoke the certificate first 
 | Flag | Description |
 | --- | --- |
 | `--undeploy` | Remove last deployed files when content still matches gibcert metadata. Files changed outside gibcert are skipped. |
-| `--revoke` | Revoke the ACME certificate before deleting local state. |
+| `--revoke` | Revoke the ACME certificate before deleting local state. This needs its account; without one, run `gibcert revoke --cert-key` first. |
 | `--reason REASON` | Revocation reason for `--revoke`. Default is `unspecified`. |
 | `--yes` | Approve deletion and revocation non-interactively. |
 

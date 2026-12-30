@@ -206,7 +206,7 @@ func cmdImportClient(p *paths.Paths, client string, args []string) int {
 		logError(fmt.Errorf("import: %w", err))
 		return 1
 	}
-	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
+	resolvedDir, err := resolveDirectoryFlags(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
 		return 2
@@ -295,7 +295,7 @@ func cmdImportAccount(p *paths.Paths, args []string) int {
 		logError(fmt.Errorf("import: %w", err))
 		return 1
 	}
-	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
+	resolvedDir, err := resolveDirectoryFlags(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
 		return 2
@@ -391,7 +391,7 @@ func cmdImportPEM(p *paths.Paths, subcmd string, args []string) int {
 		logError(fmt.Errorf("import: %w", err))
 		return 1
 	}
-	resolvedDir, err := resolveImportDirectory(cfg, caName, directory)
+	resolvedDir, err := resolveDirectoryFlags(cfg, caName, directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gibcert: %v\n", err)
 		return 2
@@ -427,7 +427,7 @@ func loadOptionalCfg(p *paths.Paths) (*config.Config, error) {
 	return loadCfg(p)
 }
 
-func resolveImportDirectory(cfg *config.Config, caName, directory string) (string, error) {
+func resolveDirectoryFlags(cfg *config.Config, caName, directory string) (string, error) {
 	if caName != "" && directory != "" {
 		return "", errors.New("--ca and --directory are mutually exclusive")
 	}

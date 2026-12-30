@@ -56,7 +56,7 @@ func (m Material) Check() error {
 	if err != nil {
 		return mismatch(err.Error())
 	}
-	if !samePublicKey(leaf.PublicKey, key.Public()) {
+	if !KeyMatchesCert(key, leaf) {
 		return mismatch("privkey.pem is not the key of cert.pem")
 	}
 	fullchain := DecodeCerts(m.Fullchain)
@@ -90,6 +90,11 @@ func (m Material) Leaf() (*x509.Certificate, error) {
 
 func containsDER(ders [][]byte, der []byte) bool {
 	return slices.ContainsFunc(ders, func(d []byte) bool { return bytes.Equal(d, der) })
+}
+
+// KeyMatchesCert reports whether key is the private key of cert.
+func KeyMatchesCert(key crypto.Signer, cert *x509.Certificate) bool {
+	return samePublicKey(cert.PublicKey, key.Public())
 }
 
 func samePublicKey(a, b crypto.PublicKey) bool {

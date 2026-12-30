@@ -31,8 +31,19 @@ _gibcert() {
     show)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         ;;
-    issue|revoke|delete)
+    issue|delete)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
+        ;;
+    revoke)
+        if [[ $prev == --reason ]]; then
+            COMPREPLY=($(compgen -W "unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise" -- "$cur"))
+        elif [[ $prev == --ca ]]; then
+            COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+        elif [[ $cur == -* ]]; then
+            COMPREPLY=($(compgen -W "--reason --reissue --cert-key --ca --directory --yes" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
+        fi
         ;;
     deploy)
         if [[ $prev == --host ]]; then

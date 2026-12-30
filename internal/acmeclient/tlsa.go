@@ -116,7 +116,7 @@ func fillTLSAMetaDefaults(meta *storage.CertMeta, defaults storage.CertMeta) {
 func describeLeaf(meta *storage.CertMeta, leaf *x509.Certificate) {
 	serial := leaf.SerialNumber.String()
 	if meta.SerialNumber != "" && meta.SerialNumber != serial {
-		meta.RevokedAt, meta.RevocationReason = nil, ""
+		meta.RevokedAt, meta.RevocationReason, meta.RetireKey = nil, "", false
 		meta.Profile, meta.CertificateURL, meta.ChainURL, meta.ValidForSeconds = nil, "", "", 0
 	}
 	// Names records what was requested for this leaf and lets the renewal

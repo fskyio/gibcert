@@ -17,6 +17,7 @@ package acmeclient
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -35,26 +36,72 @@ func Revoke(ctx context.Context, store *storage.Store, certName, accountName, di
 }
 
 func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accountName, directoryURL, reason string, httpClient *http.Client) error {
-	if err := store.RecoverCert(certName); err != nil {
+	cert, err := recoverLeafCert(store, certName)
+	if err != nil {
 		return err
 	}
 	client, err := loadExisting(ctx, store, accountName, directoryURL, httpClient)
 	if err != nil {
-		return err
+		return withCertKeyHint(certName, err)
 	}
-	cert, err := readLeafCert(store.CertPaths(certName).Cert)
+	if err := revokeAtCA(ctx, client.acme, client.account, cert, client.account.PrivateKey, reason); err != nil {
+		return withCertKeyHint(certName, err)
+	}
+	return recordRevocation(store, certName, accountName, directoryURL, reason, cert, false)
+}
+
+// RevokeWithCertKey revokes a stored certificate with a request signed by the
+// key of the certificate itself (RFC 8555 section 7.6). It does not use the ACME
+// account, which may be lost, deactivated or unknown.
+func RevokeWithCertKey(ctx context.Context, store *storage.Store, certName, directoryURL, reason string, httpClient *http.Client) error {
+	cert, err := recoverLeafCert(store, certName)
 	if err != nil {
 		return err
 	}
-	// A nil cert key revokes with the account key (RFC 8555 §7.6); internal/acme selects
-	// the account-key signing path when certKey == account.PrivateKey.
-	err = client.acme.RevokeCertificate(ctx, client.account, cert, client.account.PrivateKey, RevocationReason(reason))
+	key, err := storage.ReadKey(store.CertPaths(certName).Key)
+	if err != nil {
+		return fmt.Errorf("read certificate key: %w", err)
+	}
+	if !storage.KeyMatchesCert(key, cert) {
+		return fmt.Errorf("the stored privkey.pem of %s is not the key of its cert.pem and cannot revoke it", certName)
+	}
+	if err := revokeAtCA(ctx, newACMEClient(directoryURL, httpClient), acme.Account{}, cert, key, reason); err != nil {
+		return fmt.Errorf("%s: %w", directoryURL, err)
+	}
+	return recordRevocation(store, certName, "", directoryURL, reason, cert, true)
+}
+
+// withCertKeyHint points to RevokeWithCertKey if err is about the account.
+func withCertKeyHint(certName string, err error) error {
+	var prob acme.Problem
+	refused := errors.As(err, &prob) && (prob.Type == acme.ProblemTypeAccountDoesNotExist || prob.Type == acme.ProblemTypeUnauthorized)
+	if !refused && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return fmt.Errorf("%w (`gibcert revoke --cert-key %s` does not need the account)", err, certName)
+}
+
+func recoverLeafCert(store *storage.Store, certName string) (*x509.Certificate, error) {
+	if err := store.RecoverCert(certName); err != nil {
+		return nil, err
+	}
+	return readLeafCert(store.CertPaths(certName).Cert)
+}
+
+// revokeAtCA asks the CA to revoke cert. internal/acme signs for the account if
+// key is that of the account, and with the bare key otherwise.
+func revokeAtCA(ctx context.Context, client *acme.Client, account acme.Account, cert *x509.Certificate, key crypto.Signer, reason string) error {
+	err := client.RevokeCertificate(ctx, account, cert, key, RevocationReason(reason))
 	// An earlier attempt may have succeeded without being recorded, for example
 	// because its reply was lost. Record it now.
 	var prob acme.Problem
 	if err != nil && (!errors.As(err, &prob) || prob.Type != acme.ProblemTypeAlreadyRevoked) {
 		return fmt.Errorf("revoke certificate: %w", err)
 	}
+	return nil
+}
+
+func recordRevocation(store *storage.Store, certName, accountName, directoryURL, reason string, cert *x509.Certificate, retireKey bool) error {
 	meta, err := store.LoadCertMeta(certName)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -67,6 +114,8 @@ func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accou
 		}
 	}
 	describeLeaf(meta, cert)
+	// A retired key stays retired, whatever the reason of a later revocation.
+	meta.RetireKey = retireKey || meta.KeyRetired()
 	if meta.RevokedAt == nil {
 		now := time.Now().UTC()
 		meta.RevokedAt = &now

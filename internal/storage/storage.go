@@ -176,6 +176,7 @@ type CertMeta struct {
 	IssuedAt         time.Time           `json:"issued_at"`
 	RevokedAt        *time.Time          `json:"revoked_at,omitempty"`
 	RevocationReason string              `json:"revocation_reason,omitempty"`
+	RetireKey        bool                `json:"retire_key,omitempty"` // see KeyRetired
 	Deploys          []CertDeployMeta    `json:"deploys,omitempty"`
 	DeployFailures   []CertDeployFailure `json:"deploy_failures,omitempty"`
 	TLSA             *CertTLSAMeta       `json:"tlsa,omitempty"`
@@ -206,6 +207,14 @@ type CertMeta struct {
 // to be about whichever certificate is stored.
 func (m *CertMeta) Revoked(serial string) bool {
 	return m != nil && m.RevokedAt != nil && (m.SerialNumber == "" || m.SerialNumber == serial)
+}
+
+// KeyRetired reports whether the replacement of the revoked certificate that m
+// describes must not use its key again. That is the case after a revocation for
+// key compromise, and after one that was signed with the key itself: CAs take
+// that for a compromise too, whatever reason was given, and block the key.
+func (m *CertMeta) KeyRetired() bool {
+	return m.RevokedAt != nil && (m.RetireKey || m.RevocationReason == "key-compromise")
 }
 
 // CertOptionalAlternate is a certificate chain the CA makes available some time

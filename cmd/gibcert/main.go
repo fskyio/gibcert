@@ -109,6 +109,9 @@ deploy flags:
 revoke flags:
   --reason REASON       revocation reason (default: unspecified)
   --reissue             issue and deploy a replacement after revocation
+  --cert-key            sign with the certificate key instead of the ACME account
+  --ca NAME             with --cert-key, ACME CA profile that issued the certificate
+  --directory URL       with --cert-key, ACME directory that issued the certificate
   --yes                 approve revocation non-interactively
 
 delete flags:
@@ -309,7 +312,7 @@ func cmdHelp(args []string) int {
 	case "host":
 		fmt.Println("usage: gibcert host test [NAME...]")
 	case "revoke":
-		fmt.Println("usage: gibcert revoke [--reason REASON] [--reissue] [--yes] <certificate>")
+		fmt.Println(revokeUsage)
 	case "delete":
 		fmt.Println("usage: gibcert delete [--undeploy] [--revoke] [--reason REASON] [--yes] <certificate>")
 	case "rename":
@@ -1971,10 +1974,11 @@ func acmeAccountOptions(account *config.Account) acmeclient.AccountOptions {
 }
 
 // issueConfiguredCert issues cert from its configured issuers. A certificate
-// revoked for key compromise always gets a new key, however often it takes to
-// replace it: neither key reuse nor TLSA rotation may bring the old one back.
+// whose key was retired by its revocation always gets a new key, however often
+// it takes to replace it: neither key reuse nor TLSA rotation may bring the old
+// one back.
 func issueConfiguredCert(ctx context.Context, store *storage.Store, cfg *config.Config, cert *config.Certificate, clients map[string]*acmeClientEntry, opts acmeclient.IssueOptions) error {
-	if meta, err := store.LoadCertMeta(cert.Name); err == nil && meta.RevokedAt != nil && meta.RevocationReason == "key-compromise" {
+	if meta, err := store.LoadCertMeta(cert.Name); err == nil && meta.KeyRetired() {
 		opts.NewKey = true
 	}
 	if ca, ok, err := config.LocalCAForCertificate(cfg, cert); err != nil {
@@ -2236,8 +2240,8 @@ type certIdentity struct {
 
 func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) (certIdentity, error) {
 	if meta, err := store.LoadCertMeta(name); err == nil {
-		if meta.IssuerType == "local" || strings.HasPrefix(meta.Directory, "local:") {
-			return certIdentity{}, fmt.Errorf("certificate %q was issued by local ca %q and cannot be revoked via ACME", name, meta.CA)
+		if err := refuseLocallyIssued(name, meta); err != nil {
+			return certIdentity{}, err
 		}
 		id := certIdentity{account: meta.Account, directory: meta.Directory}
 		if id.account != "" && id.directory != "" {
@@ -2264,7 +2268,7 @@ func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) 
 			}
 			return id, nil
 		}
-		return certIdentity{}, fmt.Errorf("certificate %q metadata is missing account or directory", name)
+		return certIdentity{}, fmt.Errorf("certificate %q metadata is missing account or directory (`gibcert revoke --cert-key %s` does not need the account)", name, name)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return certIdentity{}, err
 	}
@@ -2286,6 +2290,43 @@ func resolveCertIdentity(cfg *config.Config, store *storage.Store, name string) 
 		return certIdentity{}, err
 	}
 	return certIdentity{account: account.Name, directory: account.Directory, proxy: account.Proxy}, nil
+}
+
+// resolveCertKeyIdentity finds the CA for a revocation that is signed with the
+// certificate key. That needs no account, so the recorded directory is enough.
+// issuedBy overrides it if set. If neither is known, the configured CA is asked,
+// which refuses a certificate that it did not issue.
+func resolveCertKeyIdentity(cfg *config.Config, store *storage.Store, name, issuedBy string) (certIdentity, error) {
+	meta, err := store.LoadCertMeta(name)
+	if errors.Is(err, os.ErrNotExist) {
+		meta = &storage.CertMeta{}
+	} else if err != nil {
+		return certIdentity{}, err
+	}
+	if err := refuseLocallyIssued(name, meta); err != nil {
+		return certIdentity{}, err
+	}
+	if issuedBy == "" {
+		issuedBy = meta.Directory
+	}
+	if issuedBy != "" {
+		return certIdentity{account: meta.Account, directory: issuedBy, proxy: proxyForAccount(cfg, meta.Account, issuedBy)}, nil
+	}
+	if cfg != nil {
+		if cert, err := findCert(cfg, name); err == nil {
+			if account, err := config.ACMEAccountForCertificate(cfg, cert); err == nil {
+				return certIdentity{account: account.Name, directory: account.Directory, proxy: account.Proxy}, nil
+			}
+		}
+	}
+	return certIdentity{}, fmt.Errorf("the CA that issued certificate %q is not recorded; name it with --ca or --directory", name)
+}
+
+func refuseLocallyIssued(name string, meta *storage.CertMeta) error {
+	if meta.IssuerType == "local" || strings.HasPrefix(meta.Directory, "local:") {
+		return fmt.Errorf("certificate %q was issued by local ca %q and cannot be revoked via ACME", name, meta.CA)
+	}
+	return nil
 }
 
 func acmeHTTPClient(proxyURL string) (*http.Client, error) {
@@ -2327,23 +2368,35 @@ func redactProxyURL(raw string) string {
 	return u.Redacted()
 }
 
+const revokeUsage = "usage: gibcert revoke [--reason REASON] [--reissue] [--cert-key [--ca NAME | --directory URL]] [--yes] <certificate>"
+
 func cmdRevoke(p *paths.Paths, args []string) int {
 	fs := flag.NewFlagSet("revoke", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gibcert revoke [--reason REASON] [--reissue] [--yes] <certificate>")
+		fmt.Fprintln(os.Stderr, revokeUsage)
 	}
 	reason := "unspecified"
 	reissue := false
+	certKey := false
+	caName := ""
+	directory := ""
 	yes := false
 	fs.StringVar(&reason, "reason", reason, "revocation reason")
 	fs.BoolVar(&reissue, "reissue", false, "issue and deploy a replacement")
+	fs.BoolVar(&certKey, "cert-key", false, "sign with the certificate key instead of the ACME account")
+	fs.StringVar(&caName, "ca", "", "with --cert-key, ACME CA profile that issued the certificate")
+	fs.StringVar(&directory, "directory", "", "with --cert-key, ACME directory that issued the certificate")
 	fs.BoolVar(&yes, "yes", false, "approve revocation")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: gibcert revoke [--reason REASON] [--reissue] [--yes] <certificate>")
+		fmt.Fprintln(os.Stderr, revokeUsage)
+		return 2
+	}
+	if !certKey && (caName != "" || directory != "") {
+		logErrorMessage("--ca and --directory require --cert-key; an account can only revoke at its own CA")
 		return 2
 	}
 	if !acmeclient.KnownRevocationReason(reason) {
@@ -2361,6 +2414,14 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		logError(cfgErr)
 		return 1
 	}
+	issuedBy, err := resolveDirectoryFlags(cfg, caName, directory)
+	if err != nil {
+		if cfgErr != nil {
+			err = fmt.Errorf("%w; config load also failed: %v", err, cfgErr)
+		}
+		logError(err)
+		return 2
+	}
 	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
@@ -2373,7 +2434,12 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 	}
 	defer lk.Release()
 
-	id, err := resolveCertIdentity(cfg, store, name)
+	var id certIdentity
+	if certKey {
+		id, err = resolveCertKeyIdentity(cfg, store, name, issuedBy)
+	} else {
+		id, err = resolveCertIdentity(cfg, store, name)
+	}
 	if err != nil {
 		if cfgErr != nil {
 			err = fmt.Errorf("%w; config load also failed: %v", err, cfgErr)
@@ -2382,7 +2448,11 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		return 1
 	}
 	if !yes {
-		ok, err := confirmYesNo(os.Stdin, os.Stdout, fmt.Sprintf("Revoke certificate %s? [y/N] ", name))
+		prompt := fmt.Sprintf("Revoke certificate %s? [y/N] ", name)
+		if certKey {
+			prompt = fmt.Sprintf("Revoke certificate %s at %s with its own key? The CA may block the key for good and revoke every other certificate that uses it. [y/N] ", name, id.directory)
+		}
+		ok, err := confirmYesNo(os.Stdin, os.Stdout, prompt)
 		if err != nil {
 			logError(err)
 			return 1
@@ -2400,7 +2470,12 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	if err := acmeclient.RevokeWithClient(ctx, store, name, id.account, id.directory, reason, httpClient); err != nil {
+	if certKey {
+		err = acmeclient.RevokeWithCertKey(ctx, store, name, id.directory, reason, httpClient)
+	} else {
+		err = acmeclient.RevokeWithClient(ctx, store, name, id.account, id.directory, reason, httpClient)
+	}
+	if err != nil {
 		logError(err)
 		return 1
 	}

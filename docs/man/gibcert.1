@@ -146,7 +146,8 @@ use the account settle it the same way.
 .B account deactivate [\fB\-\-yes\fR] \fIACCOUNT\fR
 Deactivate an ACME account at its CA, then delete its local state. This cannot
 be undone: the CA refuses every further request signed by the account key, so
-the key can no longer revoke certificates the account issued. Refused while the
+the key can no longer revoke certificates the account issued; only
+\fBrevoke \-\-cert\-key\fR still can. Refused while the
 config or any stored certificate still needs the account. The CA is the ACME
 directory recorded when the account was registered. Local state is deleted only
 after the CA reports the account as deactivated; on any other reply it is kept.
@@ -246,13 +247,21 @@ existing parent. Permission failures print an example setup for an unprivileged
 deploy user. Exits 0 only if everything is ok, otherwise 1. See
 .IR docs/remote\-deploy.md .
 .TP
-.B revoke [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-reissue\fR] [\fB\-\-yes\fR] \fICERTIFICATE\fR
+.B revoke [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-reissue\fR] [\fB\-\-cert\-key\fR [\fB\-\-ca\fR \fINAME\fR | \fB\-\-directory\fR \fIURL\fR]] [\fB\-\-yes\fR] \fICERTIFICATE\fR
 Revoke a stored ACME certificate at the CA. \fB\-\-reissue\fR issues and
 deploys a replacement with a new key. A revoked certificate is not deployed
 again. If it is still configured, it is due, and the next renew or apply
 replaces it; deployed copies stay in place until then. After a revocation for
-key\-compromise the replacement always gets a new key. To retire a certificate,
-remove it from the config and use delete \-\-undeploy.
+key\-compromise or with \fB\-\-cert\-key\fR the replacement always gets a new
+key. To retire a certificate, remove it from the config and use delete
+\-\-undeploy.
+.IP
+\fB\-\-cert\-key\fR signs the request with the stored RSA or ECDSA key of the
+certificate instead of the ACME account, which may be lost, deactivated, or
+unknown. The CA can take this as proof that the key is compromised, whatever the
+reason says: it may block the key for good and revoke other certificates that use
+it. The CA is the recorded one, or else the configured one, unless
+\fB\-\-ca\fR or \fB\-\-directory\fR names it.
 .TP
 .B delete [\fB\-\-undeploy\fR] [\fB\-\-revoke\fR] [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-yes\fR] \fICERTIFICATE\fR
 Remove local certificate state. \fB\-\-undeploy\fR removes previously deployed
@@ -347,7 +356,7 @@ request, does not change the exit status.
 .SH REVOCATION REASONS
 Supported revocation reasons are unspecified, key-compromise, ca-compromise,
 affiliation-changed, superseded, cessation-of-operation, certificate-hold,
-privilege-withdrawn, and aa-compromise.
+privilege-withdrawn, and aa-compromise. CAs can refuse some of them.
 .SH FILES
 .TP
 .I /etc/gibcert/gibcert.scfg

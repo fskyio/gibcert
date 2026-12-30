@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directive `credential-list` installs both forms with their trust anchor
   properties in one file, for TLS servers that support trust anchor IDs. Remote
   hosts need an updated `gibcert-receive` to use it.
+- `gibcert revoke --cert-key` signs the request with the certificate key instead
+  of the ACME account, for certificates whose account is lost, deactivated, or
+  unknown, such as imported ones. `--ca` or `--directory` names the CA if it is
+  not recorded. The replacement always gets a new key, because CAs may block the
+  old one.
 
 ### Changed
 - `gibcert import <client> <path>` now imports both ACME accounts and

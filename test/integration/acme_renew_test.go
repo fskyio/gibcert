@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -258,6 +259,99 @@ certificate web {
 		t.Fatal("returning to the default chain replaced the certificate")
 	}
 	settled()
+}
+
+// revocation returns the status Pebble has for a certificate, and the reason
+// code of its revocation.
+func (p *pebbleInstance) revocation(t *testing.T, leaf *x509.Certificate) (status string, reason int) {
+	t.Helper()
+	resp, err := p.HTTPClient.Get(p.MgmtURL + "/cert-status-by-serial/" + leaf.SerialNumber.Text(16))
+	if err != nil {
+		t.Fatalf("fetch Pebble certificate status: %v", err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Status string
+		Reason int
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("fetch Pebble certificate status: %s: %v", resp.Status, err)
+	}
+	return body.Status, body.Reason
+}
+
+// The key of a certificate can revoke it if the account is lost, or was never
+// known because only the certificate was imported.
+func TestPebbleRevokeWithCertKey(t *testing.T) {
+	chall := startChallTestSrv(t)
+	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr})
+	roots := pebble.RootCertPool(t)
+
+	work := t.TempDir()
+	stateDir := filepath.Join(work, "state")
+	var cfg strings.Builder
+	fmt.Fprintf(&cfg, "ca pebble {\n\tdirectory %q\n}\n", pebble.DirectoryURL)
+	for name, key := range map[string]string{"ecdsa": "type ecdsa", "rsa": "type rsa\n\t\tbits 2048"} {
+		fmt.Fprintf(&cfg, `
+certificate %[1]s {
+	ca pebble
+	names %[1]s.example.test
+	key {
+		%[2]s
+		reuse
+	}
+	challenge http-01 {
+		listen "127.0.0.1:%[3]d"
+	}
+}
+`, name, key, pebble.HTTPPort)
+	}
+	cfgPath := writeFile(t, filepath.Join(work, "gibcert.scfg"), cfg.String())
+	args := func(state string, args ...string) []string {
+		return append([]string{"--config", cfgPath, "--state-dir", state}, args...)
+	}
+	stored := func(name, file string) string { return filepath.Join(stateDir, "certs", name, file) }
+	mustGibcert(t, pebble.Env(), args(stateDir, "apply", "--yes")...)
+	ecdsaLeaf := verifyFullchainPEM(t, stored("ecdsa", "fullchain.pem"), []string{"ecdsa.example.test"}, roots)
+	rsaLeaf := verifyFullchainPEM(t, stored("rsa", "fullchain.pem"), []string{"rsa.example.test"}, roots)
+
+	// Without its key, the account cannot revoke. The certificate still can,
+	// and is replaced with a new key by a new account.
+	if err := os.RemoveAll(filepath.Join(stateDir, "accounts")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGibcert(t, pebble.Env(), args(stateDir, "revoke", "--yes", "ecdsa")...); err == nil || !strings.Contains(out, "gibcert revoke --cert-key ecdsa") {
+		t.Fatalf("revoke without an account: %v\n%s", err, out)
+	}
+	oldKey := readFile(t, stored("ecdsa", "privkey.pem"))
+	mustGibcert(t, pebble.Env(), args(stateDir, "revoke", "--cert-key", "--reason", "superseded", "--yes", "ecdsa")...)
+	if status, reason := pebble.revocation(t, ecdsaLeaf); status != "Revoked" || reason != 4 {
+		t.Fatalf("Pebble has the certificate as %s, reason %d", status, reason)
+	}
+	mustGibcert(t, pebble.Env(), args(stateDir, "renew", "--no-jitter")...)
+	if leaf := verifyFullchainPEM(t, stored("ecdsa", "fullchain.pem"), []string{"ecdsa.example.test"}, roots); leaf.SerialNumber.Cmp(ecdsaLeaf.SerialNumber) == 0 {
+		t.Fatal("renew kept the revoked certificate")
+	}
+	if bytes.Equal(readFile(t, stored("ecdsa", "privkey.pem")), oldKey) {
+		t.Fatal("the replacement reuses the key that signed the revocation")
+	}
+
+	// Imported on another machine that has neither the config nor the account.
+	imported := filepath.Join(work, "imported")
+	noConfig := func(args ...string) []string {
+		return append([]string{"--config", filepath.Join(work, "missing.scfg"), "--state-dir", imported}, args...)
+	}
+	mustGibcert(t, pebble.Env(), noConfig("import", "pem", "--name", "old", "--fullchain", stored("rsa", "fullchain.pem"), "--key", stored("rsa", "privkey.pem"))...)
+	if out, err := runGibcert(t, pebble.Env(), noConfig("revoke", "--cert-key", "--yes", "old")...); err == nil || !strings.Contains(out, "--directory") {
+		t.Fatalf("revoke without a known CA: %v\n%s", err, out)
+	}
+	if status, _ := pebble.revocation(t, rsaLeaf); status != "Valid" {
+		t.Fatalf("Pebble has the certificate as %s before its revocation", status)
+	}
+	mustGibcert(t, pebble.Env(), noConfig("revoke", "--cert-key", "--directory", pebble.DirectoryURL, "--reason", "key-compromise", "--yes", "old")...)
+	if status, reason := pebble.revocation(t, rsaLeaf); status != "Revoked" || reason != 1 {
+		t.Fatalf("Pebble has the certificate as %s, reason %d", status, reason)
+	}
 }
 
 func TestPebbleFailoverWhenPrimaryCARefusesOrder(t *testing.T) {

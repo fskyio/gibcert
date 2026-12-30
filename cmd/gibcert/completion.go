@@ -74,8 +74,19 @@ _gibcert() {
     show)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
         ;;
-    issue|revoke|delete)
+    issue|delete)
         COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
+        ;;
+    revoke)
+        if [[ $prev == --reason ]]; then
+            COMPREPLY=($(compgen -W "unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise" -- "$cur"))
+        elif [[ $prev == --ca ]]; then
+            COMPREPLY=($(compgen -W "$(gibcert __complete cas 2>/dev/null)" -- "$cur"))
+        elif [[ $cur == -* ]]; then
+            COMPREPLY=($(compgen -W "--reason --reissue --cert-key --ca --directory --yes" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "$(gibcert __complete certs 2>/dev/null)" -- "$cur"))
+        fi
         ;;
     deploy)
         if [[ $prev == --host ]]; then
@@ -332,6 +343,9 @@ _gibcert() {
             _arguments \
                 '--reason[revocation reason]:reason:(unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise)' \
                 '--reissue[issue and deploy a replacement]' \
+                '--cert-key[sign with the certificate key instead of the ACME account]' \
+                '--ca[with --cert-key, ACME CA profile that issued the certificate]:ca:_gibcert_cas' \
+                '--directory[with --cert-key, ACME directory that issued the certificate]:url' \
                 '--yes[approve revocation]' \
                 '1: :_gibcert_certs'
             ;;
@@ -775,6 +789,9 @@ complete -c gibcert -n '__fish_seen_subcommand_from host; and __fish_seen_subcom
 # revoke flags and cert arg
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l reason -d 'revocation reason' -r
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l reissue -d 'issue and deploy a replacement'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l cert-key -d 'sign with the certificate key instead of the ACME account'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l ca -d 'with --cert-key, ACME CA profile that issued the certificate' -x -a '(__gibcert_cas)'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l directory -d 'with --cert-key, ACME directory that issued the certificate' -r
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l yes -d 'approve revocation'
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -a '(__gibcert_certs)'
 

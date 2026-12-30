@@ -136,6 +136,9 @@ complete -c gibcert -n '__fish_seen_subcommand_from host; and __fish_seen_subcom
 # revoke flags and cert arg
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l reason -d 'revocation reason' -r
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l reissue -d 'issue and deploy a replacement'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l cert-key -d 'sign with the certificate key instead of the ACME account'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l ca -d 'with --cert-key, ACME CA profile that issued the certificate' -x -a '(__gibcert_cas)'
+complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l directory -d 'with --cert-key, ACME directory that issued the certificate' -r
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -l yes -d 'approve revocation'
 complete -c gibcert -n '__fish_seen_subcommand_from revoke' -a '(__gibcert_certs)'
 

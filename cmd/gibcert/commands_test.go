@@ -254,8 +254,15 @@ func TestRevokedCertificateIsReplaced(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
-	for _, reason := range []string{"superseded", "key-compromise"} {
-		t.Run(reason, func(t *testing.T) {
+	for _, tt := range []struct {
+		name, reason string
+		certKey      bool // signed the revocation
+	}{
+		{"superseded", "superseded", false},
+		{"key-compromise", "key-compromise", false},
+		{"superseded by certificate key", "superseded", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			chain, key := filepath.Join(dir, "deploy", "fullchain.pem"), filepath.Join(dir, "deploy", "privkey.pem")
 			p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
@@ -307,7 +314,7 @@ certificate example.com {
 				t.Fatal(err)
 			}
 			now := time.Now()
-			meta.RevokedAt, meta.RevocationReason = &now, reason
+			meta.RevokedAt, meta.RevocationReason, meta.RetireKey = &now, tt.reason, tt.certKey
 			if err := store.SaveCertMeta("example.com", *meta); err != nil {
 				t.Fatal(err)
 			}
@@ -337,8 +344,8 @@ certificate example.com {
 			if after[0] == before[0] {
 				t.Fatal("renew did not replace the revoked certificate")
 			}
-			if reused := after[1] == before[1]; reused != (reason != "key-compromise") {
-				t.Fatalf("key reused = %v after revocation for %s", reused, reason)
+			if reused := after[1] == before[1]; reused != (tt.name == "superseded") {
+				t.Fatalf("key reused = %v", reused)
 			}
 			run(0, "no changes", cmdPlan)
 			run(0, "", cmdRenew, "--no-jitter")
@@ -475,6 +482,90 @@ certificate example.com {
 	out, errOut, code = captureCommand(t, func() int { return cmdPlan(p, nil) })
 	if code != 0 || !strings.Contains(out, "certificate example.com: renew (certificate revoked)") {
 		t.Fatalf("plan got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+// An imported certificate has no account that could revoke it. Its own key can,
+// at the CA that is recorded, named, or configured, in this order.
+func TestRevokeWithCertKeyFindsTheCA(t *testing.T) {
+	ca := newFakeCA(t, nil)
+	directory := ca.srv.URL + "/directory"
+	other := newFakeCA(t, nil).srv.URL + "/directory"
+
+	for _, tt := range []struct {
+		name       string
+		meta       storage.CertMeta
+		configured string // directory of the configured CA, if any
+		args       []string
+		code       int
+		want       string
+	}{
+		{"account needed", storage.CertMeta{}, "", nil, 1, "gibcert revoke --cert-key example.com"},
+		{"account not stored", storage.CertMeta{Account: "lost", Directory: directory}, "", nil, 1, "gibcert revoke --cert-key example.com"},
+		{"recorded", storage.CertMeta{Account: "lost", Directory: directory}, "", []string{"--cert-key"}, 0, "revoked (unspecified)"},
+		{"recorded, not configured", storage.CertMeta{Directory: directory}, other, []string{"--cert-key"}, 0, "revoked"},
+		{"directory flag", storage.CertMeta{}, "", []string{"--cert-key", "--directory", directory}, 0, "revoked"},
+		{"directory flag over recorded", storage.CertMeta{Directory: other}, "", []string{"--cert-key", "--directory", directory}, 0, "revoked"},
+		{"ca flag", storage.CertMeta{}, directory, []string{"--cert-key", "--ca", "test"}, 0, "revoked"},
+		{"configured", storage.CertMeta{}, directory, []string{"--cert-key"}, 0, "revoked"},
+		{"unknown", storage.CertMeta{}, "", []string{"--cert-key"}, 1, "name it with --ca or --directory"},
+		{"local", storage.CertMeta{IssuerType: "local", CA: "dev", Directory: "local:dev"}, "", []string{"--cert-key", "--directory", directory}, 1, "cannot be revoked via ACME"},
+		{"unknown ca", storage.CertMeta{}, directory, []string{"--cert-key", "--ca", "nope"}, 2, "unknown ca"},
+		{"both flags", storage.CertMeta{}, directory, []string{"--cert-key", "--ca", "test", "--directory", directory}, 2, "mutually exclusive"},
+		{"ca flag with account", storage.CertMeta{Account: "lost", Directory: directory}, directory, []string{"--ca", "test"}, 2, "require --cert-key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+			if tt.configured != "" {
+				if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+ca test {
+  type acme
+  directory %s
+}
+certificate example.com {
+  ca test
+  names example.com
+  challenge http-01 {
+    webroot %s
+  }
+}
+`, tt.configured, dir)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := storage.New(p.State)
+			leaf, key := makeTestLeafAndKeyPEM(t, []string{"example.com"})
+			tt.meta.Name = "example.com"
+			if _, err := store.CommitCert("example.com", storage.CertGeneration{
+				Material: storage.Material{Cert: leaf, Fullchain: leaf, Key: key},
+				Meta:     tt.meta,
+			}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+
+			before := ca.revocationCount()
+			out, errOut, code := captureCommand(t, func() int {
+				return cmdRevoke(p, append(tt.args, "--yes", "example.com"))
+			})
+			if code != tt.code || !strings.Contains(out+errOut, tt.want) {
+				t.Fatalf("code=%d, want %d with %q; stdout=%q stderr=%q", code, tt.code, tt.want, out, errOut)
+			}
+			revoked := code == 0
+			if asked := ca.revocationCount() != before; asked != revoked {
+				t.Fatalf("exit %d, but asked the CA to revoke = %v", code, asked)
+			}
+			meta, err := store.LoadCertMeta("example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (meta.RevokedAt != nil) != revoked || meta.KeyRetired() != revoked {
+				t.Fatalf("metadata after exit %d: %+v", code, meta)
+			}
+			if meta.Account != tt.meta.Account {
+				t.Fatalf("account got %q, want %q", meta.Account, tt.meta.Account)
+			}
+		})
 	}
 }
 

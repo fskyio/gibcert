@@ -87,6 +87,9 @@ _gibcert() {
             _arguments \
                 '--reason[revocation reason]:reason:(unspecified key-compromise ca-compromise affiliation-changed superseded cessation-of-operation certificate-hold privilege-withdrawn aa-compromise)' \
                 '--reissue[issue and deploy a replacement]' \
+                '--cert-key[sign with the certificate key instead of the ACME account]' \
+                '--ca[with --cert-key, ACME CA profile that issued the certificate]:ca:_gibcert_cas' \
+                '--directory[with --cert-key, ACME directory that issued the certificate]:url' \
                 '--yes[approve revocation]' \
                 '1: :_gibcert_certs'
             ;;
