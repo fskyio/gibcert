@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -154,16 +155,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		}
 		ids = append(ids, acme.Identifier{Type: idType, Value: name})
 	}
-	profile := cert.Profile
-	if profile == "" {
-		caName := opts.CAName
-		if caName == "" {
-			caName = cert.CA
-		}
-		if ca := findCAProfile(cfg, caName); ca != nil {
-			profile = ca.Profile
-		}
-	}
+	profile := config.EffectiveProfile(cfg, cert, opts.CAName)
 	if profile != "" {
 		fmt.Fprintf(out, "  requesting profile: %s\n", profile)
 	}
@@ -420,11 +412,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		NotBefore:    leaf.NotBefore,
 		NotAfter:     leaf.NotAfter,
 		IssuedAt:     time.Now().UTC(),
-	}
-	// These are usually not available for a while, so `renew` fetches them
-	// instead of delaying this certificate.
-	for _, url := range selected.OptionalAlternates {
-		meta.OptionalAlternates = append(meta.OptionalAlternates, storage.CertOptionalAlternate{URL: url})
+		Profile:      &profile,
 	}
 	if existing, err := store.LoadCertMeta(cert.Name); err == nil {
 		meta.Deploys = existing.Deploys
@@ -436,16 +424,9 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	if err != nil {
 		return fmt.Errorf("encode privkey: %w", err)
 	}
-	archivedKey, err := store.CommitCert(cert.Name, storage.CertGeneration{
-		Material: storage.Material{
-			Cert:           storage.EncodeCerts(chain[0]),
-			Chain:          storage.EncodeCerts(chain[1:]...),
-			Fullchain:      storage.EncodeCerts(chain...),
-			CredentialList: credentialPath(selected.Properties, chain, leaf),
-			Key:            keyPEM,
-		},
-		Meta: meta,
-	}, time.Now())
+	generation := newGeneration(meta, order.Certificate, selected, chain, leaf, keyPEM)
+	meta = generation.Meta
+	archivedKey, err := store.CommitCert(cert.Name, generation, time.Now())
 	if err != nil {
 		return &PostIssueError{Err: fmt.Errorf("store certificate: %w", err)}
 	}
@@ -469,6 +450,79 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	}
 
 	fmt.Fprintf(out, "stored:\n  %s\n  %s\n  %s\n  %s\n  %s\n", paths.Cert, paths.Chain, paths.Fullchain, paths.CredentialList, paths.Key)
+	return nil
+}
+
+// newGeneration returns what to store for a certificate with the selected one
+// of the chains that the CA offers at certURL.
+func newGeneration(meta storage.CertMeta, certURL string, selected acme.Certificate, chain [][]byte, leaf *x509.Certificate, keyPEM []byte) storage.CertGeneration {
+	meta.CertificateURL = certURL
+	meta.ChainURL = selected.URL
+	// These are usually not available for a while, so `renew` fetches them
+	// instead of delaying this certificate.
+	meta.OptionalAlternates = nil
+	for _, url := range selected.OptionalAlternates {
+		meta.OptionalAlternates = append(meta.OptionalAlternates, storage.CertOptionalAlternate{URL: url})
+	}
+	return storage.CertGeneration{
+		Material: storage.Material{
+			Cert:           storage.EncodeCerts(chain[0]),
+			Chain:          storage.EncodeCerts(chain[1:]...),
+			Fullchain:      storage.EncodeCerts(chain...),
+			CredentialList: credentialPath(selected.Properties, chain, leaf),
+			Key:            keyPEM,
+		},
+		Meta: meta,
+	}
+}
+
+// ReselectChain stores the chain that the current configuration prefers for an
+// already issued certificate. It downloads the chains the CA offers for it
+// again, without a new order, and changes neither the certificate nor its key.
+// On failure the stored chain is kept. The caller holds the state lock.
+func ReselectChain(ctx context.Context, store *storage.Store, cert *config.Certificate, httpClient *http.Client, out io.Writer) error {
+	if err := store.RecoverCert(cert.Name); err != nil {
+		return err
+	}
+	meta, err := store.LoadCertMeta(cert.Name)
+	if err != nil {
+		return fmt.Errorf("load cert metadata: %w", err)
+	}
+	stored, err := store.ReadCertMaterial(cert.Name)
+	if err != nil {
+		return err
+	}
+	storedLeaf, err := stored.Leaf()
+	if err != nil {
+		return err
+	}
+	key, err := storage.ReadKey(store.CertPaths(cert.Name).Key)
+	if err != nil {
+		return fmt.Errorf("read privkey: %w", err)
+	}
+	client, err := loadExisting(ctx, store, meta.Account, meta.Directory, httpClient)
+	if err != nil {
+		return err
+	}
+	chains, err := client.acme.GetCertificateChain(ctx, client.account, meta.CertificateURL)
+	if err != nil {
+		return fmt.Errorf("download certificate chain: %w; if the CA no longer offers it, `gibcert issue %s` gets a new certificate", err, cert.Name)
+	}
+	selected, chain, err := selectChain(chains, cert.PreferredChain)
+	if err != nil {
+		return fmt.Errorf("preferred-chain %q: %w", cert.PreferredChain, err)
+	}
+	leaf, err := validateIssuedChain(chain, key, meta.Names, time.Now())
+	if err != nil {
+		return fmt.Errorf("validate certificate chain: %w", err)
+	}
+	if !leaf.Equal(storedLeaf) {
+		return errors.New("the CA returned a chain for another certificate")
+	}
+	if _, err := store.CommitCert(cert.Name, newGeneration(*meta, meta.CertificateURL, selected, chain, leaf, stored.Key), time.Now()); err != nil {
+		return fmt.Errorf("store certificate chain: %w", err)
+	}
+	fmt.Fprintf(out, "%s: stored the chain from %s\n", cert.Name, selected.URL)
 	return nil
 }
 
@@ -555,7 +609,7 @@ func selectChain(chains []acme.Certificate, preferred string) (acme.Certificate,
 		if err != nil {
 			return acme.Certificate{}, nil, err
 		}
-		if preferred == "" || chainMatchesPreferred(der, preferred) {
+		if preferred == "" || renew.ChainMatches(der, preferred) {
 			return ch, der, nil
 		}
 	}
@@ -580,27 +634,6 @@ func pemChainToDER(chainPEM []byte) ([][]byte, error) {
 		return nil, fmt.Errorf("chain contained no certificates")
 	}
 	return ders, nil
-}
-
-func chainMatchesPreferred(chain [][]byte, preferred string) bool {
-	if len(chain) == 0 {
-		return false
-	}
-	cert, err := x509.ParseCertificate(chain[len(chain)-1])
-	if err != nil {
-		return false
-	}
-	for _, name := range []string{
-		cert.Subject.CommonName,
-		cert.Subject.String(),
-		cert.Issuer.CommonName,
-		cert.Issuer.String(),
-	} {
-		if name == preferred {
-			return true
-		}
-	}
-	return false
 }
 
 func findProvider(cfg *config.Config, name string) *config.Provider {

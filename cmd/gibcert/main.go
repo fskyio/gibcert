@@ -1350,16 +1350,23 @@ func cmdApply(p *paths.Paths, args []string) int {
 				failed = true
 				continue
 			}
-		} else if reason := renew.TLSAReconcileReason(cert, store); reason != "" {
-			if err := reconcileConfiguredTLSA(ctx, store, cfg, cert, os.Stdout); err != nil {
-				logError(fmt.Errorf("%s: tlsa reconcile: %w", cert.Name, err))
+		} else {
+			// The stored chain works too, so it stays deployable on failure.
+			if err := reconcileChain(ctx, cfg, store, cert, os.Stdout); err != nil {
+				logError(fmt.Errorf("%s: %w", cert.Name, err))
 				failed = true
-				// The stored material stays deployable unless its key is
-				// known to lack a published TLSA record.
-				if renew.StoredKeyTLSAUnpublished(cert, store) {
-					logErrorMessage(cert.Name + ": " + tlsaUnpublishedDeploySkip)
-					outcomes[cert.Name] = runFailed
-					continue
+			}
+			if reason := renew.TLSAReconcileReason(cert, store); reason != "" {
+				if err := reconcileConfiguredTLSA(ctx, store, cfg, cert, os.Stdout); err != nil {
+					logError(fmt.Errorf("%s: tlsa reconcile: %w", cert.Name, err))
+					failed = true
+					// The stored material stays deployable unless its key is
+					// known to lack a published TLSA record.
+					if renew.StoredKeyTLSAUnpublished(cert, store) {
+						logErrorMessage(cert.Name + ": " + tlsaUnpublishedDeploySkip)
+						outcomes[cert.Name] = runFailed
+						continue
+					}
 				}
 			}
 		}
@@ -1689,7 +1696,7 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	now := time.Now()
 	for _, cert := range order {
 		d := renew.ShouldRenew(cfg, cert, store, now)
-		if d.Due || (!noDeploy && len(cert.Deploys) != 0) || renew.TLSAReconcileReason(cert, store) != "" || acmeclient.OptionalAlternatesReady(store, cert.Name, now) {
+		if d.Due || (!noDeploy && len(cert.Deploys) != 0) || renew.ChainReconcileReason(cert, store) != "" || renew.TLSAReconcileReason(cert, store) != "" || acmeclient.OptionalAlternatesReady(store, cert.Name, now) {
 			work = append(work, renewalWork{cert: cert, due: d.Due})
 		}
 		if verbose && !d.Due {
@@ -1787,6 +1794,15 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		} else {
 			if verbose && item.due {
 				fmt.Printf("%s: no longer due; reconciling deployment\n", cert.Name)
+			}
+			// Before the optional alternates, which a new chain may come with.
+			// The stored chain works too, so it stays deployable on failure.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err := reconcileChain(ctx, cfg, store, cert, out)
+			cancel()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", cert.Name, err))
+				logError(errs[len(errs)-1])
 			}
 			// Best-effort like ARI: the stored certificate works without them.
 			if acmeclient.OptionalAlternatesReady(store, cert.Name, time.Now()) {
@@ -2146,6 +2162,28 @@ func fetchOptionalAlternates(cfg *config.Config, store *storage.Store, certName 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	return acmeclient.FetchOptionalAlternates(ctx, store, certName, httpClient, time.Now(), out)
+}
+
+// reconcileChain stores another one of the chains the CA offers for a current
+// certificate if preferred-chain has changed since it was issued.
+func reconcileChain(ctx context.Context, cfg *config.Config, store *storage.Store, cert *config.Certificate, out io.Writer) error {
+	reason := renew.ChainReconcileReason(cert, store)
+	if reason == "" {
+		return nil
+	}
+	fmt.Fprintf(out, "%s: selecting another chain (%s)\n", cert.Name, reason)
+	meta, err := store.LoadCertMeta(cert.Name)
+	if err != nil {
+		return err
+	}
+	httpClient, err := acmeHTTPClient(proxyForAccount(cfg, meta.Account, meta.Directory))
+	if err != nil {
+		return err
+	}
+	if err := acmeclient.ReselectChain(ctx, store, cert, httpClient, out); err != nil {
+		return fmt.Errorf("select chain: %w", err)
+	}
+	return nil
 }
 
 // ariFresh reports whether cached ARI is still authoritative for the given leaf
@@ -2763,13 +2801,12 @@ func cmdShow(p *paths.Paths, args []string) int {
 	if cert.PreferredChain != "" {
 		fmt.Printf("chain:       prefer %s\n", cert.PreferredChain)
 	}
+	if reason := renew.ChainReconcileReason(cert, store); !d.Due && reason != "" {
+		fmt.Printf("chain:       %s; the next renew or apply selects another\n", reason)
+	}
 	if ca, ok, _ := config.LocalCAForCertificate(cfg, cert); ok {
-		validFor := cert.ValidFor
-		if validFor == 0 {
-			validFor = config.DefaultLocalCertValidFor
-		}
 		fmt.Printf("issuer:      local ca %s\n", ca.Name)
-		fmt.Printf("valid for:   %s\n", validFor)
+		fmt.Printf("valid for:   %s\n", config.EffectiveValidFor(cert))
 	} else {
 		chType := cert.Challenge.Type
 		if chType == "" && cfg.GlobalChallenge != nil {

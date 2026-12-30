@@ -18,6 +18,7 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -346,6 +347,96 @@ certificate example.com {
 			}
 		})
 	}
+}
+
+// Changing what a local CA signs must reach every certificate, in the way that
+// plan announced it, and only once.
+func TestLocalCAChangesReachEveryCertificate(t *testing.T) {
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	configure := func(settings string) {
+		t.Helper()
+		var cfg strings.Builder
+		cfg.WriteString("ca dev {\n  type local\n}\n")
+		for _, name := range []string{"a", "b"} {
+			fmt.Fprintf(&cfg, `
+certificate %[1]s.example {
+  ca dev
+  names %[1]s.example
+  %[2]s
+  deploy local {
+    fullchain %[3]s
+  }
+}
+`, name, settings, filepath.Join(dir, name+".pem"))
+		}
+		if err := os.WriteFile(p.Config, []byte(cfg.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(cmd func(*paths.Paths, []string) int, args ...string) string {
+		t.Helper()
+		out, errOut, code := captureCommand(t, func() int { return cmd(p, args) })
+		if code != 0 {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+		}
+		return out
+	}
+	verify := func(wantLifetime time.Duration) {
+		t.Helper()
+		caPEM, err := os.ReadFile(storage.New(p.State).CAPaths("dev").Cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM(caPEM)
+		for _, name := range []string{"a", "b"} {
+			data, err := os.ReadFile(filepath.Join(dir, name+".pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, err := storage.Material{Cert: data}.Leaf()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name + ".example"}); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if got := time.Until(leaf.NotAfter).Round(time.Hour); got != wantLifetime {
+				t.Errorf("%s is valid for %s, want %s", name, got, wantLifetime)
+			}
+		}
+	}
+	settled := func() {
+		t.Helper()
+		if out := run(cmdPlan); !strings.Contains(out, "no changes") {
+			t.Fatalf("still planning changes: %s", out)
+		}
+	}
+	const day = 24 * time.Hour
+
+	configure("")
+	run(cmdApply, "--yes")
+	verify(90 * day)
+	settled()
+
+	configure("valid-for 30d")
+	if out := run(cmdPlan); strings.Count(out, "resign (certificate validity differs from configuration)") != 2 {
+		t.Fatalf("plan after changing valid-for: %s", out)
+	}
+	run(cmdRenew, "--no-jitter")
+	verify(30 * day)
+	settled()
+
+	if err := os.RemoveAll(storage.New(p.State).CADir("dev")); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(cmdPlan); strings.Count(out, ": resign (") != 2 {
+		t.Fatalf("plan without the CA: %s", out)
+	}
+	run(cmdApply, "--yes")
+	verify(30 * day)
+	settled()
 }
 
 func TestRevokeSaysWhatHappensNext(t *testing.T) {

@@ -41,6 +41,7 @@ import (
 	"gitfield.org/fsky/gibcert/internal/acme"
 	"gitfield.org/fsky/gibcert/internal/challenge"
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/renew"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
@@ -184,13 +185,13 @@ func TestChainMatchesPreferredRootOrIssuer(t *testing.T) {
 	root := testCertDER(t, "ISRG Root X1", nil, nil)
 	intermediate := testCertDER(t, "R3", root.cert, root.key)
 
-	if !chainMatchesPreferred([][]byte{intermediate.der}, "ISRG Root X1") {
+	if !renew.ChainMatches([][]byte{intermediate.der}, "ISRG Root X1") {
 		t.Fatal("chain did not match issuer common name")
 	}
-	if !chainMatchesPreferred([][]byte{intermediate.der, root.der}, "ISRG Root X1") {
+	if !renew.ChainMatches([][]byte{intermediate.der, root.der}, "ISRG Root X1") {
 		t.Fatal("chain did not match root subject common name")
 	}
-	if chainMatchesPreferred([][]byte{intermediate.der}, "Other Root") {
+	if renew.ChainMatches([][]byte{intermediate.der}, "Other Root") {
 		t.Fatal("chain matched unexpected preferred chain")
 	}
 }

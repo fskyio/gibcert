@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that provider is no longer configured and the record cannot be removed,
   gibcert logs a warning with the record to delete by hand and stops tracking
   it, instead of retrying on every run.
+- Changing the ACME `profile` of a certificate or its CA, or `valid-for` with a
+  local CA, now replaces a valid certificate on the next `apply` or `renew`.
+  Changing `preferred-chain` stores another chain for the same certificate,
+  without a new order. Previously `plan` did not show these changes and they
+  waited for the next renewal. Certificates that were imported, or issued before
+  this version, still wait for it, so upgrading does not replace them. See "What
+  a configuration change does" in `docs/configuration.md`.
 
 ### Deprecated
 - The built-in `buypass` CA profile. Buypass stopped issuing certificates in
@@ -83,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CA issued it but storing it failed.
 - A local CA whose key does not match its certificate is replaced instead of
   signing certificates that no client can verify.
+- When a local CA is replaced, all certificates it signed are signed again.
+  Previously only the first one was, and the others kept a chain that the new CA
+  certificate does not verify.
 - Revoked certificates are no longer treated as valid. `deploy`, `apply`, and
   `renew` refuse to install one, and it stays due until `renew` or `apply` has
   replaced it, also if the replacement of `gibcert revoke --reissue` failed.

@@ -85,9 +85,10 @@ Renew due certificates and reconcile all configured deploy targets (unless
 ACME renewal jitter is 5m. When before-expiry is unset, the renewal window is one
 third of the current certificate lifetime, capped at 30 days.
 \fB\-\-no\-jitter\fR disables jitter.
-Certificates are also due when configured names, key algorithm/size, or known issuer identity differ,
+Certificates are also due when configured names, key algorithm/size, ACME profile,
+local valid\-for, or known issuer identity differ,
 when they were revoked, when their stored files are incomplete or do not belong together,
-or a configured local CA is not ready. Plan, apply, renew, list, and show share
+or a configured local CA is not ready or has been replaced. Plan, apply, renew, list, and show share
 this decision. Names are compared as sets with those recorded as requested
 for the stored leaf, ignoring order, DNS case, and equivalent IP spellings;
 wildcards must match exactly. The leaf must list every configured name; extra
@@ -99,6 +100,10 @@ Otherwise-current certificates still reconcile missing or drifted deployment
 files, attributes, and pending success hooks from canonical material without
 reissuance or ACME jitter. Metadata and drift rules match deploy. Content changes
 trigger coalesced reloads; unchanged targets do not reload.
+If preferred\-chain no longer matches the stored chain of an otherwise-current
+certificate, renew and apply download the chains the CA offers for it and store
+the preferred one, without a new order. A failure is reported (exit status 1),
+but the stored chain is still deployed.
 Otherwise-current certificates with a tlsa block also republish TLSA records
 when the published owners differ from the configured names and ports, or when
 no records were published yet, or when no published record covers the stored

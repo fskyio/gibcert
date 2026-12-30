@@ -183,6 +183,22 @@ type CertMeta struct {
 	// OptionalAlternates lists the chains the CA offered for this certificate
 	// that are not in the credential list yet.
 	OptionalAlternates []CertOptionalAlternate `json:"optional_alternates,omitempty"`
+
+	// The settings below were in effect when the certificate was issued. They
+	// are unset for imported certificates and those issued by older versions,
+	// which are not replaced on a guess that something has changed.
+
+	// Profile is the ACME profile that was requested, empty for none and nil
+	// if not known.
+	Profile *string `json:"profile,omitempty"`
+	// CertificateURL is where the CA offers the certificate and links to its
+	// alternate chains. ChainURL is where the stored chain is from; it is the
+	// same URL for the default chain.
+	CertificateURL string `json:"certificate_url,omitempty"`
+	ChainURL       string `json:"chain_url,omitempty"`
+	// ValidForSeconds is the validity a local CA was asked for. The leaf has a
+	// shorter one if the CA certificate expires earlier.
+	ValidForSeconds int64 `json:"valid_for_seconds,omitempty"`
 }
 
 // Revoked reports whether m, which may be nil, records the revocation of the

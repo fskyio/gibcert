@@ -124,6 +124,9 @@ func TestIssueAcceptsPrivateChainAndRequestedSANs(t *testing.T) {
 			if err != nil || meta.SerialNumber != leaf.SerialNumber.String() || !reflect.DeepEqual(meta.Names, cert.Names) {
 				t.Fatalf("metadata does not describe accepted certificate: %#v, %v", meta, err)
 			}
+			if meta.Profile == nil || *meta.Profile != "" || meta.CertificateURL == "" || meta.ChainURL != meta.CertificateURL {
+				t.Fatalf("metadata does not record the issuance settings: %#v", meta)
+			}
 			newKey, err := os.ReadFile(paths.Key)
 			if err != nil {
 				t.Fatal(err)

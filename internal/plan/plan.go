@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,8 +103,9 @@ func ComputeWithOptions(cfg *config.Config, store *storage.Store, now time.Time,
 			}
 		}
 		d := renew.ShouldRenew(cfg, cert, store, now)
-		certWillChange := d.Due
-		if certWillChange {
+		replaced := replacesNothing
+		if d.Due {
+			replaced = replacesAll
 			verb := "renew"
 			if d.NotAfter.IsZero() {
 				verb = "issue"
@@ -122,16 +124,26 @@ func ComputeWithOptions(cfg *config.Config, store *storage.Store, now time.Time,
 			if cert.TLSA != nil {
 				p.Actions = append(p.Actions, tlsaAction(cert, store))
 			}
-		} else if reason := renew.TLSAReconcileReason(cert, store); reason != "" {
-			p.Actions = append(p.Actions, Action{
-				Subject: "tlsa " + cert.Name,
-				Verb:    "reconcile",
-				Detail:  reason,
-			})
+		} else {
+			if reason := renew.ChainReconcileReason(cert, store); reason != "" {
+				replaced = replacesChain
+				p.Actions = append(p.Actions, Action{
+					Subject: "chain " + cert.Name,
+					Verb:    "select",
+					Detail:  reason,
+				})
+			}
+			if reason := renew.TLSAReconcileReason(cert, store); reason != "" {
+				p.Actions = append(p.Actions, Action{
+					Subject: "tlsa " + cert.Name,
+					Verb:    "reconcile",
+					Detail:  reason,
+				})
+			}
 		}
 
 		if !opts.NoDeploy {
-			actions, err := deployActions(cert, cfg, store, certWillChange)
+			actions, err := deployActions(cert, cfg, store, replaced)
 			if err != nil {
 				return p, err
 			}
@@ -277,7 +289,25 @@ func localCAAction(ca *config.CA, store *storage.Store, now time.Time) *Action {
 	}
 }
 
-func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.Store, certWillChange bool) ([]Action, error) {
+// replacement says which stored files of a certificate apply replaces before it
+// deploys them, so that their current content does not matter.
+type replacement int
+
+const (
+	replacesNothing replacement = iota
+	replacesChain
+	replacesAll
+)
+
+func (r replacement) includes(kind string) bool {
+	switch kind {
+	case "chain", "fullchain", "credential-list":
+		return r != replacesNothing
+	}
+	return r == replacesAll
+}
+
+func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.Store, replaced replacement) ([]Action, error) {
 	paths := store.CertPaths(cert.Name)
 	src, err := readSources(paths)
 	if err != nil {
@@ -297,10 +327,10 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 		req, reqErr := deploy.NewRequest(cert.Name, d, material)
 		for _, host := range deploy.Hosts(d) {
 			if host != "" {
-				actions = append(actions, remoteDeployActions(cert, d, host, cfg, deployState, req, reqErr, certWillChange)...)
+				actions = append(actions, remoteDeployActions(cert, d, host, cfg, deployState, req, reqErr, replaced)...)
 				continue
 			}
-			changes, content, err := plannedDeployChanges(d, src, certWillChange)
+			changes, content, err := plannedDeployChanges(d, src, replaced)
 			if err != nil {
 				return actions, fmt.Errorf("deploy %q: %w", d.Name, err)
 			}
@@ -395,7 +425,7 @@ func deployTargetActions(d *config.Deploy, label, verb, detail string, before, a
 // remoteDeployActions plans one target on one remote host from the deploy
 // records alone; the host is never contacted. Problems become actions, never
 // errors.
-func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string, cfg *config.Config, deployState *storage.DeployState, req deploy.Request, reqErr error, certWillChange bool) []Action {
+func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string, cfg *config.Config, deployState *storage.DeployState, req deploy.Request, reqErr error, replaced replacement) []Action {
 	label := targetLabel(cert, d, host)
 	problem := func(verb, detail string) []Action {
 		return []Action{{Subject: "deploy " + label, Verb: verb, Detail: detail}}
@@ -403,17 +433,17 @@ func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string
 	if cfg.FindHost(host) == nil {
 		return problem("error", fmt.Sprintf("host %q is not configured", host))
 	}
-	if certWillChange {
-		dests := []struct{ kind, dst string }{
-			{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList},
-			{"key", d.Key}, {"cert-der", d.CertDER}, {"key-der", d.KeyDER},
+	dests := []struct{ kind, dst string }{
+		{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList},
+		{"key", d.Key}, {"cert-der", d.CertDER}, {"key-der", d.KeyDER},
+	}
+	var kinds []string
+	for _, it := range dests {
+		if it.dst != "" && replaced.includes(it.kind) {
+			kinds = append(kinds, it.kind)
 		}
-		var kinds []string
-		for _, it := range dests {
-			if it.dst != "" {
-				kinds = append(kinds, it.kind)
-			}
-		}
+	}
+	if replaced == replacesAll {
 		if len(kinds) == 0 {
 			return nil
 		}
@@ -423,6 +453,11 @@ func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string
 		return problem("error", reqErr.Error())
 	}
 	recorded := deploy.RecordedOnHost(deployState, req, host)
+	for _, kind := range kinds {
+		if !slices.Contains(recorded.Unseen, kind) {
+			recorded.Unseen = append(recorded.Unseen, kind)
+		}
+	}
 	if recorded.Current() {
 		return nil
 	}
@@ -444,7 +479,7 @@ func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string
 
 // plannedDeployChanges lists the changes deploying d would make on this
 // machine, and reports whether any of them rewrites content.
-func plannedDeployChanges(d *config.Deploy, src sources, certWillChange bool) ([]string, bool, error) {
+func plannedDeployChanges(d *config.Deploy, src sources, replaced replacement) ([]string, bool, error) {
 	var changes []string
 	content := false
 	var derCert, derKey []byte
@@ -479,7 +514,7 @@ func plannedDeployChanges(d *config.Deploy, src sources, certWillChange bool) ([
 		if it.dst == "" || len(it.data) == 0 {
 			continue
 		}
-		itemChanges, itemContent, err := plannedFileChanges(it.dst, it.name, it.data, it.mode, d, certWillChange)
+		itemChanges, itemContent, err := plannedFileChanges(it.dst, it.name, it.data, it.mode, d, replaced.includes(it.name))
 		if err != nil {
 			return changes, content, err
 		}
@@ -491,7 +526,7 @@ func plannedDeployChanges(d *config.Deploy, src sources, certWillChange bool) ([
 
 // plannedFileChanges mirrors how a local deploy treats one destination, and
 // reports whether its content changes.
-func plannedFileChanges(dst, name string, data []byte, defaultMode os.FileMode, d *config.Deploy, certWillChange bool) ([]string, bool, error) {
+func plannedFileChanges(dst, name string, data []byte, defaultMode os.FileMode, d *config.Deploy, willChange bool) ([]string, bool, error) {
 	info, err := os.Lstat(dst)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{name + " create"}, true, nil
@@ -509,8 +544,8 @@ func plannedFileChanges(dst, name string, data []byte, defaultMode os.FileMode, 
 	}
 
 	var changes []string
-	content := certWillChange
-	if !certWillChange {
+	content := willChange
+	if !willChange {
 		existing, err := os.ReadFile(dst)
 		if err != nil {
 			return nil, false, err

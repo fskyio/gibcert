@@ -20,7 +20,6 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -60,17 +59,17 @@ func (m Material) Check() error {
 	if !samePublicKey(leaf.PublicKey, key.Public()) {
 		return mismatch("privkey.pem is not the key of cert.pem")
 	}
-	fullchain := pemCertificates(m.Fullchain)
+	fullchain := DecodeCerts(m.Fullchain)
 	if len(fullchain) == 0 || !bytes.Equal(fullchain[0], leafDER) {
 		return mismatch("fullchain.pem does not start with cert.pem")
 	}
-	for _, der := range pemCertificates(m.Chain) {
+	for _, der := range DecodeCerts(m.Chain) {
 		if !containsDER(fullchain[1:], der) {
 			return mismatch("chain.pem is not part of fullchain.pem")
 		}
 	}
 	// Optional alternates come before the issued chain and have other leaves.
-	if len(m.CredentialList) > 0 && !containsDER(pemCertificates(m.CredentialList), leafDER) {
+	if len(m.CredentialList) > 0 && !containsDER(DecodeCerts(m.CredentialList), leafDER) {
 		return mismatch("credential-list.pem does not contain cert.pem")
 	}
 	return nil
@@ -78,7 +77,7 @@ func (m Material) Check() error {
 
 // Leaf parses m.Cert.
 func (m Material) Leaf() (*x509.Certificate, error) {
-	certs := pemCertificates(m.Cert)
+	certs := DecodeCerts(m.Cert)
 	if len(certs) == 0 {
 		return nil, errors.New("cert.pem has no certificate")
 	}
@@ -87,19 +86,6 @@ func (m Material) Leaf() (*x509.Certificate, error) {
 		return nil, fmt.Errorf("parse cert.pem: %w", err)
 	}
 	return leaf, nil
-}
-
-func pemCertificates(data []byte) [][]byte {
-	var ders [][]byte
-	for {
-		var block *pem.Block
-		if block, data = pem.Decode(data); block == nil {
-			return ders
-		}
-		if block.Type == "CERTIFICATE" {
-			ders = append(ders, block.Bytes)
-		}
-	}
 }
 
 func containsDER(ders [][]byte, der []byte) bool {

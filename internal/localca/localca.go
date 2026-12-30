@@ -16,6 +16,7 @@
 package localca
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -49,6 +50,15 @@ type CAStatus struct {
 	Ready    bool
 	Reason   string
 	NotAfter time.Time
+	// Cert is the certificate of a CA that is ready.
+	Cert *x509.Certificate
+}
+
+// Signed reports whether leaf was issued by the CA certificate in s. It does
+// not after the CA was replaced by one with another key or name.
+func (s CAStatus) Signed(leaf *x509.Certificate) bool {
+	return s.Cert != nil && bytes.Equal(leaf.RawIssuer, s.Cert.RawSubject) &&
+		s.Cert.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
 }
 
 func Directory(name string) string {
@@ -74,7 +84,7 @@ func CheckCA(ca *config.CA, store *storage.Store, now time.Time) CAStatus {
 	if !cert.NotAfter.After(now) {
 		return CAStatus{Reason: "local CA certificate expired", NotAfter: cert.NotAfter}
 	}
-	return CAStatus{Ready: true, Reason: "local CA ready", NotAfter: cert.NotAfter}
+	return CAStatus{Ready: true, Reason: "local CA ready", NotAfter: cert.NotAfter, Cert: cert}
 }
 
 func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts IssueOptions) error {
@@ -131,6 +141,8 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 		NotBefore:    leaf.NotBefore,
 		NotAfter:     leaf.NotAfter,
 		IssuedAt:     now.UTC(),
+
+		ValidForSeconds: int64(config.EffectiveValidFor(cert) / time.Second),
 	}
 	if existing, err := store.LoadCertMeta(cert.Name); err == nil {
 		meta.Deploys = existing.Deploys
@@ -242,12 +254,8 @@ func createCA(ca *config.CA, key crypto.Signer, now time.Time) ([]byte, *x509.Ce
 }
 
 func createLeaf(cert *config.Certificate, caCert *x509.Certificate, caKey crypto.Signer, certKey crypto.Signer, now time.Time) ([]byte, *x509.Certificate, error) {
-	validFor := cert.ValidFor
-	if validFor == 0 {
-		validFor = config.DefaultLocalCertValidFor
-	}
 	notBefore := now.Add(-5 * time.Minute).UTC()
-	notAfter := now.Add(validFor).UTC()
+	notAfter := now.Add(config.EffectiveValidFor(cert)).UTC()
 	if notAfter.After(caCert.NotAfter) {
 		notAfter = caCert.NotAfter
 	}

@@ -191,6 +191,21 @@ func EncodeCerts(chain ...[]byte) []byte {
 	return out
 }
 
+// DecodeCerts returns the certificates in data as DER, skipping any other PEM
+// blocks.
+func DecodeCerts(data []byte) [][]byte {
+	var ders [][]byte
+	for {
+		var block *pem.Block
+		if block, data = pem.Decode(data); block == nil {
+			return ders
+		}
+		if block.Type == "CERTIFICATE" {
+			ders = append(ders, block.Bytes)
+		}
+	}
+}
+
 func WriteSingleCertDER(path string, der []byte, mode os.FileMode) error {
 	return writeFileAtomic(path, EncodeCerts(der), mode)
 }

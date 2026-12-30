@@ -472,6 +472,40 @@ func TestComputeRemotePlansFromRecords(t *testing.T) {
 	}
 }
 
+// Selecting another chain rewrites the chain files, but not the key, and the
+// targets are planned before the new chain is known.
+func TestComputePlansChainSelection(t *testing.T) {
+	cfg, store, _ := remoteFixture(t, true)
+	saveRemoteRecords(t, cfg, store)
+	meta, err := store.LoadCertMeta("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.SerialNumber = "1"
+	meta.CertificateURL, meta.ChainURL = "https://example.invalid/cert/1", "https://example.invalid/cert/1"
+	if err := store.SaveCertMeta("example.com", *meta); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := Compute(cfg, store, time.Now()); err != nil || !pl.Empty() {
+		t.Fatalf("got %v, actions:\n%s", err, renderActions(pl.Actions))
+	}
+
+	cfg.Certificates[0].PreferredChain = "Other Root"
+	pl, err := Compute(cfg, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `chain example.com:select:stored chain does not match preferred-chain "Other Root"
+deploy example.com/local:update:fullchain update
+hook example.com/nginx@web1:run:before deploy
+deploy example.com/nginx@web1:update:fullchain update
+hook example.com/nginx@web1:run:after deploy
+`
+	if got := renderActions(pl.Actions); got != want {
+		t.Fatalf("actions:\n%swant:\n%s", got, want)
+	}
+}
+
 func TestComputeLocalHooksOnlyWhenTheyRun(t *testing.T) {
 	cfg, store, _ := remoteFixture(t, true)
 	cfg.Certificates[0].Deploys = cfg.Certificates[0].Deploys[:1]
