@@ -701,17 +701,24 @@ func dnsPersistChallengeExpectations(chal acme.Challenge, configuredIssuer, acco
 }
 
 // newOrder creates an order, transparently retrying without the ARI "replaces"
-// field if the CA reports the predecessor certificate has already been replaced
-// (RFC 9773 §5: "The server ... returns an error with status code 409 ... and
-// type "alreadyReplaced"). The renewal itself is still valid, so we drop the
-// hint and try again.
+// field if the CA may have rejected that field. The renewal itself is still
+// valid, so we drop the hint and try again.
+//
+// RFC 9773 section 5 defines "alreadyReplaced" for a predecessor that already
+// has a replacement, but no type for the other checks. Boulder answers
+// "malformed" for a certificate it cannot look up, which includes every Merkle
+// Tree Certificate for now, and "unauthorized" for one of another account. Both
+// types have other causes too; those fail the second order the same way.
 func (c *Client) newOrder(ctx context.Context, order acme.Order) (acme.Order, error) {
 	o, err := c.acme.NewOrder(ctx, c.account, order)
 	if err != nil && order.Replaces != "" {
 		var prob acme.Problem
-		if errors.As(err, &prob) && prob.Type == acme.ProblemTypeAlreadyReplaced {
-			order.Replaces = ""
-			return c.acme.NewOrder(ctx, c.account, order)
+		if errors.As(err, &prob) {
+			switch prob.Type {
+			case acme.ProblemTypeAlreadyReplaced, acme.ProblemTypeMalformed, acme.ProblemTypeUnauthorized:
+				order.Replaces = ""
+				return c.acme.NewOrder(ctx, c.account, order)
+			}
 		}
 	}
 	return o, err

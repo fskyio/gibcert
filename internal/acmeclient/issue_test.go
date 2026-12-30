@@ -23,6 +23,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -255,12 +256,36 @@ func TestFindCAProfileAndAliasFQDN(t *testing.T) {
 	}
 }
 
-func TestNewOrderRetriesAlreadyReplacedWithoutReplaces(t *testing.T) {
+func TestNewOrderRetriesRejectedReplaces(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		problem  string
+		status   int
+		replaces string
+		want     []string // "replaces" of each new-order request
+		wantErr  bool
+	}{
+		{"already replaced", acme.ProblemTypeAlreadyReplaced, http.StatusConflict, "old-cert-id", []string{"old-cert-id", ""}, false},
+		{"unknown certificate", acme.ProblemTypeMalformed, http.StatusNotFound, "old-cert-id", []string{"old-cert-id", ""}, false},
+		{"other account", acme.ProblemTypeUnauthorized, http.StatusForbidden, "old-cert-id", []string{"old-cert-id", ""}, false},
+		{"unrelated problem", acme.ProblemTypeRateLimited, http.StatusTooManyRequests, "old-cert-id", []string{"old-cert-id"}, true},
+		{"no hint sent", acme.ProblemTypeMalformed, http.StatusBadRequest, "", []string{""}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testNewOrderReplaces(t, tc.problem, tc.status, tc.replaces, tc.want, tc.wantErr)
+		})
+	}
+}
+
+// testNewOrderReplaces rejects the first new-order request with the problem and
+// accepts any later one.
+func testNewOrderReplaces(t *testing.T, problem string, status int, replaces string, want []string, wantErr bool) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newOrderCalls int
+	var got []string
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Replay-Nonce", "nonce-value")
@@ -277,14 +302,24 @@ func TestNewOrderRetriesAlreadyReplacedWithoutReplaces(t *testing.T) {
 		case "/nonce":
 			w.WriteHeader(http.StatusOK)
 		case "/new-order":
-			newOrderCalls++
-			if newOrderCalls == 1 {
+			var jws struct {
+				Payload string `json:"payload"`
+			}
+			var order acme.Order
+			if err := json.NewDecoder(r.Body).Decode(&jws); err != nil {
+				t.Errorf("decode JWS: %v", err)
+			}
+			if payload, err := base64.RawURLEncoding.DecodeString(jws.Payload); err != nil || json.Unmarshal(payload, &order) != nil {
+				t.Errorf("invalid new-order payload %q", jws.Payload)
+			}
+			got = append(got, order.Replaces)
+			if len(got) == 1 {
 				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(http.StatusConflict)
+				w.WriteHeader(status)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"type":   acme.ProblemTypeAlreadyReplaced,
-					"status": http.StatusConflict,
-					"detail": "already replaced",
+					"type":   problem,
+					"status": status,
+					"detail": "rejected",
 				})
 				return
 			}
@@ -307,15 +342,15 @@ func TestNewOrderRetriesAlreadyReplacedWithoutReplaces(t *testing.T) {
 	}
 	order, err := client.newOrder(context.Background(), acme.Order{
 		Identifiers: []acme.Identifier{{Type: "dns", Value: "example.com"}},
-		Replaces:    "old-cert-id",
+		Replaces:    replaces,
 	})
-	if err != nil {
-		t.Fatalf("newOrder: %v", err)
+	if (err != nil) != wantErr {
+		t.Fatalf("newOrder error = %v, want error %t", err, wantErr)
 	}
-	if newOrderCalls != 2 {
-		t.Fatalf("new-order calls got %d, want 2", newOrderCalls)
+	if !slices.Equal(got, want) {
+		t.Fatalf("replaces per request got %q, want %q", got, want)
 	}
-	if order.Location != srv.URL+"/order/1" {
+	if !wantErr && order.Location != srv.URL+"/order/1" {
 		t.Fatalf("order location got %q", order.Location)
 	}
 }

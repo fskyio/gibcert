@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gibcert logs a warning with the record to delete by hand and stops tracking
   it, instead of retrying on every run.
 
+### Fixed
+- Renewals no longer fail when the CA rejects the ARI `replaces` hint as
+  `malformed` or `unauthorized`. gibcert now retries the order without the hint,
+  as it already did for `alreadyReplaced`. Boulder, the CA software of Let's
+  Encrypt, rejects the hint this way for Merkle Tree Certificates.
+
 ## [0.3.0] - 2026-12-07
 
 Stable `0.3.0` release incorporating everything introduced in `0.3.0-rc.1` and
