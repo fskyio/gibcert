@@ -23,7 +23,6 @@ import (
 	"os"
 	"time"
 
-	"gitfield.org/fsky/gibcert/internal/lock"
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/prune"
 )
@@ -89,7 +88,7 @@ func cmdPrune(p *paths.Paths, args []string) int {
 			logError(err)
 			return 1
 		}
-		lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+		lk, err := lockState(store)
 		if err != nil {
 			logError(err)
 			return 1

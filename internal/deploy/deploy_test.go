@@ -17,6 +17,10 @@ package deploy
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,7 +94,7 @@ func TestDeployWritesFilesRunsHookAndShortCircuits(t *testing.T) {
 func TestDeployRunsBeforeHookBeforeWriting(t *testing.T) {
 	root := t.TempDir()
 	store := storage.New(filepath.Join(root, "state"))
-	writeCanonical(t, store, "example.com")
+	material := writeCanonical(t, store, "example.com")
 	dst := filepath.Join(root, "deploy", "fullchain.pem")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		t.Fatal(err)
@@ -125,8 +129,8 @@ func TestDeployRunsBeforeHookBeforeWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(deployed); got != "fullchain" {
-		t.Fatalf("deployed content got %q, want fullchain", got)
+	if !bytes.Equal(deployed, material.Fullchain) {
+		t.Fatalf("deployed content got %q, want the stored fullchain", deployed)
 	}
 
 	if err := os.WriteFile(logPath, []byte("unchanged"), 0o644); err != nil {
@@ -141,6 +145,36 @@ func TestDeployRunsBeforeHookBeforeWriting(t *testing.T) {
 	}
 	if string(hook) != "unchanged" {
 		t.Fatalf("before hook reran on no-op deploy: %q", hook)
+	}
+}
+
+// An issuer that stopped halfway leaves files of two certificates behind. None
+// of them may reach a server.
+func TestDeployRefusesMismatchedMaterial(t *testing.T) {
+	root := t.TempDir()
+	store := storage.New(filepath.Join(root, "state"))
+	old := writeCanonical(t, store, "example.com")
+	paths := store.CertPaths("example.com")
+	cert := &config.Certificate{
+		Name: "example.com",
+		Deploys: []*config.Deploy{{
+			Name:      "local",
+			Fullchain: filepath.Join(root, "deploy", "fullchain.pem"),
+			Key:       filepath.Join(root, "deploy", "privkey.pem"),
+		}},
+	}
+	for path, data := range map[string][]byte{paths.Cert: old.Cert, paths.Fullchain: old.Fullchain, paths.Key: old.Key} {
+		writeCanonical(t, store, "example.com")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Deploy(cert, store, os.Stdout)
+		if !errors.Is(err, storage.ErrMaterialMismatch) || !strings.Contains(err.Error(), "gibcert renew") {
+			t.Fatalf("Deploy with an old %s got %v, want a refusal", filepath.Base(path), err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "deploy")); !os.IsNotExist(err) {
+			t.Fatalf("Deploy with an old %s wrote to the destination: %v", filepath.Base(path), err)
+		}
 	}
 }
 
@@ -257,12 +291,12 @@ func TestDeployPreservesExistingModeWhenModeUnset(t *testing.T) {
 func TestDeployAppliesModeToUnchangedContent(t *testing.T) {
 	root := t.TempDir()
 	store := storage.New(filepath.Join(root, "state"))
-	writeCanonical(t, store, "example.com")
+	material := writeCanonical(t, store, "example.com")
 	dst := filepath.Join(root, "deploy", "fullchain.pem")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dst, []byte("fullchain"), 0o644); err != nil {
+	if err := os.WriteFile(dst, material.Fullchain, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mode := os.FileMode(0o600)
@@ -364,23 +398,40 @@ func TestUndeployOnlyRemovesMatchingFiles(t *testing.T) {
 	}
 }
 
-func writeCanonical(t *testing.T, store *storage.Store, name string) {
+// writeCanonical stores new material for name, replacing any earlier one.
+func writeCanonical(t *testing.T, store *storage.Store, name string) Material {
 	t.Helper()
+	key, err := storage.GenerateKey(config.KeySpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name}}
+	var ders [2][]byte
+	for i := range ders {
+		if ders[i], err = x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keyPEM, err := storage.EncodeKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Material{
+		Cert:      storage.EncodeCerts(ders[0]),
+		Chain:     storage.EncodeCerts(ders[1]),
+		Fullchain: storage.EncodeCerts(ders[:]...),
+		Key:       keyPEM,
+	}
 	paths := store.CertPaths(name)
 	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{
-		paths.Cert:      []byte("cert"),
-		paths.Chain:     []byte("chain"),
-		paths.Fullchain: []byte("fullchain"),
-		paths.Key:       []byte("key"),
-	}
-	for path, data := range files {
+	for path, data := range map[string][]byte{paths.Cert: m.Cert, paths.Chain: m.Chain, paths.Fullchain: m.Fullchain, paths.Key: m.Key} {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return m
 }
 
 func assertMode(t *testing.T, path string, want os.FileMode) {
@@ -420,22 +471,12 @@ func TestDeployPrivateKeyModes(t *testing.T) {
 					t.Fatal(err)
 				}
 				store := storage.New(filepath.Join(root, "state"))
-				writeCanonical(t, store, "service")
-				key, err := storage.GenerateKey(config.KeySpec{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := storage.WriteKey(store.CertPaths("service").Key, key); err != nil {
-					t.Fatal(err)
-				}
-				data, err := os.ReadFile(store.CertPaths("service").Key)
-				if err != nil {
-					t.Fatal(err)
-				}
+				data := writeCanonical(t, store, "service").Key
 				d := &config.Deploy{Name: "local"}
 				dst := filepath.Join(root, "key")
 				if der {
 					d.KeyDER = dst
+					var err error
 					data, err = KeyPEMToDER(data)
 					if err != nil {
 						t.Fatal(err)
@@ -457,7 +498,7 @@ func TestDeployPrivateKeyModes(t *testing.T) {
 					t.Fatal(err)
 				}
 				var out bytes.Buffer
-				_, err = Deploy(&config.Certificate{Name: "service", Deploys: []*config.Deploy{d}}, store, &out)
+				_, err := Deploy(&config.Certificate{Name: "service", Deploys: []*config.Deploy{d}}, store, &out)
 				if warned := strings.Contains(out.String(), "narrowing private-key mode"); warned != tc.wantWarning {
 					t.Fatalf("narrowing warning %v, want %v; output %q", warned, tc.wantWarning, out.String())
 				}

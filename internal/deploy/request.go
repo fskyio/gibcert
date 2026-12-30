@@ -58,13 +58,7 @@ func InheritTrusted(dst string, existing fs.FileInfo) (bool, error) {
 }
 
 // Material is the canonical PEM material of one certificate.
-type Material struct {
-	Cert           []byte
-	Chain          []byte
-	Fullchain      []byte
-	CredentialList []byte
-	Key            []byte
-}
+type Material = storage.Material
 
 // NewRequest builds the request that installs m for the deploy target d,
 // converting to DER for any DER destinations. The returned request does not

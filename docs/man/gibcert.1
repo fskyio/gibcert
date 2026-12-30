@@ -86,6 +86,7 @@ ACME renewal jitter is 5m. When before-expiry is unset, the renewal window is on
 third of the current certificate lifetime, capped at 30 days.
 \fB\-\-no\-jitter\fR disables jitter.
 Certificates are also due when configured names, key algorithm/size, or known issuer identity differ,
+when their stored files are incomplete or do not belong together,
 or a configured local CA is not ready. Plan, apply, renew, list, and show share
 this decision. Names are compared as sets with those recorded as requested
 for the stored leaf, ignoring order, DNS case, and equivalent IP spellings;

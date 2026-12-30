@@ -270,7 +270,13 @@ type TLSARecord struct {
 	Provider string `json:"provider,omitempty"`
 }
 
+// SaveCertMeta replaces the metadata of a certificate whose material does not
+// change; CommitCert stores both together.
 func (s *Store) SaveCertMeta(name string, meta CertMeta) error {
+	if s.CertUpdatePending(name) {
+		// Finishing the update would overwrite what is saved now.
+		return fmt.Errorf("an interrupted update of certificate %s is not finished", name)
+	}
 	if err := os.MkdirAll(s.CertDir(name), 0o755); err != nil {
 		return err
 	}
@@ -430,25 +436,6 @@ func renameSync(oldPath, newPath string) error {
 
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return writeFileAtomic(path, data, mode)
-}
-
-// PromoteNextKey moves the staged next-key file to the live key path,
-// archiving any previous live key first. It is a no-op if the staged key file
-// does not exist.
-func PromoteNextKey(paths CertPaths, at time.Time) (archived string, promoted bool, err error) {
-	if _, err := os.Stat(paths.KeyNext); errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	} else if err != nil {
-		return "", false, err
-	}
-	archived, _, err = ArchivePrivateKey(paths.Key, at)
-	if err != nil {
-		return "", false, fmt.Errorf("archive previous privkey: %w", err)
-	}
-	if err := os.Rename(paths.KeyNext, paths.Key); err != nil {
-		return archived, false, fmt.Errorf("promote staged privkey: %w", err)
-	}
-	return archived, true, nil
 }
 
 func ArchivePrivateKey(path string, at time.Time) (string, bool, error) {

@@ -29,7 +29,6 @@ import (
 	"gitfield.org/fsky/gibcert/internal/acmeclient"
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/importer"
-	"gitfield.org/fsky/gibcert/internal/lock"
 	"gitfield.org/fsky/gibcert/internal/paths"
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
@@ -487,7 +486,7 @@ func runImportReport(p *paths.Paths, dryRun, printConfig bool, fn func(*storage.
 			logError(err)
 			return 1
 		}
-		lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+		lk, err := lockState(store)
 		if err != nil {
 			logError(err)
 			return 1

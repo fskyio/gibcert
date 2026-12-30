@@ -169,6 +169,84 @@ certificate last.example {
 	}
 }
 
+// TestInterruptedIssuanceIsFinished stops an issuance when only some of the
+// stored files are replaced, as a full disk or a crash can.
+func TestInterruptedIssuanceIsFinished(t *testing.T) {
+	p := localConfigPaths(t)
+	run := func(wantCode int, cmd func(*paths.Paths, []string) int, args ...string) string {
+		t.Helper()
+		out, errOut, code := captureCommand(t, func() int { return cmd(p, args) })
+		if code != wantCode {
+			t.Fatalf("%v: code=%d, want %d; stdout=%q stderr=%q", args, code, wantCode, out, errOut)
+		}
+		return errOut
+	}
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployDir := filepath.Join(filepath.Dir(p.Config), "deploy")
+	deployedChain, deployedKey := filepath.Join(deployDir, "fullchain.pem"), filepath.Join(deployDir, "privkey.pem")
+	stored := storage.New(p.State).CertPaths("example.com")
+
+	run(0, cmdApply, "--yes")
+	oldChain, oldKey := read(stored.Fullchain), read(stored.Key)
+
+	// The key and the leaf get replaced, but not the full chain.
+	if err := os.Remove(stored.Fullchain); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stored.Fullchain, "in the way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(1, cmdIssue, "--new-key", "example.com")
+	if err := os.RemoveAll(stored.Fullchain); err != nil {
+		t.Fatal(err)
+	}
+	write(stored.Fullchain, oldChain)
+	newCert := read(stored.Cert)
+	if strings.HasPrefix(oldChain, newCert) || read(stored.Key) == oldKey {
+		t.Fatal("the issuance was not interrupted halfway")
+	}
+
+	if errOut := run(1, cmdDeploy, "example.com"); !strings.Contains(errOut, "do not belong together") {
+		t.Fatalf("deploy of mixed material got %q", errOut)
+	}
+	if read(deployedChain) != oldChain || read(deployedKey) != oldKey {
+		t.Fatal("deploy replaced working files with mixed material")
+	}
+
+	// The next run finishes the issuance instead of repeating it.
+	run(0, cmdRenew, "--no-jitter")
+	if !strings.HasPrefix(read(deployedChain), newCert) {
+		t.Fatal("renew did not deploy the certificate of the interrupted issuance")
+	}
+	if _, err := tls.LoadX509KeyPair(deployedChain, deployedKey); err != nil {
+		t.Fatalf("deployed material: %v", err)
+	}
+
+	// Earlier versions could leave a mix that cannot be finished. It is
+	// replaced, although the leaf by itself is current.
+	write(stored.Fullchain, oldChain)
+	run(0, cmdRenew, "--no-jitter")
+	if strings.HasPrefix(read(deployedChain), newCert) {
+		t.Fatal("renew kept a certificate whose files do not belong together")
+	}
+	if _, err := tls.LoadX509KeyPair(deployedChain, deployedKey); err != nil {
+		t.Fatalf("deployed material: %v", err)
+	}
+}
+
 func TestStorageOnlyListShowRenameDeleteCommands(t *testing.T) {
 	p := &paths.Paths{
 		Config: filepath.Join(t.TempDir(), "missing.scfg"),

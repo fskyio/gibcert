@@ -42,8 +42,8 @@ import (
 
 const challengeDNSPersist01 = acme.ChallengeTypeDNSPersist01
 
-// PostIssueError wraps an error that occurred after a certificate was already
-// issued and written to canonical storage (for example, TLSA DNS publication).
+// PostIssueError wraps an error that occurred after a CA had already issued the
+// certificate, while storing it or later (for example, TLSA DNS publication).
 // Callers such as CA failover must not retry issuance at another CA for it.
 type PostIssueError struct {
 	Err error
@@ -89,16 +89,20 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		in = os.Stdin
 	}
 
+	// Finish an interrupted earlier update before building on what is stored,
+	// and find out about storage problems before the CA issues anything.
+	if err := store.RecoverCert(cert.Name); err != nil {
+		return err
+	}
+
 	var certKey crypto.Signer
 	var err error
-	reusedKey := false
-	stagedRotation := false
 	if cert.TLSA != nil {
 		d, err := SelectTLSAKey(cert, store, opts.NewKey, out, time.Now())
 		if err != nil {
 			return err
 		}
-		certKey, reusedKey, stagedRotation = d.Key, d.ReusedKey, d.StagedKey
+		certKey = d.Key
 	}
 	if certKey == nil && cert.Key.Reuse && !opts.NewKey {
 		existing, err := storage.ReadKey(store.CertPaths(cert.Name).Key)
@@ -107,7 +111,6 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		}
 		if existing != nil && storage.KeyMatchesSpec(existing.Public(), cert.Key) {
 			certKey = existing
-			reusedKey = true
 		}
 	}
 	if certKey == nil {
@@ -406,64 +409,6 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		return fmt.Errorf("validate issued certificate chain: %w", err)
 	}
 
-	paths := store.CertPaths(cert.Name)
-	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
-		return fmt.Errorf("create cert dir: %w", err)
-	}
-	var archivedKey string
-	switch {
-	case stagedRotation:
-		var promoted bool
-		archivedKey, promoted, err = storage.PromoteNextKey(paths, time.Now())
-		if err != nil {
-			return fmt.Errorf("promote staged privkey: %w", err)
-		}
-		if archivedKey != "" {
-			fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
-		}
-		if !promoted {
-			if err := storage.WriteKey(paths.Key, certKey); err != nil {
-				return fmt.Errorf("write privkey: %w", err)
-			}
-		}
-	case !reusedKey:
-		var archived bool
-		archivedKey, archived, err = storage.ArchivePrivateKey(paths.Key, time.Now())
-		if err != nil {
-			return fmt.Errorf("archive previous privkey: %w", err)
-		}
-		if archived {
-			fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
-		}
-		if err := storage.WriteKey(paths.Key, certKey); err != nil {
-			return fmt.Errorf("write privkey: %w", err)
-		}
-	default:
-		if err := storage.WriteKey(paths.Key, certKey); err != nil {
-			return fmt.Errorf("write privkey: %w", err)
-		}
-	}
-	if err := storage.WriteSingleCertDER(paths.Cert, chain[0], 0o644); err != nil {
-		return fmt.Errorf("write cert: %w", err)
-	}
-	if len(chain) > 1 {
-		if err := storage.WriteCertChainDER(paths.Chain, chain[1:], 0o644); err != nil {
-			return fmt.Errorf("write chain: %w", err)
-		}
-	} else {
-		_ = os.Remove(paths.Chain)
-	}
-	if err := storage.WriteCertChainDER(paths.Fullchain, chain, 0o644); err != nil {
-		return fmt.Errorf("write fullchain: %w", err)
-	}
-	if err := storage.WriteFileAtomic(paths.CredentialList, credentialPath(selected.Properties, chain, leaf), 0o644); err != nil {
-		return fmt.Errorf("write credential list: %w", err)
-	}
-	if archivedKey != "" {
-		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {
-			return fmt.Errorf("prune previous privkey archives: %w", err)
-		}
-	}
 	meta := storage.CertMeta{
 		Name:         cert.Name,
 		Account:      accountName,
@@ -487,8 +432,29 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		meta.TLSA = existing.TLSA
 	}
 
-	if err := store.SaveCertMeta(cert.Name, meta); err != nil {
-		return fmt.Errorf("write cert metadata: %w", err)
+	keyPEM, err := storage.EncodeKey(certKey)
+	if err != nil {
+		return fmt.Errorf("encode privkey: %w", err)
+	}
+	archivedKey, err := store.CommitCert(cert.Name, storage.CertGeneration{
+		Material: storage.Material{
+			Cert:           storage.EncodeCerts(chain[0]),
+			Chain:          storage.EncodeCerts(chain[1:]...),
+			Fullchain:      storage.EncodeCerts(chain...),
+			CredentialList: credentialPath(selected.Properties, chain, leaf),
+			Key:            keyPEM,
+		},
+		Meta: meta,
+	}, time.Now())
+	if err != nil {
+		return &PostIssueError{Err: fmt.Errorf("store certificate: %w", err)}
+	}
+	paths := store.CertPaths(cert.Name)
+	if archivedKey != "" {
+		fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
+		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {
+			return &PostIssueError{Err: fmt.Errorf("prune previous privkey archives: %w", err)}
+		}
 	}
 
 	if cert.TLSA != nil {

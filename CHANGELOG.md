@@ -65,6 +65,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and running the command again overwrote it. It is now kept in
   `account.key.next` until the CA confirms which key the account has, and the
   next command that uses the account finishes the rotation.
+- An interrupted issuance or import can no longer leave a new key next to an old
+  certificate chain, which the next run then deployed. All stored files of a
+  certificate are now committed together: a failure before the commit keeps the
+  previous files, and the next run finishes one after it without issuing again.
+  Deployment refuses files that do not belong together, and `renew` replaces a
+  certificate that earlier versions left in that state.
+- A certificate is no longer requested from the next `failover` issuer when the
+  CA issued it but storing it failed.
+- A local CA whose key does not match its certificate is replaced instead of
+  signing certificates that no client can verify.
 - State files are flushed to disk before they replace the previous version, so a
   power loss cannot leave an empty key or metadata file.
 - Renewals no longer fail when the CA rejects the ARI `replaces` hint as

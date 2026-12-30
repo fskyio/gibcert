@@ -91,25 +91,10 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 	for _, opt := range opts {
 		opt(&o)
 	}
-	paths := store.CertPaths(cert.Name)
-	srcCert, err := os.ReadFile(paths.Cert)
+	material, err := readMaterial(store, cert.Name)
 	if err != nil {
-		return nil, fmt.Errorf("read canonical cert: %w", err)
+		return nil, err
 	}
-	srcChain, _ := os.ReadFile(paths.Chain)
-	srcFullchain, err := os.ReadFile(paths.Fullchain)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical fullchain: %w", err)
-	}
-	srcCredentials, err := storage.ReadCredentialList(paths)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical credential list: %w", err)
-	}
-	srcKey, err := os.ReadFile(paths.Key)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical privkey: %w", err)
-	}
-	material := Material{Cert: srcCert, Chain: srcChain, Fullchain: srcFullchain, CredentialList: srcCredentials, Key: srcKey}
 
 	var results []Result
 	var remoteErrs []error
@@ -181,6 +166,23 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 		}
 	}
 	return results, errors.Join(remoteErrs...)
+}
+
+// readMaterial reads the canonical material to deploy. A separate deployer does
+// not hold the state lock, so it can catch the moment in which an issuer moves
+// new files into place, and looks again. Files that still do not match are from
+// an interrupted update, and are not deployed.
+func readMaterial(store *storage.Store, name string) (Material, error) {
+	for attempt := 1; ; attempt++ {
+		m, err := store.ReadCertMaterial(name)
+		if !errors.Is(err, storage.ErrMaterialMismatch) {
+			return m, err
+		}
+		if attempt == 5 {
+			return m, fmt.Errorf("%w; run `gibcert renew` to repair them", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // derVariants converts the canonical PEM material to DER for any DER deploy

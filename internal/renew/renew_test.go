@@ -229,7 +229,12 @@ func writeTestLeaf(t *testing.T, store *storage.Store, name string, sans []strin
 	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.WriteSingleCertDER(paths.Cert, der, 0o644); err != nil {
+	for _, path := range []string{paths.Cert, paths.Fullchain} {
+		if err := storage.WriteSingleCertDER(path, der, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := storage.WriteKey(paths.Key, key); err != nil {
 		t.Fatal(err)
 	}
 }

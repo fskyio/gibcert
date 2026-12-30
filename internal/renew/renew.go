@@ -49,6 +49,15 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		return Decision{Due: true, Reason: "certificate missing or unreadable"}
 	}
 	d := Decision{Reason: "certificate still valid", NotBefore: c.NotBefore, NotAfter: c.NotAfter}
+	// Other errors are not decisive: without root, the key is unreadable.
+	switch _, err := store.ReadCertMaterial(cert.Name); {
+	case errors.Is(err, storage.ErrMaterialMismatch):
+		d.Due, d.Reason = true, "stored certificate files do not belong together"
+		return d
+	case errors.Is(err, os.ErrNotExist):
+		d.Due, d.Reason = true, "stored certificate files incomplete"
+		return d
+	}
 	meta, _ := store.LoadCertMeta(cert.Name)
 	if !namesCurrent(cert.Names, meta, c) {
 		d.Due, d.Reason = true, "certificate names differ from configuration"

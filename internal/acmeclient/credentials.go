@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -39,11 +38,7 @@ func credentialPath(properties []byte, chain [][]byte, leaf *x509.Certificate) [
 	if len(properties) == 0 && isMerkleTreeCertificate(leaf) {
 		chain = chain[:1]
 	}
-	var chainPEM []byte
-	for _, der := range chain {
-		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
-	}
-	return storage.CredentialPath(properties, chainPEM)
+	return storage.CredentialPath(properties, storage.EncodeCerts(chain...))
 }
 
 // OptionalAlternatesReady reports whether FetchOptionalAlternates has something

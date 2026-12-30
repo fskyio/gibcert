@@ -22,7 +22,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -42,11 +41,8 @@ type IssueOptions struct {
 	NewKey bool
 	Now    time.Time
 	// Key, when set, is a certificate key chosen by the caller, such as the
-	// TLSA rotation key. ReusedKey marks it as the current live key; StagedKey
-	// marks it as the staged next key, which is promoted on success.
-	Key       crypto.Signer
-	ReusedKey bool
-	StagedKey bool
+	// TLSA rotation key.
+	Key crypto.Signer
 }
 
 type CAStatus struct {
@@ -68,8 +64,12 @@ func CheckCA(ca *config.CA, store *storage.Store, now time.Time) CAStatus {
 	if err != nil {
 		return CAStatus{Reason: "local CA certificate missing or unreadable"}
 	}
-	if _, err := storage.ReadKey(paths.Key); err != nil {
+	key, err := storage.ReadKey(paths.Key)
+	if err != nil {
 		return CAStatus{Reason: "local CA key missing or unreadable", NotAfter: cert.NotAfter}
+	}
+	if !isKeyOf(key, cert) {
+		return CAStatus{Reason: "local CA key does not match the CA certificate", NotAfter: cert.NotAfter}
 	}
 	if !cert.NotAfter.After(now) {
 		return CAStatus{Reason: "local CA certificate expired", NotAfter: cert.NotAfter}
@@ -87,13 +87,15 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 		now = time.Now()
 	}
 
+	if err := store.RecoverCert(cert.Name); err != nil {
+		return err
+	}
 	caCert, caKey, err := ensureCA(ca, store, out, now)
 	if err != nil {
 		return err
 	}
 
 	certKey := opts.Key
-	reusedKey := certKey != nil && opts.ReusedKey
 	paths := store.CertPaths(cert.Name)
 	if certKey == nil && cert.Key.Reuse && !opts.NewKey {
 		existing, err := storage.ReadKey(paths.Key)
@@ -102,7 +104,6 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 		}
 		if existing != nil && storage.KeyMatchesSpec(existing.Public(), cert.Key) {
 			certKey = existing
-			reusedKey = true
 		}
 	}
 	if certKey == nil {
@@ -120,61 +121,6 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 	}
 	caDER := caCert.Raw
 
-	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
-		return fmt.Errorf("create cert dir: %w", err)
-	}
-	var archivedKey string
-	switch {
-	case opts.Key != nil && opts.StagedKey:
-		var promoted bool
-		archivedKey, promoted, err = storage.PromoteNextKey(paths, now)
-		if err != nil {
-			return fmt.Errorf("promote staged privkey: %w", err)
-		}
-		if archivedKey != "" {
-			fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
-		}
-		if !promoted {
-			if err := storage.WriteKey(paths.Key, certKey); err != nil {
-				return fmt.Errorf("write privkey: %w", err)
-			}
-		}
-	case !reusedKey:
-		var archived bool
-		archivedKey, archived, err = storage.ArchivePrivateKey(paths.Key, now)
-		if err != nil {
-			return fmt.Errorf("archive previous privkey: %w", err)
-		}
-		if archived {
-			fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
-		}
-		if err := storage.WriteKey(paths.Key, certKey); err != nil {
-			return fmt.Errorf("write privkey: %w", err)
-		}
-	default:
-		if err := storage.WriteKey(paths.Key, certKey); err != nil {
-			return fmt.Errorf("write privkey: %w", err)
-		}
-	}
-	if err := storage.WriteSingleCertDER(paths.Cert, leafDER, 0o644); err != nil {
-		return fmt.Errorf("write cert: %w", err)
-	}
-	if err := storage.WriteSingleCertDER(paths.Chain, caDER, 0o644); err != nil {
-		return fmt.Errorf("write chain: %w", err)
-	}
-	if err := storage.WriteCertChainDER(paths.Fullchain, [][]byte{leafDER, caDER}, 0o644); err != nil {
-		return fmt.Errorf("write fullchain: %w", err)
-	}
-	// Left over if an ACME CA issued the previous certificate.
-	if err := os.Remove(paths.CredentialList); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale credential list: %w", err)
-	}
-	if archivedKey != "" {
-		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {
-			return fmt.Errorf("prune previous privkey archives: %w", err)
-		}
-	}
-
 	meta := storage.CertMeta{
 		Name:         cert.Name,
 		CA:           ca.Name,
@@ -191,8 +137,27 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 		meta.DeployFailures = existing.DeployFailures
 		meta.TLSA = existing.TLSA
 	}
-	if err := store.SaveCertMeta(cert.Name, meta); err != nil {
-		return fmt.Errorf("write cert metadata: %w", err)
+	keyPEM, err := storage.EncodeKey(certKey)
+	if err != nil {
+		return fmt.Errorf("encode privkey: %w", err)
+	}
+	archivedKey, err := store.CommitCert(cert.Name, storage.CertGeneration{
+		Material: storage.Material{
+			Cert:      storage.EncodeCerts(leafDER),
+			Chain:     storage.EncodeCerts(caDER),
+			Fullchain: storage.EncodeCerts(leafDER, caDER),
+			Key:       keyPEM,
+		},
+		Meta: meta,
+	}, now)
+	if err != nil {
+		return fmt.Errorf("store certificate: %w", err)
+	}
+	if archivedKey != "" {
+		fmt.Fprintf(out, "archived previous privkey: %s\n", archivedKey)
+		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {
+			return fmt.Errorf("prune previous privkey archives: %w", err)
+		}
 	}
 
 	fmt.Fprintf(out, "stored:\n  %s\n  %s\n  %s\n  %s\n", paths.Cert, paths.Chain, paths.Fullchain, paths.Key)
@@ -203,7 +168,7 @@ func ensureCA(ca *config.CA, store *storage.Store, out io.Writer, now time.Time)
 	paths := store.CAPaths(ca.Name)
 	cert, certErr := readCert(paths.Cert)
 	key, keyErr := storage.ReadKey(paths.Key)
-	if certErr == nil && keyErr == nil && cert.NotAfter.After(now) {
+	if certErr == nil && keyErr == nil && isKeyOf(key, cert) && cert.NotAfter.After(now) {
 		return cert, key, nil
 	}
 	if keyErr != nil || !storage.KeyMatchesSpec(key.Public(), ca.Key) {
@@ -228,6 +193,13 @@ func ensureCA(ca *config.CA, store *storage.Store, out io.Writer, now time.Time)
 	}
 	fmt.Fprintf(out, "created local CA %s\n", ca.Name)
 	return cert, key, nil
+}
+
+// isKeyOf reports whether key is the private key of cert. The two files of a CA
+// are written one after the other, so an interruption can leave a mismatch.
+func isKeyOf(key crypto.Signer, cert *x509.Certificate) bool {
+	pub, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && pub.Equal(key.Public())
 }
 
 func certReusable(cert *x509.Certificate, now time.Time) bool {

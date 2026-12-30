@@ -35,6 +35,9 @@ func Revoke(ctx context.Context, store *storage.Store, certName, accountName, di
 }
 
 func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accountName, directoryURL, reason string, httpClient *http.Client) error {
+	if err := store.RecoverCert(certName); err != nil {
+		return err
+	}
 	client, err := loadExisting(ctx, store, accountName, directoryURL, httpClient)
 	if err != nil {
 		return err

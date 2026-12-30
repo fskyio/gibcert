@@ -896,7 +896,7 @@ func cmdTLSAReconcile(cfg *config.Config, store *storage.Store, args []string) i
 		fmt.Println("no certificates with a tlsa block")
 		return 0
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -1175,7 +1175,7 @@ func cmdPlan(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -1235,7 +1235,7 @@ func cmdApply(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -1588,7 +1588,7 @@ func cmdIssue(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -1673,7 +1673,7 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		due  bool
 	}
 
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -1897,6 +1897,20 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	return 0
 }
 
+// lockState acquires the state lock and finishes certificate updates that an
+// earlier run left half done. One that cannot be finished is reported, but does
+// not keep the other certificates from being handled.
+func lockState(store *storage.Store) (*lock.Lock, error) {
+	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.RecoverCerts(); err != nil {
+		logError(err)
+	}
+	return lk, nil
+}
+
 type acmeClientEntry struct {
 	client *acmeclient.Client
 }
@@ -1973,7 +1987,7 @@ func issueLocalCert(ctx context.Context, store *storage.Store, cfg *config.Confi
 		if err != nil {
 			return err
 		}
-		lopts.Key, lopts.ReusedKey, lopts.StagedKey = d.Key, d.ReusedKey, d.StagedKey
+		lopts.Key = d.Key
 	}
 	if err := localca.Issue(cert, ca, store, lopts); err != nil {
 		return err
@@ -2298,7 +2312,7 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -2414,7 +2428,7 @@ func cmdDelete(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -2509,7 +2523,7 @@ func cmdRename(p *paths.Paths, args []string) int {
 		logError(err)
 		return 1
 	}
-	lk, err := lock.Acquire(store.LockPath(), 5*time.Second)
+	lk, err := lockState(store)
 	if err != nil {
 		logError(err)
 		return 1
@@ -2525,6 +2539,10 @@ func cmdRename(p *paths.Paths, args []string) int {
 	}
 	if _, err := os.Stat(store.CertDir(newName)); err == nil {
 		fmt.Fprintf(os.Stderr, "gibcert: certificate %q already exists in storage\n", newName)
+		return 1
+	}
+	if err := store.RecoverCert(oldName); err != nil {
+		logError(err)
 		return 1
 	}
 

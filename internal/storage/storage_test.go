@@ -271,16 +271,7 @@ func TestReadKeyRejectsInvalidPEMAndAcceptsLegacyECKey(t *testing.T) {
 
 func TestWriteCertificateDERHelpers(t *testing.T) {
 	dir := t.TempDir()
-	chainPath := filepath.Join(dir, "chain.pem")
-	if err := WriteCertChainDER(chainPath, [][]byte{{1, 2, 3}, {4, 5, 6}}, 0o644); err != nil {
-		t.Fatalf("WriteCertChainDER: %v", err)
-	}
-	assertFileMode(t, chainPath, 0o644)
-	chainBytes, err := os.ReadFile(chainPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, rest := pem.Decode(chainBytes)
+	first, rest := pem.Decode(EncodeCerts([]byte{1, 2, 3}, []byte{4, 5, 6}))
 	second, rest := pem.Decode(rest)
 	if first == nil || second == nil || len(rest) != 0 {
 		t.Fatalf("chain PEM decode failed: first=%v second=%v rest=%q", first, second, rest)
@@ -331,61 +322,6 @@ func TestWriteFileAtomicOverwritesWithMode(t *testing.T) {
 			t.Fatalf("unexpected temporary file left behind: %s", entry.Name())
 		}
 	}
-}
-
-func TestPromoteNextKeyArchivesLiveKey(t *testing.T) {
-	store := New(t.TempDir())
-	paths := store.CertPaths("example.com")
-	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	archived, promoted, err := PromoteNextKey(paths, time.Date(2026, 5, 22, 12, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("PromoteNextKey without staged key: %v", err)
-	}
-	if promoted || archived != "" {
-		t.Fatalf("PromoteNextKey without staged key got archived=%q promoted=%v", archived, promoted)
-	}
-
-	if err := os.WriteFile(paths.Key, []byte("live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(paths.KeyNext, []byte("next"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	archived, promoted, err = PromoteNextKey(paths, time.Date(2026, 5, 22, 12, 1, 2, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("PromoteNextKey: %v", err)
-	}
-	if !promoted {
-		t.Fatal("PromoteNextKey promoted=false, want true")
-	}
-	if filepath.Base(archived) != "privkey-20260522T120102Z.pem" {
-		t.Fatalf("archive path got %q", archived)
-	}
-	assertFileContent(t, archived, "live")
-	assertFileContent(t, paths.Key, "next")
-	if _, err := os.Stat(paths.KeyNext); !os.IsNotExist(err) {
-		t.Fatalf("staged key still exists: %v", err)
-	}
-	assertFileMode(t, archived, 0o600)
-
-	withoutLive := store.CertPaths("without-live")
-	if err := os.MkdirAll(withoutLive.Dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(withoutLive.KeyNext, []byte("new-live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	archived, promoted, err = PromoteNextKey(withoutLive, time.Date(2026, 5, 22, 12, 2, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("PromoteNextKey without live key: %v", err)
-	}
-	if !promoted || archived != "" {
-		t.Fatalf("PromoteNextKey without live key got archived=%q promoted=%v", archived, promoted)
-	}
-	assertFileContent(t, withoutLive.Key, "new-live")
 }
 
 func TestArchivePrivateKeyAndPrune(t *testing.T) {
