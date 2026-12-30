@@ -144,6 +144,31 @@ func ReadKey(path string) (crypto.Signer, error) {
 	return nil, fmt.Errorf("parse private key in %s: unsupported key encoding", path)
 }
 
+// CredentialPath returns one certification path of a PEM credential list
+// (draft-ietf-tls-trust-anchor-ids-08 section 7.5): the serialized property
+// list, which is encoded as empty if there is none, then the certificates.
+func CredentialPath(properties, chainPEM []byte) []byte {
+	if len(properties) == 0 {
+		properties = []byte{0, 0}
+	}
+	return append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE PROPERTIES", Bytes: properties}), chainPEM...)
+}
+
+// ReadCredentialList returns the PEM credential list of a stored certificate.
+// Imported certificates and those issued by older versions have none stored, so
+// theirs is the full chain without properties.
+func ReadCredentialList(paths CertPaths) ([]byte, error) {
+	list, err := os.ReadFile(paths.CredentialList)
+	if !errors.Is(err, os.ErrNotExist) {
+		return list, err
+	}
+	fullchain, err := os.ReadFile(paths.Fullchain)
+	if err != nil {
+		return nil, err
+	}
+	return CredentialPath(nil, fullchain), nil
+}
+
 func WriteCertChainDER(path string, chain [][]byte, mode os.FileMode) error {
 	var out []byte
 	for _, der := range chain {

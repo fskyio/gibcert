@@ -63,6 +63,17 @@ func assertNoDeployStages(t *testing.T, dirs ...string) {
 	}
 }
 
+func stagedKind(t *testing.T, s *stagedDeploy, kind string) *stagedFile {
+	t.Helper()
+	for i := range s.files {
+		if s.files[i].kind == kind {
+			return &s.files[i]
+		}
+	}
+	t.Fatalf("no staged file of kind %q", kind)
+	return nil
+}
+
 func TestRollbackRetainsBackupOnRestoreFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory write permission failures")
@@ -99,8 +110,8 @@ func TestRollbackRetainsBackupOnRestoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Backups are owner-only until rollback restores the original 0640.
-	assertMode(t, staged.files[2].backup, 0o600)
-	assertMode(t, staged.files[3].backup, 0o600)
+	assertMode(t, stagedKind(t, &staged, "fullchain").backup, 0o600)
+	assertMode(t, stagedKind(t, &staged, "key").backup, 0o600)
 	if err := staged.install(); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +119,7 @@ func TestRollbackRetainsBackupOnRestoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(privDir, 0o755)
-	backup := staged.files[3].backup
+	backup := stagedKind(t, &staged, "key").backup
 	err := staged.rollback()
 	if err == nil || !strings.Contains(err.Error(), backup) {
 		t.Fatalf("rollback = %v, want retained backup path %s", err, backup)
@@ -158,7 +169,7 @@ func TestApplyReplacesSymlinkWithoutReadingThrough(t *testing.T) {
 	if got := staged.result.Changed; len(got) != 1 || got[0] != "fullchain" {
 		t.Fatalf("changed = %v, want fullchain", got)
 	}
-	if f := staged.files[2]; f.backup != "" || !f.link || f.linkTarget != secret {
+	if f := stagedKind(t, &staged, "fullchain"); f.backup != "" || !f.link || f.linkTarget != secret {
 		t.Fatalf("staged link backup %q, link %v to %q; want only the target %q recorded", f.backup, f.link, f.linkTarget, secret)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {

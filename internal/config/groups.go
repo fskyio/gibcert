@@ -227,6 +227,7 @@ func overlayDeploy(base, over *Deploy, certName string, strict bool) []error {
 		{"cert", &base.Cert, &over.Cert},
 		{"chain", &base.Chain, &over.Chain},
 		{"fullchain", &base.Fullchain, &over.Fullchain},
+		{"credential-list", &base.CredentialList, &over.CredentialList},
 		{"key", &base.Key, &over.Key},
 		{"cert-der", &base.CertDER, &over.CertDER},
 		{"key-der", &base.KeyDER, &over.KeyDER},
@@ -277,7 +278,7 @@ func expandCertTemplates(cert *Certificate) []error {
 	}
 	repl := map[string]string{"cert": cert.Name, "name": first}
 	for _, d := range cert.Deploys {
-		for _, p := range []*string{&d.Cert, &d.Chain, &d.Fullchain, &d.Key, &d.CertDER, &d.KeyDER} {
+		for _, p := range []*string{&d.Cert, &d.Chain, &d.Fullchain, &d.CredentialList, &d.Key, &d.CertDER, &d.KeyDER} {
 			if *p == "" {
 				continue
 			}

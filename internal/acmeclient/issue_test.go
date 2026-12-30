@@ -203,7 +203,7 @@ func TestSelectChainAndPEMDecode(t *testing.T) {
 
 	defaultChain := pemChain(leaf.der, root.der)
 	alternateChain := pemChain(otherLeaf.der, otherRoot.der)
-	selected, err := selectChain([]acme.Certificate{
+	_, selected, err := selectChain([]acme.Certificate{
 		{ChainPEM: defaultChain},
 		{ChainPEM: alternateChain},
 	}, "Root B")
@@ -214,14 +214,14 @@ func TestSelectChainAndPEMDecode(t *testing.T) {
 		t.Fatalf("selected chain got %d certs, top=%x", len(selected), selected[len(selected)-1])
 	}
 
-	selected, err = selectChain([]acme.Certificate{{ChainPEM: defaultChain}}, "")
+	_, selected, err = selectChain([]acme.Certificate{{ChainPEM: defaultChain}}, "")
 	if err != nil {
 		t.Fatalf("selectChain default: %v", err)
 	}
 	if len(selected) != 2 || string(selected[0]) != string(leaf.der) {
 		t.Fatalf("default chain got %d certs", len(selected))
 	}
-	if _, err := selectChain([]acme.Certificate{{ChainPEM: defaultChain}}, "Missing Root"); err == nil {
+	if _, _, err := selectChain([]acme.Certificate{{ChainPEM: defaultChain}}, "Missing Root"); err == nil {
 		t.Fatal("selectChain matched missing preferred chain")
 	}
 	if _, err := pemChainToDER([]byte("not certificates")); err == nil {

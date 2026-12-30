@@ -455,6 +455,10 @@ func fakeIssueClient(t *testing.T, authz *acme.Authorization, chain func(*x509.C
 		case "/certificate":
 			downloaded = true
 			w.Header().Set("Content-Type", "application/pem-certificate-chain")
+			if strings.HasPrefix(string(certificate), "-----BEGIN CERTIFICATE PROPERTIES-----") {
+				w.Header().Set("Content-Type", "application/pem-certificate-chain-with-properties")
+				w.Header().Set("Link", `<`+srv.URL+`/landmark>; rel="acme-optional-alternate"`)
+			}
 			_, _ = w.Write(certificate)
 		default:
 			http.NotFound(w, r)

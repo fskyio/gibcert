@@ -101,11 +101,15 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 	if err != nil {
 		return nil, fmt.Errorf("read canonical fullchain: %w", err)
 	}
+	srcCredentials, err := storage.ReadCredentialList(paths)
+	if err != nil {
+		return nil, fmt.Errorf("read canonical credential list: %w", err)
+	}
 	srcKey, err := os.ReadFile(paths.Key)
 	if err != nil {
 		return nil, fmt.Errorf("read canonical privkey: %w", err)
 	}
-	material := Material{Cert: srcCert, Chain: srcChain, Fullchain: srcFullchain, Key: srcKey}
+	material := Material{Cert: srcCert, Chain: srcChain, Fullchain: srcFullchain, CredentialList: srcCredentials, Key: srcKey}
 
 	var results []Result
 	var remoteErrs []error

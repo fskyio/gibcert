@@ -880,6 +880,8 @@ func parseDeploy(d *scfg.Directive) (*Deploy, error) {
 			dep.Chain, err = singleParam(c)
 		case "fullchain":
 			dep.Fullchain, err = singleParam(c)
+		case "credential-list":
+			dep.CredentialList, err = singleParam(c)
 		case "key":
 			dep.Key, err = singleParam(c)
 		case "cert-der":

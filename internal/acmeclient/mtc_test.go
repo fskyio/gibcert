@@ -122,6 +122,9 @@ func merkleTreeChain(t *testing.T, csr *x509.CertificateRequest, defect string) 
 	if defect == "leaf-ca-extension" {
 		leaf.ExtraExtensions = []pkix.Extension{marker}
 	}
+	if defect == "other-issuer" {
+		ca.Subject.CommonName = "Other Merkle Tree test CA"
+	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, csr.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)

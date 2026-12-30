@@ -218,6 +218,7 @@ let
           deploys.remote-edge = {
             hosts = [ "edge1" ];
             fullchain = "/var/lib/nginx/tls/{name}/fullchain.pem";
+            credentialList = "/var/lib/nginx/tls/{name}/credential-list.pem";
             key = "/var/lib/nginx/tls/{name}/privkey.pem";
             group = "nginx";
             mode = "0640";

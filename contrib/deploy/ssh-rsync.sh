@@ -57,6 +57,7 @@ names=
 add_file cert "${GIBCERT_CERT_PATH:-}" cert.pem
 add_file chain "${GIBCERT_CHAIN_PATH:-}" chain.pem
 add_file fullchain "${GIBCERT_FULLCHAIN_PATH:-}" fullchain.pem
+add_file credential-list "${GIBCERT_CREDENTIAL_LIST_PATH:-}" credential-list.pem
 add_file key "${GIBCERT_KEY_PATH:-}" privkey.pem
 add_file cert-der "${GIBCERT_CERT_DER_PATH:-}" cert.der
 add_file key-der "${GIBCERT_KEY_DER_PATH:-}" privkey.der

@@ -32,6 +32,7 @@ $files = @(
         @{ Kind = "cert"; Path = $env:GIBCERT_CERT_PATH; Name = "cert.pem" },
         @{ Kind = "chain"; Path = $env:GIBCERT_CHAIN_PATH; Name = "chain.pem" },
         @{ Kind = "fullchain"; Path = $env:GIBCERT_FULLCHAIN_PATH; Name = "fullchain.pem" },
+        @{ Kind = "credential-list"; Path = $env:GIBCERT_CREDENTIAL_LIST_PATH; Name = "credential-list.pem" },
         @{ Kind = "key"; Path = $env:GIBCERT_KEY_PATH; Name = "privkey.pem" },
         @{ Kind = "cert-der"; Path = $env:GIBCERT_CERT_DER_PATH; Name = "cert.der" },
         @{ Kind = "key-der"; Path = $env:GIBCERT_KEY_DER_PATH; Name = "privkey.der" }

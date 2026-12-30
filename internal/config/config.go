@@ -303,18 +303,19 @@ type RenewSpec struct {
 }
 
 type Deploy struct {
-	Name      string
-	Cert      string
-	Chain     string
-	Fullchain string
-	Key       string
-	CertDER   string
-	KeyDER    string
-	Owner     string
-	Group     string
-	Mode      *fs.FileMode
-	Before    string
-	After     string
+	Name           string
+	Cert           string
+	Chain          string
+	Fullchain      string
+	CredentialList string
+	Key            string
+	CertDER        string
+	KeyDER         string
+	Owner          string
+	Group          string
+	Mode           *fs.FileMode
+	Before         string
+	After          string
 	// Hosts names the remote hosts the target installs on; empty means this
 	// machine.
 	Hosts []string

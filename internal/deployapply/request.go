@@ -44,6 +44,7 @@ var FileKinds = []FileKind{
 	{"cert", 0o644, "GIBCERT_CERT_PATH"},
 	{"chain", 0o644, "GIBCERT_CHAIN_PATH"},
 	{"fullchain", 0o644, "GIBCERT_FULLCHAIN_PATH"},
+	{"credential-list", 0o644, "GIBCERT_CREDENTIAL_LIST_PATH"},
 	{"key", 0o600, "GIBCERT_KEY_PATH"},
 	{"cert-der", 0o644, "GIBCERT_CERT_DER_PATH"},
 	{"key-der", 0o600, "GIBCERT_KEY_DER_PATH"},

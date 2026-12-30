@@ -144,6 +144,7 @@ let
       ++ optDir "cert" d.cert
       ++ optDir "chain" d.chain
       ++ optDir "fullchain" d.fullchain
+      ++ optDir "credential-list" d.credentialList
       ++ optDir "key" d.key
       ++ optDir "cert-der" d.certDer
       ++ optDir "key-der" d.keyDer
@@ -603,6 +604,7 @@ let
         cert = if over.cert != null then over.cert else base.cert;
         chain = if over.chain != null then over.chain else base.chain;
         fullchain = if over.fullchain != null then over.fullchain else base.fullchain;
+        credentialList = if over.credentialList != null then over.credentialList else base.credentialList;
         key = if over.key != null then over.key else base.key;
         certDer = if over.certDer != null then over.certDer else base.certDer;
         keyDer = if over.keyDer != null then over.keyDer else base.keyDer;
@@ -645,6 +647,7 @@ let
             cert = expand d.cert;
             chain = expand d.chain;
             fullchain = expand d.fullchain;
+            credentialList = expand d.credentialList;
             key = expand d.key;
             certDer = expand d.certDer;
             keyDer = expand d.keyDer;

@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and CI.
 - `rfc2136`/`nsupdate` providers accept a TSIG key file from a
   `systemd-credential` secret.
+- Landmark-relative Merkle Tree Certificates. `gibcert renew` fetches them once
+  the CA has them, without delaying the standalone certificate. The new deploy
+  directive `credential-list` installs both forms with their trust anchor
+  properties in one file, for TLS servers that support trust anchor IDs. Remote
+  hosts need an updated `gibcert-receive` to use it.
 
 ### Changed
 - `gibcert import <client> <path>` now imports both ACME accounts and

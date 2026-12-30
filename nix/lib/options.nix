@@ -320,6 +320,12 @@ let
         description = "Fullchain (leaf + chain) PEM destination path. Supports `{cert}` and `{name}`.";
       };
 
+      credentialList = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "PEM credential list destination path, for TLS servers that support trust anchor IDs. Requires an ACME CA. Supports `{cert}` and `{name}`.";
+      };
+
       key = mkOption {
         type = types.nullOr types.str;
         default = null;

@@ -219,6 +219,11 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		r.Detail = fmt.Sprintf("write fullchain: %v", err)
 		return r
 	}
+	if err := os.Remove(paths.CredentialList); err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.Status = StatusFailed
+		r.Detail = fmt.Sprintf("remove stale credential list: %v", err)
+		return r
+	}
 	if err := storage.WriteKey(paths.Key, signer); err != nil {
 		r.Status = StatusFailed
 		r.Detail = fmt.Sprintf("write key: %v", err)

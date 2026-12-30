@@ -1682,7 +1682,7 @@ func cmdRenew(p *paths.Paths, args []string) int {
 	now := time.Now()
 	for _, cert := range order {
 		d := renew.ShouldRenew(cfg, cert, store, now)
-		if d.Due || (!noDeploy && len(cert.Deploys) != 0) || renew.TLSAReconcileReason(cert, store) != "" {
+		if d.Due || (!noDeploy && len(cert.Deploys) != 0) || renew.TLSAReconcileReason(cert, store) != "" || acmeclient.OptionalAlternatesReady(store, cert.Name, now) {
 			work = append(work, renewalWork{cert: cert, due: d.Due})
 		}
 		if verbose && !d.Due {
@@ -1780,6 +1780,12 @@ func cmdRenew(p *paths.Paths, args []string) int {
 		} else {
 			if verbose && item.due {
 				fmt.Printf("%s: no longer due; reconciling deployment\n", cert.Name)
+			}
+			// Best-effort like ARI: the stored certificate works without them.
+			if acmeclient.OptionalAlternatesReady(store, cert.Name, time.Now()) {
+				if err := fetchOptionalAlternates(cfg, store, cert.Name, out); err != nil && verbose {
+					fmt.Printf("%s: %v\n", cert.Name, err)
+				}
 			}
 			if reason := renew.TLSAReconcileReason(cert, store); reason != "" {
 				if verbose {
@@ -2094,6 +2100,22 @@ func refreshARI(ctx context.Context, cfg *config.Config, store *storage.Store, _
 				info.SelectedTime.Format(time.RFC3339))
 		}
 	}
+}
+
+// fetchOptionalAlternates adds the optional certificate chains that are ready to
+// the credential list of a stored certificate, using the account that issued it.
+func fetchOptionalAlternates(cfg *config.Config, store *storage.Store, certName string, out io.Writer) error {
+	meta, err := store.LoadCertMeta(certName)
+	if err != nil {
+		return err
+	}
+	httpClient, err := acmeHTTPClient(proxyForAccount(cfg, meta.Account, meta.Directory))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return acmeclient.FetchOptionalAlternates(ctx, store, certName, httpClient, time.Now(), out)
 }
 
 // ariFresh reports whether cached ARI is still authoritative for the given leaf
@@ -2767,6 +2789,18 @@ func cmdShow(p *paths.Paths, args []string) int {
 	fmt.Printf("  chain:     %s\n", paths.Chain)
 	fmt.Printf("  fullchain: %s\n", paths.Fullchain)
 	fmt.Printf("  key:       %s\n", paths.Key)
+	if _, err := os.Stat(paths.CredentialList); err == nil {
+		fmt.Printf("  credential-list: %s\n", paths.CredentialList)
+	}
+	if meta != nil {
+		for _, alt := range meta.OptionalAlternates {
+			next := "at the next renew run"
+			if !alt.Ready(time.Now()) {
+				next = "after " + formatInstant(*alt.RetryAfter)
+			}
+			fmt.Printf("  pending:   optional certificate chain, requested %s\n", next)
+		}
+	}
 	if cert.TLSA != nil {
 		printTLSAStatus(cert, store)
 	}
@@ -2783,8 +2817,8 @@ func cmdShow(p *paths.Paths, args []string) int {
 				fmt.Printf("  %s@%s:\n", d.Name, host)
 			}
 			for _, it := range []struct{ kind, path string }{
-				{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"key", d.Key},
-				{"cert-der", d.CertDER}, {"key-der", d.KeyDER},
+				{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList},
+				{"key", d.Key}, {"cert-der", d.CertDER}, {"key-der", d.KeyDER},
 			} {
 				if it.path != "" {
 					printDeployPathStatus(it.kind, it.path, deployDetails[deployStatusKey(d.Name, host, it.kind, it.path)])
@@ -2924,6 +2958,7 @@ func deployStatuses(cert *config.Certificate, store *storage.Store) []deployPath
 			{"cert", d.Cert},
 			{"chain", d.Chain},
 			{"fullchain", d.Fullchain},
+			{"credential-list", d.CredentialList},
 			{"key", d.Key},
 			{"cert-der", d.CertDER},
 			{"key-der", d.KeyDER},
@@ -2991,6 +3026,8 @@ func readDeploySource(kind string, paths storage.CertPaths) ([]byte, error) {
 		return os.ReadFile(paths.Chain)
 	case "fullchain":
 		return os.ReadFile(paths.Fullchain)
+	case "credential-list":
+		return storage.ReadCredentialList(paths)
 	case "key":
 		return os.ReadFile(paths.Key)
 	case "cert-der":
