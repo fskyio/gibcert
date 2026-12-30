@@ -169,7 +169,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		accountName = cert.Account
 	}
 	replaces := ariReplaces(store, cert.Name, accountName, c.DirectoryURL(), out)
-	order, err := c.newOrder(ctx, acme.Order{Identifiers: ids, Profile: profile, Replaces: replaces})
+	order, err := c.newOrder(ctx, acme.Order{Identifiers: ids, Profile: profile, Replaces: replaces}, out)
 	if err != nil {
 		return fmt.Errorf("authorize order: %w", err)
 	}
@@ -721,13 +721,16 @@ func dnsPersistChallengeExpectations(chal acme.Challenge, configuredIssuer, acco
 // "malformed" for a certificate it cannot look up, which includes every Merkle
 // Tree Certificate for now, and "unauthorized" for one of another account. Both
 // types have other causes too; those fail the second order the same way.
-func (c *Client) newOrder(ctx context.Context, order acme.Order) (acme.Order, error) {
+func (c *Client) newOrder(ctx context.Context, order acme.Order, out io.Writer) (acme.Order, error) {
 	o, err := c.acme.NewOrder(ctx, c.account, order)
 	if err != nil && order.Replaces != "" {
 		var prob acme.Problem
 		if errors.As(err, &prob) {
 			switch prob.Type {
 			case acme.ProblemTypeAlreadyReplaced, acme.ProblemTypeMalformed, acme.ProblemTypeUnauthorized:
+				if out != nil {
+					fmt.Fprintf(out, "  CA rejected ARI replaces hint (%s); retrying without it\n", prob.Type)
+				}
 				order.Replaces = ""
 				return c.acme.NewOrder(ctx, c.account, order)
 			}

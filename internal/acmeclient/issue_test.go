@@ -340,15 +340,20 @@ func testNewOrderReplaces(t *testing.T, problem string, status int, replaces str
 			PrivateKey: key,
 		},
 	}
+	var out strings.Builder
 	order, err := client.newOrder(context.Background(), acme.Order{
 		Identifiers: []acme.Identifier{{Type: "dns", Value: "example.com"}},
 		Replaces:    replaces,
-	})
+	}, &out)
 	if (err != nil) != wantErr {
 		t.Fatalf("newOrder error = %v, want error %t", err, wantErr)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("replaces per request got %q, want %q", got, want)
+	}
+	retried := len(want) > 1
+	if strings.Contains(out.String(), "retrying without it") != retried {
+		t.Fatalf("output %q, want retry log %t", out.String(), retried)
 	}
 	if !wantErr && order.Location != srv.URL+"/order/1" {
 		t.Fatalf("order location got %q", order.Location)

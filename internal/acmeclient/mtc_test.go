@@ -80,6 +80,7 @@ func TestValidateIssuedChainRejectsMerkleTreeMismatch(t *testing.T) {
 	}{
 		{"other-ca", "issuer name does not match"},
 		{"classical-ca", "issuer is not a Merkle Tree CA"},
+		{"non-critical-ca-extension", "issuer is not a Merkle Tree CA"},
 		{"not-a-ca", "issuer is not a Merkle Tree CA"},
 		// A Merkle Tree CA key must not sign certificates directly.
 		{"classical-leaf", "certificate 2 has unhandled critical extensions"},
@@ -133,6 +134,10 @@ func merkleTreeChain(t *testing.T, csr *x509.CertificateRequest, defect string) 
 		ca.Subject.CommonName = "Other Merkle Tree test CA"
 	case "classical-ca":
 		ca.ExtraExtensions = nil
+	case "non-critical-ca-extension":
+		nonCritical := marker
+		nonCritical.Critical = false
+		ca.ExtraExtensions = []pkix.Extension{nonCritical}
 	case "not-a-ca":
 		ca.IsCA = false
 	case "ca-critical-extension":

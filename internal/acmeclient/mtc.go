@@ -54,7 +54,7 @@ func isMerkleTreeCertificate(cert *x509.Certificate) bool {
 // is up to each relying party.
 func checkMerkleTreeIssuer(leaf, ca *x509.Certificate) error {
 	isMerkleTreeCA := slices.ContainsFunc(ca.Extensions, func(ext pkix.Extension) bool {
-		return ext.Id.Equal(oidMTCCertificationAuthority)
+		return ext.Critical && ext.Id.Equal(oidMTCCertificationAuthority)
 	})
 	if !ca.IsCA || !isMerkleTreeCA {
 		return errors.New("issuer is not a Merkle Tree CA")
