@@ -154,7 +154,7 @@ gibcert asks for confirmation unless `--yes` is given. Local state is deleted on
 
 ### `gibcert ca list`
 
-List built-in and configured CA profiles. Local CAs also show readiness and expiry.
+List built-in and configured CA profiles. Local CAs also show readiness and expiry, and `discontinued` marks a CA that no longer issues certificates.
 
 ### `gibcert ca show <ca>`
 

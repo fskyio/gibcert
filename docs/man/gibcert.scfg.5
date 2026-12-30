@@ -48,7 +48,9 @@ Default ACME certificate profile to request. Individual certificates may
 override it. Advertised profiles are listed by gibcert ca show.
 .PP
 Built-in ACME profiles are letsencrypt, letsencrypt-staging, zerossl,
-google, buypass, and sslcom.
+google, and sslcom. The buypass profile is deprecated: Buypass stopped issuing
+certificates in October 2025. Existing configs that name it still load, but
+gibcert does not issue from it.
 .PP
 CA, account, and certificate names are used as directory names under the state
 directory. They must be single path components: empty names, ., .., and names

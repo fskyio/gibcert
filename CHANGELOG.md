@@ -59,6 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gibcert logs a warning with the record to delete by hand and stops tracking
   it, instead of retrying on every run.
 
+### Deprecated
+- The built-in `buypass` CA profile. Buypass stopped issuing certificates in
+  October 2025. Configs that name it still load and old state can still be
+  imported and inspected, but gibcert no longer contacts it for issuance:
+  `gibcert check` warns, and issuance fails with an explanation or moves on to
+  the next `failover` issuer. See "Built-in CA Profiles" in
+  `docs/configuration.md` for how to migrate.
+
 ### Fixed
 - An interrupted `gibcert account rotate-key` no longer loses the account. The
   new key was deleted after any error, even if the CA had already switched to

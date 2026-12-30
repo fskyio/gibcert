@@ -33,10 +33,15 @@ These ACME CA profiles are available without a `ca` block:
 | `letsencrypt-staging` | `https://acme-staging-v02.api.letsencrypt.org/directory` |
 | `zerossl` | `https://acme.zerossl.com/v2/DV90` |
 | `google` | `https://dv.acme-v02.api.pki.goog/directory` |
-| `buypass` | `https://api.buypass.com/acme/directory` |
 | `sslcom` | `https://acme.ssl.com/sslcom-dv/directory` |
 
 A user-defined `ca` block with the same name overrides a built-in profile.
+
+The `buypass` profile is deprecated. Buypass [stopped issuing TLS certificates](https://www.buypass.com/products/tls-ssl-certificates/discontinues-issuance-of-tls-ssl-certificates) in October 2025 and shut down its certificate status services in October 2026. gibcert still knows the name, so existing configs load and old state can be imported and inspected, but it does not try to issue from it: `gibcert check` prints a warning, and issuance fails or moves on to the next `failover` issuer. To migrate:
+
+1. Replace `ca buypass` in certificates, accounts, and `failover` blocks with another CA. Except for Let's Encrypt, the built-in CAs need an `account` with `eab`.
+2. Run `gibcert apply`. Certificates from Buypass are replaced.
+3. Run `gibcert prune --accounts` to remove the unused `ca:buypass` account.
 
 ## Top-level Blocks
 
@@ -505,7 +510,7 @@ certificate example.com {
 
   failover {
     ca letsencrypt         # implicit "ca:letsencrypt" account
-    account sectigo        # explicit account
+    account google         # explicit account
   }
 
   challenge http-01 {

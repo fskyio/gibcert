@@ -41,9 +41,10 @@ var builtinCAs = []*CA{
 		Directory: "https://dv.acme-v02.api.pki.goog/directory",
 	},
 	{
-		Name:      "buypass",
-		Type:      "acme",
-		Directory: "https://api.buypass.com/acme/directory",
+		Name:         "buypass",
+		Type:         "acme",
+		Directory:    "https://api.buypass.com/acme/directory",
+		Discontinued: "October 2025",
 	},
 	{
 		Name:      "sslcom",
@@ -113,6 +114,16 @@ func acmeIssuerAccount(cfg *Config, issuer Issuer) (*Account, error) {
 		Directory: ca.Directory,
 		Proxy:     ca.Proxy,
 	}, nil
+}
+
+// CheckIssuing returns an error if the CA of account no longer issues
+// certificates.
+func CheckIssuing(cfg *Config, account *Account) error {
+	ca := issuerCA(cfg, account.CA)
+	if ca == nil || ca.Discontinued == "" {
+		return nil
+	}
+	return fmt.Errorf("ca %q stopped issuing certificates in %s; configure another CA", ca.Name, ca.Discontinued)
 }
 
 // LocalCAForCertificate identifies certificates configured for local signing.

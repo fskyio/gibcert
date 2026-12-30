@@ -18,10 +18,15 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"gitfield.org/fsky/gibcert/internal/config"
+	"gitfield.org/fsky/gibcert/internal/paths"
+	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
 func acct(name string) *config.Account { return &config.Account{Name: name} }
@@ -83,6 +88,62 @@ func TestIssueWithFailoverAllFail(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("joined error %q missing %q", err, want)
 		}
+	}
+}
+
+// Configs that still name Buypass must keep loading: one dead CA may not stop
+// the renewal of unrelated certificates.
+func TestDiscontinuedCA(t *testing.T) {
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+ca dev {
+  type local
+}
+certificate dead.example {
+  ca buypass
+  names dead.example
+  challenge http-01 {
+    webroot %s
+  }
+}
+certificate other.example {
+  ca dev
+  names other.example
+}
+`, dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const explanation = "stopped issuing certificates in October 2025"
+
+	_, errOut, code := captureCommand(t, func() int { return cmdCheck(p, []string{"--no-preflight"}) })
+	if code != 0 || strings.Count(errOut, explanation) != 1 || !strings.Contains(errOut, "dead.example") {
+		t.Fatalf("check got code=%d stderr=%q, want one warning", code, errOut)
+	}
+	_, errOut, code = captureCommand(t, func() int { return cmdRenew(p, []string{"--no-jitter"}) })
+	if code != 1 || !strings.Contains(errOut, explanation) {
+		t.Fatalf("renew got code=%d stderr=%q, want the reason", code, errOut)
+	}
+	store := storage.New(p.State)
+	if _, err := store.LoadCertMeta("other.example"); err != nil {
+		t.Fatalf("the unrelated certificate was not issued: %v", err)
+	}
+	if accountDirExists(store, "ca:buypass") {
+		t.Fatal("created an account for a CA that does not issue")
+	}
+	out, _, code := captureCommand(t, func() int { return cmdCA(p, []string{"show", "buypass"}) })
+	if code != 0 || !strings.Contains(out, "https://api.buypass.com/acme/directory") || !strings.Contains(out, "discontinued") {
+		t.Fatalf("ca show got code=%d stdout=%q", code, out)
+	}
+	out, _, code = captureCommand(t, func() int { return cmdCA(p, []string{"list"}) })
+	if code != 0 || strings.Count(out, "discontinued") != 1 {
+		t.Fatalf("ca list got code=%d stdout=%q", code, out)
+	}
+
+	// A CA of the same name in the config is another CA.
+	cfg := &config.Config{CAs: []*config.CA{{Name: "buypass", Type: "acme", Directory: "https://acme.example/directory"}}}
+	if err := config.CheckIssuing(cfg, &config.Account{Name: "mine", CA: "buypass"}); err != nil {
+		t.Fatalf("CheckIssuing with a configured CA: %v", err)
 	}
 }
 

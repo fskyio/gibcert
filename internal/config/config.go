@@ -79,6 +79,10 @@ type CA struct {
 	// certificates issued by this CA. Individual certificates may override
 	// it. Empty means no profile is requested.
 	Profile string
+	// Discontinued says since when a built-in CA no longer issues certificates.
+	// Its profile is only kept so that existing configs load and stored state
+	// can be read. It is empty for every other CA.
+	Discontinued string
 }
 
 type Account struct {

@@ -456,6 +456,9 @@ func cmdCAList(cfg *config.Config, store *storage.Store) int {
 	for _, name := range names {
 		ca := cas[name]
 		status := "profile"
+		if ca.Discontinued != "" {
+			status = "discontinued"
+		}
 		if ca.Type == "local" {
 			st := localca.CheckCA(ca, store, time.Now())
 			status = st.Reason
@@ -484,6 +487,10 @@ func cmdCAShow(cfg *config.Config, store *storage.Store, name string) int {
 		}
 		if ca.Profile != "" {
 			fmt.Printf("profile:     %s\n", ca.Profile)
+		}
+		if ca.Discontinued != "" {
+			fmt.Printf("status:      discontinued (stopped issuing certificates in %s)\n", ca.Discontinued)
+			return 0
 		}
 		printACMEDirectoryMeta(ca.Directory, ca.Proxy)
 	case "local":
@@ -1968,6 +1975,9 @@ func issueConfiguredCert(ctx context.Context, store *storage.Store, cfg *config.
 		out = os.Stdout
 	}
 	return issueWithFailover(out, cert.Name, issuers, func(account *config.Account) error {
+		if err := config.CheckIssuing(cfg, account); err != nil {
+			return err
+		}
 		o := opts
 		o.AccountName = account.Name
 		o.CAName = account.CA
