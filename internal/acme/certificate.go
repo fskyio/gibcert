@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
 // Certificate represents a certificate chain, which we usually refer
@@ -43,6 +44,19 @@ type Certificate struct {
 	// It is excluded from JSON marshalling since the
 	// chain is usually stored in its own file.
 	ChainPEM []byte `json:"-"`
+
+	// Properties is the serialized CertificatePropertyList the CA sent with
+	// this chain, if any (draft-ietf-tls-trust-anchor-ids-08 section 7). It
+	// tells a TLS server which clients to send the chain to. It is kept as
+	// received because the server interprets it, including any property
+	// defined later.
+	Properties []byte `json:"-"`
+
+	// OptionalAlternates lists additional chain URLs that may only become
+	// available later, e.g. landmark-relative Merkle Tree Certificates.
+	// Use [Client.GetCertificateChain] with the issuing account to fetch
+	// them separately, without delaying deployment of the initial chain.
+	OptionalAlternates []string `json:"optional_alternates,omitempty"`
 
 	// For convenience, the directory URL of the ACME CA that
 	// issued this certificate. This field is not part of the
@@ -64,8 +78,28 @@ type Certificate struct {
 	RenewalInfo *RenewalInfo `json:"renewal_info,omitempty"`
 }
 
-// GetCertificateChain downloads all available certificate chains originating from
-// the given certURL. This is to be done after an order is finalized.
+// CertificatePendingError indicates that the CA accepted a request for a
+// certificate but the chain is not yet available (HTTP 202).
+type CertificatePendingError struct {
+	URL string
+	// RetryAfter is the earliest suggested time to request the URL again.
+	// It is zero if the CA provided no usable Retry-After header.
+	RetryAfter time.Time
+}
+
+func (e *CertificatePendingError) Error() string {
+	return fmt.Sprintf("certificate at %s is not yet available", e.URL)
+}
+
+const (
+	pemChain               = "application/pem-certificate-chain"
+	pemChainWithProperties = "application/pem-certificate-chain-with-properties"
+)
+
+// GetCertificateChain downloads the chain at certURL and its ordinary
+// alternates after an order is finalized. Optional alternates are returned
+// as URLs only. Requesting one before it is available returns a
+// *[CertificatePendingError] without waiting or polling.
 //
 // "To download the issued certificate, the client simply sends a POST-
 // as-GET request to the certificate URL."
@@ -92,34 +126,46 @@ func (c *Client) getCertificateChain(ctx context.Context, account Account, certU
 		// can't pool this buffer; bytes escape scope
 		buf := new(bytes.Buffer)
 
-		// TODO: set the Accept header? ("application/pem-certificate-chain") See end of §7.4.2
-		resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, certURL, nil, buf)
+		resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, certURL, nil, buf, pemChainWithProperties, pemChain)
+		// An optional alternate may not exist yet. Check the status before
+		// interpreting any response body (draft-ietf-plants-merkle-tree-certs-09
+		// section 9.1).
+		if resp != nil && resp.StatusCode == http.StatusAccepted {
+			retry, _ := retryAfterTime(resp)
+			return resp, &CertificatePendingError{URL: certURL, RetryAfter: retry}
+		}
 		if err != nil {
 			return resp, err
-		}
-		contentType := parseMediaType(resp)
-
-		// extract the chain depending on Content-Type
-		var chainPEM []byte
-		switch contentType {
-		case "application/pem-certificate-chain":
-			chainPEM = buf.Bytes()
-		default:
-			return resp, fmt.Errorf("unrecognized Content-Type from server: %s", contentType)
 		}
 
 		certChain := Certificate{
 			URL:      certURL,
-			ChainPEM: chainPEM,
+			ChainPEM: buf.Bytes(),
 			CA:       c.Directory,
 			Account:  account.Location,
+		}
+		switch contentType := parseMediaType(resp); contentType {
+		case pemChain:
+		case pemChainWithProperties:
+			block, rest := pem.Decode(certChain.ChainPEM)
+			if block == nil || block.Type != "CERTIFICATE PROPERTIES" {
+				return resp, fmt.Errorf("certificate chain does not start with its properties")
+			}
+			certChain.Properties, certChain.ChainPEM = block.Bytes, rest
+		default:
+			return resp, fmt.Errorf("unrecognized Content-Type from server: %s", contentType)
+		}
+		for _, link := range extractLinks(resp, "acme-optional-alternate") {
+			if u, err := resp.Request.URL.Parse(link); err == nil {
+				certChain.OptionalAlternates = append(certChain.OptionalAlternates, u.String())
+			}
 		}
 
 		// attach renewal information once for the leaf certificate, if applicable (RFC 9773).
 		// Skip rel="up" issuer certs and avoid redundant lookups across alternates.
 		if fetchARI {
 			if attachARI && c.dir.RenewalInfo != "" {
-				certDERBlock, _ := pem.Decode(chainPEM)
+				certDERBlock, _ := pem.Decode(certChain.ChainPEM)
 				if certDERBlock != nil && certDERBlock.Type == "CERTIFICATE" {
 					leafCert, err := x509.ParseCertificate(certDERBlock.Bytes)
 					if err != nil {

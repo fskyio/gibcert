@@ -26,3 +26,7 @@ Local modifications:
   - Avoided nil-pointer wrap on invalid orders without an error object, bounded
     HTTP response body reads, and limited GetCertificateChain ARI lookup to the
     primary leaf chain rather than alternates and rel="up" issuers.
+  - Backported certificate properties and optional alternate chains from upstream
+    pull request 68. The property list is kept unparsed in Certificate.Properties
+    instead of being decoded into trust anchor fields, which also avoids the
+    golang.org/x/crypto dependency.
