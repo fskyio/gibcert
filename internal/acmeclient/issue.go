@@ -169,7 +169,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		accountName = cert.Account
 	}
 	replaces := ariReplaces(store, cert.Name, accountName, c.DirectoryURL(), out)
-	order, err := c.newOrder(ctx, acme.Order{Identifiers: ids, Profile: profile, Replaces: replaces})
+	order, err := c.newOrder(ctx, acme.Order{Identifiers: ids, Profile: profile, Replaces: replaces}, out)
 	if err != nil {
 		return fmt.Errorf("authorize order: %w", err)
 	}
@@ -512,6 +512,7 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		return nil, errors.New("chain contained no certificates")
 	}
 	parsed := make([]*x509.Certificate, len(chain))
+	merkleTree := false
 	for i, der := range chain {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
@@ -520,7 +521,14 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		if now.Add(maxNotBeforeSkew).Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
 			return nil, fmt.Errorf("certificate %d is not currently valid", i+1)
 		}
-		if len(cert.UnhandledCriticalExtensions) != 0 {
+		if i == 0 {
+			merkleTree = isMerkleTreeCertificate(cert)
+		}
+		for _, id := range cert.UnhandledCriticalExtensions {
+			// checkMerkleTreeIssuer handles this one below.
+			if merkleTree && i == 1 && id.Equal(oidMTCCertificationAuthority) {
+				continue
+			}
 			return nil, fmt.Errorf("certificate %d has unhandled critical extensions", i+1)
 		}
 		parsed[i] = cert
@@ -551,7 +559,11 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		return nil, fmt.Errorf("leaf does not list requested name %q", name)
 	}
 	for i := range len(parsed) - 1 {
-		if err := parsed[i].CheckSignatureFrom(parsed[i+1]); err != nil {
+		check := parsed[i].CheckSignatureFrom
+		if merkleTree && i == 0 {
+			check = func(ca *x509.Certificate) error { return checkMerkleTreeIssuer(leaf, ca) }
+		}
+		if err := check(parsed[i+1]); err != nil {
 			return nil, fmt.Errorf("certificate %d is not signed by certificate %d: %w", i+1, i+2, err)
 		}
 	}
@@ -701,17 +713,27 @@ func dnsPersistChallengeExpectations(chal acme.Challenge, configuredIssuer, acco
 }
 
 // newOrder creates an order, transparently retrying without the ARI "replaces"
-// field if the CA reports the predecessor certificate has already been replaced
-// (RFC 9773 §5: "The server ... returns an error with status code 409 ... and
-// type "alreadyReplaced"). The renewal itself is still valid, so we drop the
-// hint and try again.
-func (c *Client) newOrder(ctx context.Context, order acme.Order) (acme.Order, error) {
+// field if the CA may have rejected that field. The renewal itself is still
+// valid, so we drop the hint and try again.
+//
+// RFC 9773 section 5 defines "alreadyReplaced" for a predecessor that already
+// has a replacement, but no type for the other checks. Boulder answers
+// "malformed" for a certificate it cannot look up, which includes every Merkle
+// Tree Certificate for now, and "unauthorized" for one of another account. Both
+// types have other causes too; those fail the second order the same way.
+func (c *Client) newOrder(ctx context.Context, order acme.Order, out io.Writer) (acme.Order, error) {
 	o, err := c.acme.NewOrder(ctx, c.account, order)
 	if err != nil && order.Replaces != "" {
 		var prob acme.Problem
-		if errors.As(err, &prob) && prob.Type == acme.ProblemTypeAlreadyReplaced {
-			order.Replaces = ""
-			return c.acme.NewOrder(ctx, c.account, order)
+		if errors.As(err, &prob) {
+			switch prob.Type {
+			case acme.ProblemTypeAlreadyReplaced, acme.ProblemTypeMalformed, acme.ProblemTypeUnauthorized:
+				if out != nil {
+					fmt.Fprintf(out, "  CA rejected ARI replaces hint (%s); retrying without it\n", prob.Type)
+				}
+				order.Replaces = ""
+				return c.acme.NewOrder(ctx, c.account, order)
+			}
 		}
 	}
 	return o, err

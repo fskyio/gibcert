@@ -429,7 +429,7 @@ Inspect imported accounts with `gibcert account list` and `gibcert account show 
 
 Imports are offline by default. Adding `--verify` sends a read-only RFC 8555 `onlyReturnExisting` lookup to confirm the account is still valid at the CA and recover any missing account URL or email without ever creating a new account. Even if an account key was imported offline without a URL, `gibcert apply` performs that lookup first so already-registered accounts (including EAB-bound accounts) keep their existing registration.
 
-The first renewal of an imported certificate omits the ARI `replaces` hint: imported material does not establish that this account obtained the original certificate, and some CAs reject the hint from another account. The renewal still uses a normal ACME order, subject to the CA's usual authorization and rate limits. After gibcert issues a certificate, it sends `replaces` on subsequent orders when the stored leaf, account, and directory match.
+The first renewal of an imported certificate omits the ARI `replaces` hint: imported material does not establish that this account obtained the original certificate, and some CAs reject the hint from another account. The renewal still uses a normal ACME order, subject to the CA's usual authorization and rate limits. After gibcert issues a certificate, it sends `replaces` on subsequent orders when the stored leaf, account, and directory match. If the CA rejects the hint, gibcert retries the order once without it; that order may then count against the CA's rate limits.
 
 ## Hooks
 
