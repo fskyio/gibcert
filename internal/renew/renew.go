@@ -59,6 +59,10 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		return d
 	}
 	meta, _ := store.LoadCertMeta(cert.Name)
+	if meta.Revoked(c.SerialNumber.String()) {
+		d.Due, d.Reason = true, "certificate revoked"
+		return d
+	}
 	if !namesCurrent(cert.Names, meta, c) {
 		d.Due, d.Reason = true, "certificate names differ from configuration"
 		return d

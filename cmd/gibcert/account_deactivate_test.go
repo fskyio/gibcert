@@ -28,7 +28,8 @@ import (
 	"gitfield.org/fsky/gibcert/internal/storage"
 )
 
-// fakeCA is an ACME server that only implements account deactivation.
+// fakeCA is an ACME server that only implements account deactivation and
+// certificate revocation.
 type fakeCA struct {
 	srv   *httptest.Server
 	reply func(w http.ResponseWriter)
@@ -47,7 +48,7 @@ func newFakeCA(t *testing.T, reply func(w http.ResponseWriter)) *fakeCA {
 			w.Header().Set("Content-Type", "application/json")
 			u := ca.srv.URL
 			io.WriteString(w, `{"newNonce":"`+u+`/nonce","newAccount":"`+u+`/new-account","newOrder":"`+u+`/new-order","revokeCert":"`+u+`/revoke","keyChange":"`+u+`/key-change"}`)
-		case r.URL.Path == "/nonce":
+		case r.URL.Path == "/nonce", r.URL.Path == "/revoke":
 			w.WriteHeader(http.StatusOK)
 		case strings.HasPrefix(r.URL.Path, "/acct/"):
 			ca.mu.Lock()

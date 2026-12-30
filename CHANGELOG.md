@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CA issued it but storing it failed.
 - A local CA whose key does not match its certificate is replaced instead of
   signing certificates that no client can verify.
+- Revoked certificates are no longer treated as valid. `deploy`, `apply`, and
+  `renew` refuse to install one, and it stays due until `renew` or `apply` has
+  replaced it, also if the replacement of `gibcert revoke --reissue` failed.
+  After `key-compromise` the replacement never reuses the old key. To retire a
+  revoked certificate instead, remove it from the config.
+- `gibcert revoke` records a certificate that the CA reports as already revoked,
+  instead of failing and leaving it marked as valid.
 - State files are flushed to disk before they replace the previous version, so a
   power loss cannot leave an empty key or metadata file.
 - Renewals no longer fail when the CA rejects the ARI `replaces` hint as

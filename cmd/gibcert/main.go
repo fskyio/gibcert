@@ -1947,7 +1947,13 @@ func acmeAccountOptions(account *config.Account) acmeclient.AccountOptions {
 	return opts
 }
 
+// issueConfiguredCert issues cert from its configured issuers. A certificate
+// revoked for key compromise always gets a new key, however often it takes to
+// replace it: neither key reuse nor TLSA rotation may bring the old one back.
 func issueConfiguredCert(ctx context.Context, store *storage.Store, cfg *config.Config, cert *config.Certificate, clients map[string]*acmeClientEntry, opts acmeclient.IssueOptions) error {
+	if meta, err := store.LoadCertMeta(cert.Name); err == nil && meta.RevokedAt != nil && meta.RevocationReason == "key-compromise" {
+		opts.NewKey = true
+	}
 	if ca, ok, err := config.LocalCAForCertificate(cfg, cert); err != nil {
 		return err
 	} else if ok {
@@ -2386,6 +2392,10 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		}
 		if rerrs := reloads.flush(true); len(rerrs) > 0 {
 			return 1
+		}
+	} else if cfg != nil {
+		if _, err := findCert(cfg, name); err == nil {
+			fmt.Printf("%s: still in the config, so the next renew or apply replaces it; deployed copies stay in place until then\n", name)
 		}
 	}
 	return 0

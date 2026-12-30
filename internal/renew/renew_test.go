@@ -239,6 +239,34 @@ func writeTestLeaf(t *testing.T, store *storage.Store, name string, sans []strin
 	}
 }
 
+func TestShouldRenewRevoked(t *testing.T) {
+	now := time.Now()
+	revokedAt := now.Add(-time.Hour)
+	cert := &config.Certificate{Name: "example.com", Names: []string{"example.com"}}
+	for _, tc := range []struct {
+		name    string
+		meta    storage.CertMeta
+		wantDue bool
+	}{
+		{"valid", storage.CertMeta{SerialNumber: "1"}, false},
+		{"revoked", storage.CertMeta{SerialNumber: "1", RevokedAt: &revokedAt}, true},
+		{"revoked without a serial number", storage.CertMeta{RevokedAt: &revokedAt}, true},
+		{"earlier certificate revoked", storage.CertMeta{SerialNumber: "7", RevokedAt: &revokedAt}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.New(t.TempDir())
+			writeTestCert(t, store, cert.Name, now.Add(-time.Hour), now.Add(89*24*time.Hour))
+			if err := store.SaveCertMeta(cert.Name, tc.meta); err != nil {
+				t.Fatal(err)
+			}
+			d := ShouldRenew(&config.Config{}, cert, store, now)
+			if d.Due != tc.wantDue || (d.Due && d.Reason != "certificate revoked") {
+				t.Fatalf("ShouldRenew got %+v, want due=%v", d, tc.wantDue)
+			}
+		})
+	}
+}
+
 func TestShouldRenewSANSet(t *testing.T) {
 	now := time.Date(2026, 5, 22, 12, 0, 0, 0, time.UTC)
 	ca := &config.CA{Name: "dev", Type: "local"}

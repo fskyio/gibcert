@@ -88,7 +88,7 @@ For ACME certificates, this creates an ACME order and completes the configured c
 
 Renew due certificates and reconcile all configured deploy targets.
 
-A certificate is due when it is missing, unreadable, expired, inside its renewal window, has different configured names, or has a known issuer identity no longer accepted by the configuration. Stored files that are incomplete or do not belong together, and a configured local CA that is not ready, also make it due. `plan`, `apply`, `renew`, `list`, and `show` share this decision. Names are compared as sets with those recorded as requested for the stored leaf, ignoring order, DNS case, and equivalent IP spellings but treating wildcards exactly; the leaf must list every configured name, and extra SANs added by the CA are ignored. Without a matching issuance record, the actual SAN set must equal the configured names. Issuer comparison includes account, CA, issuer type, and ACME directory; a still-configured failover issuer is accepted. Imported certificates and incomplete legacy metadata do not establish issuer ownership. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days.
+A certificate is due when it is missing, unreadable, expired, inside its renewal window, has different configured names, or has a known issuer identity no longer accepted by the configuration. A recorded revocation, stored files that are incomplete or do not belong together, and a configured local CA that is not ready also make it due. `plan`, `apply`, `renew`, `list`, and `show` share this decision. Names are compared as sets with those recorded as requested for the stored leaf, ignoring order, DNS case, and equivalent IP spellings but treating wildcards exactly; the leaf must list every configured name, and extra SANs added by the CA are ignored. Without a matching issuance record, the actual SAN set must equal the configured names. Issuer comparison includes account, CA, issuer type, and ACME directory; a still-configured failover issuer is accepted. Imported certificates and incomplete legacy metadata do not establish issuer ownership. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days.
 
 Deployment reconciliation also runs for otherwise-current certificates (unless `--no-deploy` is set): missing or drifted files and pending per-target success hooks are retried from valid canonical material without reissuance or ACME jitter. The existing metadata, mode, and ownership rules apply. Content changes trigger the usual coalesced reloads; an unchanged target does not reload.
 
@@ -280,6 +280,15 @@ Remote target hosts run the standalone `gibcert-receive` binary over SSH rather 
 Revoke a stored ACME certificate at the CA.
 
 Local CA certificates cannot be revoked through this command.
+
+A revoked certificate is never deployed again, neither by `apply` and `renew` nor by an explicit `deploy`. What happens next depends on the config:
+
+- **The certificate is still configured**: it is due. The next `renew` or `apply` issues and deploys a replacement, and tries again on every run until that succeeds. Pass `--reissue` to do it right away. Copies that are already deployed stay in place until then, because removing them would take the service down.
+- **You want to retire it**: remove it from the config, then run `gibcert delete --undeploy` to remove the local state and the deployed files. `gibcert delete --revoke --undeploy` does all of it in one step. `gibcert prune --certs` also deletes the state of revoked certificates that are not in the config, but not the deployed files.
+
+After a revocation for `key-compromise` the replacement always gets a new key, even with `key { reuse }`. For `tlsa` certificates this skips the pre-publish wait, like `issue --new-key`. After any other reason the usual key settings apply, unless `--reissue` is given.
+
+If the CA reports that the certificate is already revoked, for example because the reply to an earlier attempt was lost, gibcert records the revocation and succeeds.
 
 | Flag | Description |
 | --- | --- |

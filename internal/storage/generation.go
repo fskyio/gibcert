@@ -48,15 +48,11 @@ var ErrMaterialMismatch = errors.New("stored certificate files do not belong tog
 func (m Material) Check() error {
 	mismatch := func(what string) error { return fmt.Errorf("%w: %s", ErrMaterialMismatch, what) }
 
-	certs := pemCertificates(m.Cert)
-	if len(certs) == 0 {
-		return mismatch("cert.pem has no certificate")
-	}
-	leafDER := certs[0]
-	leaf, err := x509.ParseCertificate(leafDER)
+	leaf, err := m.Leaf()
 	if err != nil {
-		return mismatch(fmt.Sprintf("parse cert.pem: %v", err))
+		return mismatch(err.Error())
 	}
+	leafDER := leaf.Raw
 	key, err := parseKey(m.Key, "privkey.pem")
 	if err != nil {
 		return mismatch(err.Error())
@@ -78,6 +74,19 @@ func (m Material) Check() error {
 		return mismatch("credential-list.pem does not contain cert.pem")
 	}
 	return nil
+}
+
+// Leaf parses m.Cert.
+func (m Material) Leaf() (*x509.Certificate, error) {
+	certs := pemCertificates(m.Cert)
+	if len(certs) == 0 {
+		return nil, errors.New("cert.pem has no certificate")
+	}
+	leaf, err := x509.ParseCertificate(certs[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse cert.pem: %w", err)
+	}
+	return leaf, nil
 }
 
 func pemCertificates(data []byte) [][]byte {

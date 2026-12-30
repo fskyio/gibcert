@@ -587,7 +587,7 @@ Directives:
 | `bits 2048|3072|4096` | RSA size. Default is `3072` when omitted. Only valid for RSA. |
 | `reuse` | Reuse an existing certificate key on renewal when it matches the configured key type and parameters. Only valid for certificate keys. |
 
-`reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key.
+`reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key, and when a certificate revoked for `key-compromise` is replaced.
 
 ## Certificate `challenge`
 

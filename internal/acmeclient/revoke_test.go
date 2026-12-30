@@ -86,6 +86,10 @@ func TestReadLeafCert(t *testing.T) {
 
 func TestRevokeUpdatesMetadata(t *testing.T) {
 	var revokeCalls int
+	reply := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{}"))
+	}
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Replay-Nonce", "nonce-value")
@@ -107,8 +111,7 @@ func TestRevokeUpdatesMetadata(t *testing.T) {
 				t.Fatalf("revoke method got %s", r.Method)
 			}
 			_, _ = io.Copy(io.Discard, r.Body)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("{}"))
+			reply(w)
 		default:
 			http.NotFound(w, r)
 		}
@@ -158,7 +161,7 @@ func TestRevokeUpdatesMetadata(t *testing.T) {
 	if meta.RevokedAt == nil || meta.RevocationReason != "key-compromise" {
 		t.Fatalf("revocation metadata got %#v", meta)
 	}
-	if meta.Account != "default" || meta.Directory != srv.URL+"/directory" {
+	if meta.Account != "default" || meta.Directory != srv.URL+"/directory" || !meta.Revoked(cert.cert.SerialNumber.String()) || meta.SerialNumber == "" {
 		t.Fatalf("fallback metadata got %#v", meta)
 	}
 
@@ -180,5 +183,31 @@ func TestRevokeUpdatesMetadata(t *testing.T) {
 	}
 	if len(meta.OptionalAlternates) != 0 {
 		t.Fatalf("OptionalAlternates after revoke = %+v, want empty", meta.OptionalAlternates)
+	}
+
+	// The CA has revoked the certificate, but that was never recorded. The
+	// metadata still describes an earlier certificate.
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{SerialNumber: "earlier", Names: []string{"earlier.example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	reply = func(w http.ResponseWriter) { acmeProblem(w, http.StatusBadRequest, "alreadyRevoked") }
+	if err := Revoke(context.Background(), store, "example.com", "default", srv.URL+"/directory", "superseded"); err != nil {
+		t.Fatalf("Revoke of an already revoked certificate: %v", err)
+	}
+	if meta, err = store.LoadCertMeta("example.com"); err != nil || meta.SerialNumber != cert.cert.SerialNumber.String() || meta.RevokedAt == nil {
+		t.Fatalf("metadata after alreadyRevoked = %+v, %v", meta, err)
+	}
+
+	// Any other refusal means that the certificate is still valid.
+	meta.RevokedAt = nil
+	if err := store.SaveCertMeta("example.com", *meta); err != nil {
+		t.Fatal(err)
+	}
+	reply = func(w http.ResponseWriter) { acmeProblem(w, http.StatusForbidden, "unauthorized") }
+	if err := Revoke(context.Background(), store, "example.com", "default", srv.URL+"/directory", "superseded"); err == nil {
+		t.Fatal("Revoke ignored the refusal")
+	}
+	if meta, err = store.LoadCertMeta("example.com"); err != nil || meta.RevokedAt != nil {
+		t.Fatalf("metadata after a refusal = %+v, %v", meta, err)
 	}
 }

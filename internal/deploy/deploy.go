@@ -95,6 +95,9 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRevoked(store, cert.Name, material); err != nil {
+		return nil, err
+	}
 
 	var results []Result
 	var remoteErrs []error
@@ -183,6 +186,27 @@ func readMaterial(store *storage.Store, name string) (Material, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// refuseRevoked returns an error if m is recorded as revoked, or if that cannot
+// be told. Copies deployed before the revocation are left in place: removing
+// them would take the service down before there is a replacement.
+func refuseRevoked(store *storage.Store, name string, m Material) error {
+	meta, err := store.LoadCertMeta(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check whether the certificate was revoked: %w", err)
+	}
+	leaf, err := m.Leaf()
+	if err != nil {
+		return err
+	}
+	if meta.Revoked(leaf.SerialNumber.String()) {
+		return fmt.Errorf("certificate %s was revoked at %s and is not deployed; run `gibcert renew` to replace it", name, meta.RevokedAt.Format(time.RFC3339))
+	}
+	return nil
 }
 
 // derVariants converts the canonical PEM material to DER for any DER deploy

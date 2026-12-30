@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gitfield.org/fsky/gibcert/internal/config"
 	"gitfield.org/fsky/gibcert/internal/storage"
@@ -175,6 +176,41 @@ func TestDeployRefusesMismatchedMaterial(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "deploy")); !os.IsNotExist(err) {
 			t.Fatalf("Deploy with an old %s wrote to the destination: %v", filepath.Base(path), err)
 		}
+	}
+}
+
+func TestDeployRefusesRevokedCertificate(t *testing.T) {
+	root := t.TempDir()
+	store := storage.New(filepath.Join(root, "state"))
+	writeCanonical(t, store, "example.com") // serial number 1
+	dst := filepath.Join(root, "fullchain.pem")
+	cert := &config.Certificate{Name: "example.com", Deploys: []*config.Deploy{{Name: "local", Fullchain: dst}}}
+	revokedAt := time.Now()
+
+	for _, serial := range []string{"1", ""} {
+		if err := store.SaveCertMeta("example.com", storage.CertMeta{SerialNumber: serial, RevokedAt: &revokedAt}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Deploy(cert, store, os.Stdout); err == nil || !strings.Contains(err.Error(), "revoked") {
+			t.Fatalf("Deploy got %v, want a refusal", err)
+		}
+	}
+	if err := os.WriteFile(store.CertPaths("example.com").Meta, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Deploy(cert, store, os.Stdout); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("Deploy without readable metadata got %v, want a refusal", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("refused deploy wrote %s: %v", dst, err)
+	}
+
+	// The revocation is of an earlier certificate.
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{SerialNumber: "7", RevokedAt: &revokedAt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Deploy(cert, store, os.Stdout); err != nil {
+		t.Fatalf("Deploy: %v", err)
 	}
 }
 

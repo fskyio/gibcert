@@ -330,12 +330,22 @@ certificate lifecycle {
 	// 4. Revoke the certificate against Pebble.
 	mustGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "revoke", "--yes", "lifecycle")
 
+	// It is not deployed any more, and the next renew replaces it.
+	if out, err := runGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "deploy", "lifecycle"); err == nil {
+		t.Fatalf("deployed a revoked certificate:\n%s", out)
+	}
+	mustGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "renew", "--no-jitter")
+	leaf3 := verifyFullchainPEM(t, filepath.Join(deployDir, "fullchain.pem"), []string{"lifecycle.example.test"}, roots)
+	if leaf3.SerialNumber.Cmp(leaf2.SerialNumber) == 0 {
+		t.Fatal("renew kept the revoked certificate")
+	}
+
 	// Deactivation must be refused while the account is still referenced in config/state.
 	if out, err := runGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "account", "deactivate", "--yes", "pebble"); err == nil {
 		t.Fatalf("account deactivate succeeded while account was still in use:\n%s", out)
 	}
 
-	// Remove the revoked certificate from local state and drop account/cert from config
+	// Remove the certificate from local state and drop account/cert from config
 	// (keeping an unrelated local-CA cert so prune/deactivate accepts the config as non-empty),
 	// while keeping a backup of the state directory to verify Pebble rejects the deactivated key.
 	acctBackupDir := filepath.Join(work, "state-backup")

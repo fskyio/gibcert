@@ -185,6 +185,13 @@ type CertMeta struct {
 	OptionalAlternates []CertOptionalAlternate `json:"optional_alternates,omitempty"`
 }
 
+// Revoked reports whether m, which may be nil, records the revocation of the
+// certificate with the given serial number. Without a serial number it is taken
+// to be about whichever certificate is stored.
+func (m *CertMeta) Revoked(serial string) bool {
+	return m != nil && m.RevokedAt != nil && (m.SerialNumber == "" || m.SerialNumber == serial)
+}
+
 // CertOptionalAlternate is a certificate chain the CA makes available some time
 // after issuance (draft-ietf-plants-merkle-tree-certs-09 section 9.1).
 type CertOptionalAlternate struct {
