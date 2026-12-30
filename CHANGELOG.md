@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `malformed` or `unauthorized`. gibcert now retries the order without the hint,
   as it already did for `alreadyReplaced`. Boulder, the CA software of Let's
   Encrypt, rejects the hint this way for Merkle Tree Certificates.
+- Merkle Tree Certificate chains that include the CA certificate are no longer
+  rejected with `certificate 2 has unhandled critical extensions`.
 
 ## [0.3.0] - 2026-12-07
 

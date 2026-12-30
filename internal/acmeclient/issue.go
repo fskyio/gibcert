@@ -512,6 +512,7 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		return nil, errors.New("chain contained no certificates")
 	}
 	parsed := make([]*x509.Certificate, len(chain))
+	merkleTree := false
 	for i, der := range chain {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
@@ -520,7 +521,14 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		if now.Add(maxNotBeforeSkew).Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
 			return nil, fmt.Errorf("certificate %d is not currently valid", i+1)
 		}
-		if len(cert.UnhandledCriticalExtensions) != 0 {
+		if i == 0 {
+			merkleTree = isMerkleTreeCertificate(cert)
+		}
+		for _, id := range cert.UnhandledCriticalExtensions {
+			// checkMerkleTreeIssuer handles this one below.
+			if merkleTree && i == 1 && id.Equal(oidMTCCertificationAuthority) {
+				continue
+			}
 			return nil, fmt.Errorf("certificate %d has unhandled critical extensions", i+1)
 		}
 		parsed[i] = cert
@@ -551,7 +559,11 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 		return nil, fmt.Errorf("leaf does not list requested name %q", name)
 	}
 	for i := range len(parsed) - 1 {
-		if err := parsed[i].CheckSignatureFrom(parsed[i+1]); err != nil {
+		check := parsed[i].CheckSignatureFrom
+		if merkleTree && i == 0 {
+			check = func(ca *x509.Certificate) error { return checkMerkleTreeIssuer(leaf, ca) }
+		}
+		if err := check(parsed[i+1]); err != nil {
 			return nil, fmt.Errorf("certificate %d is not signed by certificate %d: %w", i+1, i+2, err)
 		}
 	}
