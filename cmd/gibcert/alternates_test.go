@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,5 +176,75 @@ certificate example.com {
 		if pl, err := plan.Compute(cfg, store, time.Now()); err != nil || !pl.Empty() {
 			t.Fatalf("%s: plan after renew = %+v, %v; want empty", step.name, pl.Actions, err)
 		}
+	}
+}
+
+func TestShowOptionalAlternatesAndOrphanCredentialList(t *testing.T) {
+	p := localConfigPaths(t)
+	if err := os.WriteFile(p.Config, []byte(`ca test {
+  type acme
+  directory https://ca.example/directory
+}
+certificate example.com {
+  ca test
+  names example.com
+  challenge http-01 {
+    webroot /tmp
+  }
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := storage.New(p.State)
+	now := time.Now()
+	paths := store.CertPaths("example.com")
+	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteFileAtomic(paths.CredentialList, []byte("list\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{
+		Name:               "example.com",
+		IssuerType:         "acme",
+		OptionalAlternates: []storage.CertOptionalAlternate{{URL: "https://ca.example/landmark"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := captureCommand(t, func() int { return cmdShow(p, []string{"example.com"}) })
+	if code != 0 || !strings.Contains(out, "credential-list:") || !strings.Contains(out, "pending:   optional certificate chain") {
+		t.Fatalf("show active cert: code=%d out=%q", code, out)
+	}
+
+	// Revoked certificates never fetch optional alternates, so show omits them.
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{
+		Name:               "example.com",
+		IssuerType:         "acme",
+		RevokedAt:          &now,
+		OptionalAlternates: []storage.CertOptionalAlternate{{URL: "https://ca.example/landmark"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = captureCommand(t, func() int { return cmdShow(p, []string{"example.com"}) })
+	if code != 0 || strings.Contains(out, "pending:") {
+		t.Fatalf("show revoked cert should omit pending alternates: code=%d out=%q", code, out)
+	}
+
+	// Orphaned certificates still display canonical credential-list when present.
+	orphanPaths := store.CertPaths("orphan.example")
+	if err := os.MkdirAll(orphanPaths.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteFileAtomic(orphanPaths.CredentialList, []byte("list\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCertMeta("orphan.example", storage.CertMeta{Name: "orphan.example", IssuerType: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = captureCommand(t, func() int { return cmdShow(p, []string{"orphan.example"}) })
+	if code != 0 || !strings.Contains(out, "credential-list: "+orphanPaths.CredentialList) {
+		t.Fatalf("show orphan cert should list credential-list: code=%d out=%q", code, out)
 	}
 }

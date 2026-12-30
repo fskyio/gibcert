@@ -24,9 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -348,28 +346,126 @@ func (c *Client) userAgent() string {
 }
 
 // extractLinks extracts the URL from the Link header with the
-// designated relation rel. It may return more than value
+// designated relation rel. It may return more than one value
 // if there are multiple matching Link values.
-//
-// Originally by Isaac: https://github.com/eggsampler/acme
-// and has been modified to support multiple matching Links.
 func extractLinks(resp *http.Response, rel string) []string {
 	if resp == nil {
 		return nil
 	}
 	var links []string
-	for _, l := range resp.Header["Link"] {
-		matches := linkRegex.FindAllStringSubmatch(l, -1)
-		for _, m := range matches {
-			if len(m) != 3 {
+	for _, header := range resp.Header.Values("Link") {
+		links = append(links, parseLinkHeader(header, rel)...)
+	}
+	return links
+}
+
+func parseLinkHeader(header, rel string) []string {
+	var links []string
+	s := header
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t,")
+		if len(s) == 0 {
+			break
+		}
+		if s[0] != '<' {
+			s = skipToNextLink(s)
+			continue
+		}
+		end := strings.IndexByte(s[1:], '>')
+		if end < 0 {
+			break
+		}
+		target := s[1 : 1+end]
+		s = s[1+end+1:]
+
+		matched := false
+		for len(s) > 0 {
+			s = strings.TrimLeft(s, " \t")
+			if len(s) == 0 || s[0] == ',' {
+				if len(s) > 0 {
+					s = s[1:]
+				}
+				break
+			}
+			if s[0] != ';' {
+				s = skipToNextLink(s)
+				break
+			}
+			s = strings.TrimLeft(s[1:], " \t")
+			i := 0
+			for i < len(s) && s[i] != '=' && s[i] != ';' && s[i] != ',' && s[i] != ' ' && s[i] != '\t' {
+				i++
+			}
+			name := s[:i]
+			s = strings.TrimLeft(s[i:], " \t")
+			if len(s) == 0 || s[0] != '=' {
 				continue
 			}
-			if slices.Contains(strings.Fields(strings.Trim(m[2], `"`)), rel) {
-				links = append(links, m[1])
+			s = strings.TrimLeft(s[1:], " \t")
+			val, rest := parseLinkParamValue(s)
+			s = rest
+			if strings.EqualFold(name, "rel") {
+				for _, r := range strings.Fields(val) {
+					if strings.EqualFold(r, rel) {
+						matched = true
+						break
+					}
+				}
 			}
+		}
+		if matched && target != "" {
+			links = append(links, target)
 		}
 	}
 	return links
+}
+
+func parseLinkParamValue(s string) (val, rest string) {
+	if len(s) > 0 && s[0] == '"' {
+		var b strings.Builder
+		i := 1
+		for i < len(s) {
+			if s[i] == '\\' && i+1 < len(s) {
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				return b.String(), s[i+1:]
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		return b.String(), ""
+	}
+	i := 0
+	for i < len(s) && s[i] != ';' && s[i] != ',' {
+		i++
+	}
+	return strings.TrimRight(s[:i], " \t"), s[i:]
+}
+
+func skipToNextLink(s string) string {
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		if inQuote {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		switch s[i] {
+		case '"':
+			inQuote = true
+		case ',':
+			return s[i+1:]
+		}
+	}
+	return ""
 }
 
 // parseMediaType returns only the media type from the
@@ -432,5 +528,3 @@ var bufPool = sync.Pool{
 		return new(bytes.Buffer)
 	},
 }
-
-var linkRegex = regexp.MustCompile(`<([^>]+)>;\s*rel=("[^"]+"|[^,;[:space:]]+)`)

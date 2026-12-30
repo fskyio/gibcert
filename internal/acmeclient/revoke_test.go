@@ -161,4 +161,24 @@ func TestRevokeUpdatesMetadata(t *testing.T) {
 	if meta.Account != "default" || meta.Directory != srv.URL+"/directory" {
 		t.Fatalf("fallback metadata got %#v", meta)
 	}
+
+	// Revoking a certificate with pending optional alternates clears them.
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{
+		Name:               "example.com",
+		Account:            "default",
+		Directory:          srv.URL + "/directory",
+		OptionalAlternates: []storage.CertOptionalAlternate{{URL: srv.URL + "/landmark"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Revoke(context.Background(), store, "example.com", "default", srv.URL+"/directory", "superseded"); err != nil {
+		t.Fatalf("second Revoke: %v", err)
+	}
+	meta, err = store.LoadCertMeta("example.com")
+	if err != nil {
+		t.Fatalf("LoadCertMeta: %v", err)
+	}
+	if len(meta.OptionalAlternates) != 0 {
+		t.Fatalf("OptionalAlternates after revoke = %+v, want empty", meta.OptionalAlternates)
+	}
 }

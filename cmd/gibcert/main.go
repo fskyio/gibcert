@@ -2657,6 +2657,9 @@ func cmdShowOrphaned(store *storage.Store, name string) int {
 	fmt.Printf("  chain:     %s\n", cp.Chain)
 	fmt.Printf("  fullchain: %s\n", cp.Fullchain)
 	fmt.Printf("  key:       %s\n", cp.Key)
+	if _, err := os.Stat(cp.CredentialList); err == nil {
+		fmt.Printf("  credential-list: %s\n", cp.CredentialList)
+	}
 	fmt.Println("deploy:")
 	fmt.Println("  (not in config)")
 	return 0
@@ -2792,7 +2795,7 @@ func cmdShow(p *paths.Paths, args []string) int {
 	if _, err := os.Stat(paths.CredentialList); err == nil {
 		fmt.Printf("  credential-list: %s\n", paths.CredentialList)
 	}
-	if meta != nil {
+	if meta != nil && meta.RevokedAt == nil {
 		for _, alt := range meta.OptionalAlternates {
 			next := "at the next renew run"
 			if !alt.Ready(time.Now()) {

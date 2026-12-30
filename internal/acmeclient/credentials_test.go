@@ -205,6 +205,82 @@ func TestOptionalAlternatesNotReadyForRevokedCertificate(t *testing.T) {
 	}
 }
 
+func TestFetchOptionalAlternatesPreservesPreferenceOrder(t *testing.T) {
+	key, err := storage.GenerateKey(config.KeySpec{Type: "mldsa44"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr := &x509.CertificateRequest{PublicKey: key.Public(), DNSNames: []string{"example.com"}}
+	chain := merkleTreeChain(t, csr, "")
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	standalone := propertiesPEM(0, 4, 0, 0, 0, 0) + string(pemChain(chain[0]))
+	firstAlt := propertiesPEM(0, 5, 0, 0, 0, 1, 1) + string(pemChain(withSignature(t, chain[0], "landmark-1")))
+	secondAlt := propertiesPEM(0, 5, 0, 0, 0, 1, 2) + string(pemChain(withSignature(t, chain[0], "landmark-2")))
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		switch r.URL.Path {
+		case "/directory":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"newNonce": srv.URL + "/nonce", "newOrder": srv.URL + "/new-order"})
+		case "/nonce":
+		case "/alt1":
+			w.Header().Set("Content-Type", "application/pem-certificate-chain-with-properties")
+			_, _ = io.WriteString(w, firstAlt)
+		case "/alt2":
+			w.Header().Set("Content-Type", "application/pem-certificate-chain-with-properties")
+			_, _ = io.WriteString(w, secondAlt)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := storage.New(t.TempDir())
+	accountKey, err := storage.GenerateAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAccountMeta("account", storage.AccountMeta{URL: srv.URL + "/acct/1", Directory: srv.URL + "/directory"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(store.AccountKeyPath("account"), accountKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCertMeta("example.com", storage.CertMeta{
+		Account: "account", Directory: srv.URL + "/directory", Names: csr.DNSNames, SerialNumber: leaf.SerialNumber.String(),
+		OptionalAlternates: []storage.CertOptionalAlternate{
+			{URL: srv.URL + "/alt1"},
+			{URL: srv.URL + "/alt2"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paths := store.CertPaths("example.com")
+	if err := storage.WriteKey(paths.Key, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteSingleCertDER(paths.Cert, chain[0], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteFileAtomic(paths.CredentialList, []byte(standalone), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := FetchOptionalAlternates(context.Background(), store, "example.com", srv.Client(), time.Now(), io.Discard); err != nil {
+		t.Fatalf("FetchOptionalAlternates: %v", err)
+	}
+	want := firstAlt + secondAlt + standalone
+	if got, err := os.ReadFile(paths.CredentialList); err != nil || string(got) != want {
+		t.Fatalf("credential list = %q, %v; want %q", got, err, want)
+	}
+}
+
 // withSignature replaces the signature of a certificate, which is all that
 // differs between the two forms of a Merkle Tree Certificate.
 func withSignature(t *testing.T, der []byte, signature string) []byte {

@@ -85,7 +85,7 @@ func FetchOptionalAlternates(ctx context.Context, store *storage.Store, certName
 
 	var errs []error
 	var waiting []storage.CertOptionalAlternate
-	added := false
+	var addedPaths []byte
 	for _, alt := range meta.OptionalAlternates {
 		if !alt.Ready(now) {
 			waiting = append(waiting, alt)
@@ -107,14 +107,16 @@ func FetchOptionalAlternates(ctx context.Context, store *storage.Store, certName
 			errs = append(errs, err)
 		default:
 			// An earlier run may have stored it without recording that.
-			if !bytes.Contains(list, path) {
-				list = append(path, list...)
-				added = true
+			// Collect new paths in order and prepend them together so multiple
+			// optional alternates keep their advertised preference order.
+			if !bytes.Contains(list, path) && !bytes.Contains(addedPaths, path) {
+				addedPaths = append(addedPaths, path...)
 			}
 			fmt.Fprintf(out, "%s: added optional certificate chain to %s\n", certName, paths.CredentialList)
 		}
 	}
-	if added {
+	if len(addedPaths) > 0 {
+		list = append(addedPaths, list...)
 		if err := storage.WriteFileAtomic(paths.CredentialList, list, 0o644); err != nil {
 			return errors.Join(append(errs, fmt.Errorf("write credential list: %w", err))...)
 		}
@@ -129,11 +131,11 @@ func FetchOptionalAlternates(ctx context.Context, store *storage.Store, certName
 // fetchOptionalAlternate downloads one optional alternate of leaf and returns it
 // as a credential list path.
 func (c *Client) fetchOptionalAlternate(ctx context.Context, url string, leaf *x509.Certificate, key crypto.Signer, names []string, now time.Time) ([]byte, error) {
-	chains, err := c.acme.GetCertificateChain(ctx, c.account, url)
+	downloaded, err := c.acme.GetSingleCertificateChain(ctx, c.account, url)
 	if err != nil {
 		return nil, fmt.Errorf("download optional certificate chain: %w", err)
 	}
-	chain, err := pemChainToDER(chains[0].ChainPEM)
+	chain, err := pemChainToDER(downloaded.ChainPEM)
 	if err != nil {
 		return nil, fmt.Errorf("optional certificate chain: %w", err)
 	}
@@ -144,5 +146,5 @@ func (c *Client) fetchOptionalAlternate(ctx context.Context, url string, leaf *x
 	if alternate.SerialNumber.Cmp(leaf.SerialNumber) != 0 || !bytes.Equal(alternate.RawIssuer, leaf.RawIssuer) {
 		return nil, errors.New("optional certificate chain is for a different certificate")
 	}
-	return credentialPath(chains[0].Properties, chain, alternate), nil
+	return credentialPath(downloaded.Properties, chain, alternate), nil
 }

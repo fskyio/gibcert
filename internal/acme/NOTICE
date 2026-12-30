@@ -27,6 +27,8 @@ Local modifications:
     HTTP response body reads, and limited GetCertificateChain ARI lookup to the
     primary leaf chain rather than alternates and rel="up" issuers.
   - Backported certificate properties and optional alternate chains from upstream
-    pull request 68. The property list is kept unparsed in Certificate.Properties
-    instead of being decoded into trust anchor fields, which also avoids the
-    golang.org/x/crypto dependency.
+    pull request 68, added Client.GetSingleCertificateChain for fetching a single
+    optional alternate without ARI or rel="alternate" lookups, and updated Link
+    header parsing for arbitrary parameter ordering. The property list is kept
+    unparsed in Certificate.Properties instead of being decoded into trust anchor
+    fields, which also avoids the golang.org/x/crypto dependency.

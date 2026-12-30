@@ -54,7 +54,7 @@ type Certificate struct {
 
 	// OptionalAlternates lists additional chain URLs that may only become
 	// available later, e.g. landmark-relative Merkle Tree Certificates.
-	// Use [Client.GetCertificateChain] with the issuing account to fetch
+	// Use [Client.GetSingleCertificateChain] with the issuing account to fetch
 	// them separately, without delaying deployment of the initial chain.
 	OptionalAlternates []string `json:"optional_alternates,omitempty"`
 
@@ -111,10 +111,24 @@ const (
 // anchors.  Clients can fetch these alternates and use their own
 // heuristics to decide which is optimal." §7.4.2
 func (c *Client) GetCertificateChain(ctx context.Context, account Account, certURL string) ([]Certificate, error) {
-	return c.getCertificateChain(ctx, account, certURL, true)
+	return c.getCertificateChain(ctx, account, certURL, true, true)
 }
 
-func (c *Client) getCertificateChain(ctx context.Context, account Account, certURL string, fetchARI bool) ([]Certificate, error) {
+// GetSingleCertificateChain downloads only the chain at certURL (and any
+// rel="up" issuer certificates), without fetching ARI or following
+// rel="alternate" links. Use this to fetch an optional alternate chain
+// previously reported in Certificate.OptionalAlternates. Requesting one
+// before it is available returns a *[CertificatePendingError] without
+// waiting or polling.
+func (c *Client) GetSingleCertificateChain(ctx context.Context, account Account, certURL string) (Certificate, error) {
+	chains, err := c.getCertificateChain(ctx, account, certURL, false, false)
+	if err != nil {
+		return Certificate{}, err
+	}
+	return chains[0], nil
+}
+
+func (c *Client) getCertificateChain(ctx context.Context, account Account, certURL string, fetchARI, followAlternates bool) ([]Certificate, error) {
 	if err := c.provision(ctx); err != nil {
 		return nil, err
 	}
@@ -193,7 +207,7 @@ func (c *Client) getCertificateChain(ctx context.Context, account Account, certU
 		// as defined in TLS (see Section 4.4.2 of [RFC8446])." (end of §7.4.2)
 		allUp := extractLinks(resp, "up")
 		for _, upURL := range allUp {
-			upCerts, err := c.getCertificateChain(ctx, account, upURL, false)
+			upCerts, err := c.getCertificateChain(ctx, account, upURL, false, false)
 			if err != nil {
 				return resp, fmt.Errorf("retrieving next certificate in chain: %s: %w", upURL, err)
 			}
@@ -209,6 +223,10 @@ func (c *Client) getCertificateChain(ctx context.Context, account Account, certU
 	resp, err := addChain(certURL, true)
 	if err != nil {
 		return chains, err
+	}
+
+	if !followAlternates {
+		return chains, nil
 	}
 
 	// "The server MAY provide one or more link relation header fields

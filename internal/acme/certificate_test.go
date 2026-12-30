@@ -1,4 +1,5 @@
-// Copyright 2020 Matthew Holt
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 FSKY <development@fsky.io>
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,10 +20,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -115,5 +119,86 @@ func TestCertificatePropertiesAndAlternates(t *testing.T) {
 
 	if _, err := client.GetCertificateChain(t.Context(), account, srv.URL+"/no-properties"); err == nil {
 		t.Fatal("accepted a properties response without properties")
+	}
+}
+
+func TestGetSingleCertificateChainSkipsARIAndAlternates(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:   big.NewInt(42),
+		Subject:        pkix.Name{CommonName: "example.com"},
+		AuthorityKeyId: []byte{1, 2, 3, 4},
+		NotBefore:      time.Now().Add(-time.Hour),
+		NotAfter:       time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	properties := []byte{0, 5, 0, 0, 0, 1, 1}
+	withProperties := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE PROPERTIES", Bytes: properties}), chain...)
+
+	var ariHits, altHits int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Replay-Nonce", "nonce-value")
+		switch {
+		case r.URL.Path == "/directory":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"newNonce":    srv.URL + "/nonce",
+				"newOrder":    srv.URL + "/new-order",
+				"renewalInfo": srv.URL + "/ari",
+			})
+		case r.URL.Path == "/nonce":
+		case r.URL.Path == "/cert/landmark":
+			w.Header().Add("Link", `<`+srv.URL+`/alternate>; title="standalone"; rel="alternate"`)
+			w.Header().Set("Content-Type", pemChainWithProperties)
+			_, _ = w.Write(withProperties)
+		case r.URL.Path == "/alternate":
+			altHits++
+			w.Header().Set("Content-Type", pemChain)
+			_, _ = w.Write(chain)
+		case len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/ari":
+			ariHits++
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := &Client{Directory: srv.URL + "/directory", HTTPClient: srv.Client()}
+	account := Account{PrivateKey: key, Location: srv.URL + "/account"}
+	cert, err := client.GetSingleCertificateChain(t.Context(), account, srv.URL+"/cert/landmark")
+	if err != nil {
+		t.Fatalf("GetSingleCertificateChain: %v", err)
+	}
+	if !bytes.Equal(cert.ChainPEM, chain) || !bytes.Equal(cert.Properties, properties) {
+		t.Fatalf("unexpected single chain: %+v", cert)
+	}
+	if ariHits != 0 || altHits != 0 {
+		t.Fatalf("GetSingleCertificateChain made %d ARI and %d alternate requests, want 0 and 0", ariHits, altHits)
+	}
+}
+
+func TestExtractLinksRFC8288(t *testing.T) {
+	resp := &http.Response{Header: make(http.Header)}
+	resp.Header.Add("Link", `<https://ca.example/a>; title="first, second; third"; rel="acme-optional-alternate", <https://ca.example/b>; foo; REL = "alternate acme-optional-alternate"`)
+	resp.Header.Add("Link", `<https://ca.example/c>; rel=ACME-OPTIONAL-ALTERNATE`)
+	resp.Header.Add("Link", `malformed, <https://ca.example/d>; title="x\"y"; rel="up"`)
+
+	got := extractLinks(resp, "acme-optional-alternate")
+	want := []string{"https://ca.example/a", "https://ca.example/b", "https://ca.example/c"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("extractLinks(acme-optional-alternate) = %v, want %v", got, want)
+	}
+	if gotUp := extractLinks(resp, "up"); !slices.Equal(gotUp, []string{"https://ca.example/d"}) {
+		t.Fatalf("extractLinks(up) = %v, want [https://ca.example/d]", gotUp)
 	}
 }
