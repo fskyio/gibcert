@@ -373,8 +373,17 @@ func TestCLIBrokenConfigIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errOut, code := captureCommand(t, func() int { return cmdAccount(p, []string{"show", "work"}) })
-	if code != 1 || !strings.Contains(errOut, "config unavailable") || strings.Contains(out, "not in config") || strings.Contains(out, "orphaned") {
+	if code != 1 || !strings.Contains(errOut, "config unavailable") || strings.Contains(out, "not in config") || strings.Contains(out, "orphaned") || strings.Contains(out, "interrupted rotation") {
 		t.Fatalf("account show got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+
+	// A key left staged by an interrupted rotation is reported.
+	if err := os.WriteFile(storage.New(p.State).AccountKeyNextPath("work"), []byte("staged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, _ = captureCommand(t, func() int { return cmdAccount(p, []string{"show", "work"}) })
+	if !strings.Contains(out, "account.key.next (interrupted rotation") {
+		t.Fatalf("account show does not report the staged key: %q", out)
 	}
 }
 

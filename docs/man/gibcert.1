@@ -131,7 +131,11 @@ canonical file paths, and archived keys.
 Rotate an existing ACME account key using ACME account key rollover. The
 account must already be registered locally. gibcert archives the previous
 local account.key next to the new key. For implicit accounts created by
-certificate ca references, use ca:<ca-name>.
+certificate ca references, use ca:<ca-name>. The new key is kept in
+account.key.next until it is known which key the CA uses. After an interrupted
+rotation, keep both files and run the command again: gibcert asks the CA which
+key the account has and finishes or restarts the rotation. Other commands that
+use the account settle it the same way.
 .TP
 .B account deactivate [\fB\-\-yes\fR] \fIACCOUNT\fR
 Deactivate an ACME account at its CA, then delete its local state. This cannot

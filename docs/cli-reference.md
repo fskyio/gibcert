@@ -124,13 +124,21 @@ Statuses are:
 
 ### `gibcert account show <account>`
 
-Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
+Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), the key of an unfinished rotation (`account.key.next`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
 
 ### `gibcert account rotate-key <account>`
 
 Rotate an existing ACME account key using the ACME account key rollover flow.
 
 The account must already be registered locally. The previous local `account.key` is archived next to the new key. For implicit accounts created by using `ca NAME` directly on a certificate, pass `ca:<ca-name>`.
+
+The new key is stored as `account.key.next` before the CA is contacted, and stays there until gibcert knows which key the CA uses. If the rotation is interrupted (a lost reply, a crash, a full disk), do not delete or rename either file. Run `gibcert account rotate-key` again, or any other command that uses the account, such as `renew`. gibcert then asks the CA which key the account has, without ever registering a new account:
+
+- The CA has the new key: it replaces `account.key`, which completes the rotation.
+- The CA still has the old key: `account.key.next` is removed. `rotate-key` then starts over with another new key.
+- The CA cannot be reached, or knows neither key: the command fails and both files are kept.
+
+`gibcert account show` lists `account.key.next` while a rotation is unfinished.
 
 ### `gibcert account deactivate [--yes] <account>`
 

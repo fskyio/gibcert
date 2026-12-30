@@ -403,10 +403,29 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return renameSync(tmpName, path)
+}
+
+// renameSync renames oldPath to newPath and flushes the directory entry, so the
+// rename survives a power loss. Not every platform and filesystem can sync a
+// directory, and the rename itself has succeeded by then, so that part is best
+// effort.
+func renameSync(oldPath, newPath string) error {
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(newPath)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
@@ -460,6 +479,21 @@ func ArchiveAccountKey(path string, at time.Time) (string, bool, error) {
 		return "", false, err
 	}
 	return archive, true, nil
+}
+
+// PromoteNextAccountKey makes the staged account key the live one, archiving
+// the previous live key first. It can be repeated if it fails halfway: the
+// staged key stays in place until it replaces the live one.
+func (s *Store) PromoteNextAccountKey(name string, at time.Time) (archived string, err error) {
+	keyPath := s.AccountKeyPath(name)
+	archived, _, err = ArchiveAccountKey(keyPath, at)
+	if err != nil {
+		return "", fmt.Errorf("archive previous account key: %w", err)
+	}
+	if err := renameSync(s.AccountKeyNextPath(name), keyPath); err != nil {
+		return archived, fmt.Errorf("promote staged account key: %w", err)
+	}
+	return archived, nil
 }
 
 func PrunePrivateKeyArchives(dir, keep string) error {

@@ -151,7 +151,7 @@ Rotate an existing account key with:
 gibcert account rotate-key letsencrypt
 ```
 
-For implicit ACME accounts created by `ca NAME` on a certificate, use `ca:<ca-name>` as the account name. Account key rotation uses the ACME account key rollover flow and archives the previous local key next to `account.key`.
+For implicit ACME accounts created by `ca NAME` on a certificate, use `ca:<ca-name>` as the account name. Account key rotation uses the ACME account key rollover flow and archives the previous local key next to `account.key`. An interrupted rotation is safe to repeat; see [`gibcert account rotate-key`](cli-reference.md#gibcert-account-rotate-key-account).
 
 ## Top-level `challenge`
 

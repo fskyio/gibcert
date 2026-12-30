@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, instead of retrying on every run.
 
 ### Fixed
+- An interrupted `gibcert account rotate-key` no longer loses the account. The
+  new key was deleted after any error, even if the CA had already switched to
+  it, and running the command again overwrote it. It is now kept in
+  `account.key.next` until the CA confirms which key the account has, and the
+  next command that uses the account finishes the rotation.
+- State files are flushed to disk before they replace the previous version, so a
+  power loss cannot leave an empty key or metadata file.
 - Renewals no longer fail when the CA rejects the ARI `replaces` hint as
   `malformed` or `unauthorized`. gibcert now retries the order without the hint,
   as it already did for `alreadyReplaced`. Boulder, the CA software of Let's
