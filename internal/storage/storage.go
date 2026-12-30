@@ -110,21 +110,26 @@ type CertPaths struct {
 	Cert      string
 	Chain     string
 	Fullchain string
-	Key       string
-	KeyNext   string
-	Meta      string
+	// CredentialList holds every certification path of an ACME certificate
+	// with its TLS properties, in order of preference. It may not exist; see
+	// ReadCredentialList.
+	CredentialList string
+	Key            string
+	KeyNext        string
+	Meta           string
 }
 
 func (s *Store) CertPaths(name string) CertPaths {
 	d := s.CertDir(name)
 	return CertPaths{
-		Dir:       d,
-		Cert:      filepath.Join(d, "cert.pem"),
-		Chain:     filepath.Join(d, "chain.pem"),
-		Fullchain: filepath.Join(d, "fullchain.pem"),
-		Key:       filepath.Join(d, "privkey.pem"),
-		KeyNext:   filepath.Join(d, "privkey-next.pem"),
-		Meta:      filepath.Join(d, "meta.json"),
+		Dir:            d,
+		Cert:           filepath.Join(d, "cert.pem"),
+		Chain:          filepath.Join(d, "chain.pem"),
+		Fullchain:      filepath.Join(d, "fullchain.pem"),
+		CredentialList: filepath.Join(d, "credential-list.pem"),
+		Key:            filepath.Join(d, "privkey.pem"),
+		KeyNext:        filepath.Join(d, "privkey-next.pem"),
+		Meta:           filepath.Join(d, "meta.json"),
 	}
 }
 
@@ -175,6 +180,23 @@ type CertMeta struct {
 	DeployFailures   []CertDeployFailure `json:"deploy_failures,omitempty"`
 	TLSA             *CertTLSAMeta       `json:"tlsa,omitempty"`
 	ARI              *CertARI            `json:"ari,omitempty"`
+	// OptionalAlternates lists the chains the CA offered for this certificate
+	// that are not in the credential list yet.
+	OptionalAlternates []CertOptionalAlternate `json:"optional_alternates,omitempty"`
+}
+
+// CertOptionalAlternate is a certificate chain the CA makes available some time
+// after issuance (draft-ietf-plants-merkle-tree-certs-09 section 9.1).
+type CertOptionalAlternate struct {
+	URL string `json:"url"`
+	// RetryAfter is when the CA asked to be contacted again. It is nil if the
+	// CA did not say, or was not asked yet.
+	RetryAfter *time.Time `json:"retry_after,omitempty"`
+}
+
+// Ready reports whether the chain may be requested at the given time.
+func (a CertOptionalAlternate) Ready(now time.Time) bool {
+	return a.RetryAfter == nil || !now.Before(*a.RetryAfter)
 }
 
 // CertARI is the cached ACME Renewal Information (RFC 9773) for a certificate.

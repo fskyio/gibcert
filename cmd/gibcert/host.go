@@ -241,10 +241,11 @@ func hostTestMaterial(store *storage.Store, name string) (deploy.Material, bool)
 	key, err3 := os.ReadFile(paths.Key)
 	if err1 != nil || err2 != nil || err3 != nil {
 		ph := []byte("gibcert host test placeholder\n")
-		return deploy.Material{Cert: ph, Chain: ph, Fullchain: ph, Key: ph}, false
+		return deploy.Material{Cert: ph, Chain: ph, Fullchain: ph, CredentialList: ph, Key: ph}, false
 	}
 	chain, _ := os.ReadFile(paths.Chain)
-	return deploy.Material{Cert: cert, Chain: chain, Fullchain: fullchain, Key: key}, true
+	credentials, _ := storage.ReadCredentialList(paths)
+	return deploy.Material{Cert: cert, Chain: chain, Fullchain: fullchain, CredentialList: credentials, Key: key}, true
 }
 
 // hostTestRequest builds the request for a dry run. DER destinations are
@@ -273,7 +274,7 @@ func hostTestRequest(certName string, d *config.Deploy, m deploy.Material) (depl
 }
 
 func printPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, d *config.Deploy) {
-	printPathsPermissionHint(out, h, hello, d.Group, []string{d.Cert, d.Chain, d.Fullchain, d.Key, d.CertDER, d.KeyDER})
+	printPathsPermissionHint(out, h, hello, d.Group, []string{d.Cert, d.Chain, d.Fullchain, d.CredentialList, d.Key, d.CertDER, d.KeyDER})
 }
 
 func printECHPermissionHint(out io.Writer, h *config.Host, hello *receive.Hello, d *config.ECHDeploy) {

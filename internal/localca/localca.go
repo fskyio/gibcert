@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -163,6 +164,10 @@ func Issue(cert *config.Certificate, ca *config.CA, store *storage.Store, opts I
 	}
 	if err := storage.WriteCertChainDER(paths.Fullchain, [][]byte{leafDER, caDER}, 0o644); err != nil {
 		return fmt.Errorf("write fullchain: %w", err)
+	}
+	// Left over if an ACME CA issued the previous certificate.
+	if err := os.Remove(paths.CredentialList); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale credential list: %w", err)
 	}
 	if archivedKey != "" {
 		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {

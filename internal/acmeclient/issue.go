@@ -397,7 +397,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	if len(chains) == 0 {
 		return fmt.Errorf("CA returned no chains")
 	}
-	chain, err := selectChain(chains, cert.PreferredChain)
+	selected, chain, err := selectChain(chains, cert.PreferredChain)
 	if err != nil {
 		return fmt.Errorf("preferred-chain %q: %w", cert.PreferredChain, err)
 	}
@@ -456,6 +456,9 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 	if err := storage.WriteCertChainDER(paths.Fullchain, chain, 0o644); err != nil {
 		return fmt.Errorf("write fullchain: %w", err)
 	}
+	if err := storage.WriteFileAtomic(paths.CredentialList, credentialPath(selected.Properties, chain, leaf), 0o644); err != nil {
+		return fmt.Errorf("write credential list: %w", err)
+	}
 	if archivedKey != "" {
 		if err := storage.PrunePrivateKeyArchives(paths.Dir, archivedKey); err != nil {
 			return fmt.Errorf("prune previous privkey archives: %w", err)
@@ -472,6 +475,11 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		NotBefore:    leaf.NotBefore,
 		NotAfter:     leaf.NotAfter,
 		IssuedAt:     time.Now().UTC(),
+	}
+	// These are usually not available for a while, so `renew` fetches them
+	// instead of delaying this certificate.
+	for _, url := range selected.OptionalAlternates {
+		meta.OptionalAlternates = append(meta.OptionalAlternates, storage.CertOptionalAlternate{URL: url})
 	}
 	if existing, err := store.LoadCertMeta(cert.Name); err == nil {
 		meta.Deploys = existing.Deploys
@@ -494,7 +502,7 @@ func Issue(ctx context.Context, c *Client, cert *config.Certificate, store *stor
 		}
 	}
 
-	fmt.Fprintf(out, "stored:\n  %s\n  %s\n  %s\n  %s\n", paths.Cert, paths.Chain, paths.Fullchain, paths.Key)
+	fmt.Fprintf(out, "stored:\n  %s\n  %s\n  %s\n  %s\n  %s\n", paths.Cert, paths.Chain, paths.Fullchain, paths.CredentialList, paths.Key)
 	return nil
 }
 
@@ -573,19 +581,19 @@ func validateIssuedChain(chain [][]byte, key crypto.Signer, names []string, now 
 // selectChain picks the chain to store from the alternates the ACME client downloaded.
 // chains[0] is the CA's default; when a preferred issuer is configured, the
 // alternates are scanned for one whose topmost certificate matches. Each
-// each acme.Certificate carries the whole chain as PEM, which is decoded back to
-// the DER blocks the storage layer writes.
-func selectChain(chains []acme.Certificate, preferred string) ([][]byte, error) {
+// acme.Certificate carries the whole chain as PEM, which is also returned decoded
+// to the DER blocks the storage layer writes.
+func selectChain(chains []acme.Certificate, preferred string) (acme.Certificate, [][]byte, error) {
 	for _, ch := range chains {
 		der, err := pemChainToDER(ch.ChainPEM)
 		if err != nil {
-			return nil, err
+			return acme.Certificate{}, nil, err
 		}
 		if preferred == "" || chainMatchesPreferred(der, preferred) {
-			return der, nil
+			return ch, der, nil
 		}
 	}
-	return nil, fmt.Errorf("no offered chain matched")
+	return acme.Certificate{}, nil, fmt.Errorf("no offered chain matched")
 }
 
 func pemChainToDER(chainPEM []byte) ([][]byte, error) {

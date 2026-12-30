@@ -62,6 +62,7 @@ func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accou
 	now := time.Now().UTC()
 	meta.RevokedAt = &now
 	meta.RevocationReason = reason
+	meta.OptionalAlternates = nil
 	if err := store.SaveCertMeta(certName, *meta); err != nil {
 		return fmt.Errorf("save cert metadata: %w", err)
 	}

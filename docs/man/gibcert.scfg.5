@@ -233,6 +233,7 @@ Deploy target paths
 .RB ( cert ,
 .BR chain ,
 .BR fullchain ,
+.BR credential-list ,
 .BR key ,
 .BR cert-der ,
 .BR key-der )
@@ -503,6 +504,12 @@ Issuer chain destination.
 .B fullchain \fIPATH\fR
 Leaf plus issuer chain destination.
 .TP
+.B credential-list \fIPATH\fR
+PEM credential list destination, for TLS servers that support trust anchor IDs.
+It holds each form of the certificate with its CERTIFICATE PROPERTIES block,
+such as the landmark-relative and standalone forms of a Merkle Tree
+Certificate. Requires an ACME CA.
+.TP
 .B key \fIPATH\fR
 Private key destination.
 .TP
@@ -533,7 +540,8 @@ for recovery after a before hook ran and failed, or after installation failed
 and rollback completed following a before hook run. GIBCERT_EVENT is
 after\-deploy on success and rollback\-deploy for recovery.
 .PP
-At least one of cert, chain, fullchain, key, cert\-der, or key\-der must be set.
+At least one of cert, chain, fullchain, credential\-list, key, cert\-der, or
+key\-der must be set.
 All deploy paths must start with / (including on Windows) and must not collide
 with another configured output on the same host after path normalization.
 .PP

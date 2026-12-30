@@ -59,10 +59,11 @@ func InheritTrusted(dst string, existing fs.FileInfo) (bool, error) {
 
 // Material is the canonical PEM material of one certificate.
 type Material struct {
-	Cert      []byte
-	Chain     []byte
-	Fullchain []byte
-	Key       []byte
+	Cert           []byte
+	Chain          []byte
+	Fullchain      []byte
+	CredentialList []byte
+	Key            []byte
 }
 
 // NewRequest builds the request that installs m for the deploy target d,
@@ -89,6 +90,7 @@ func NewRequest(cert string, d *config.Deploy, m Material) (Request, error) {
 		{Kind: "cert", Path: d.Cert, Data: m.Cert},
 		{Kind: "chain", Path: d.Chain, Data: m.Chain},
 		{Kind: "fullchain", Path: d.Fullchain, Data: m.Fullchain},
+		{Kind: "credential-list", Path: d.CredentialList, Data: m.CredentialList},
 		{Kind: "key", Path: d.Key, Data: m.Key},
 		{Kind: "cert-der", Path: d.CertDER, Data: derCert},
 		{Kind: "key-der", Path: d.KeyDER, Data: derKey},

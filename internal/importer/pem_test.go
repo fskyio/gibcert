@@ -188,6 +188,9 @@ func TestImportPEMPreservesDeployAndTLSAMetadataOnForce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(paths.CredentialList, old.leafPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(certPath, newCert.leafPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +223,11 @@ func TestImportPEMPreservesDeployAndTLSAMetadataOnForce(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.Chain); !os.IsNotExist(err) {
 		t.Fatalf("chain path after no-chain force import err=%v, want missing", err)
+	}
+	// The old list belongs to the old key. AAA= is an empty property list.
+	want := "-----BEGIN CERTIFICATE PROPERTIES-----\nAAA=\n-----END CERTIFICATE PROPERTIES-----\n" + string(newCert.leafPEM)
+	if got, err := storage.ReadCredentialList(paths); err != nil || string(got) != want {
+		t.Fatalf("credential list after force import = %q, %v; want %q", got, err, want)
 	}
 }
 

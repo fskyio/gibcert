@@ -290,7 +290,7 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 	if err != nil {
 		return nil, fmt.Errorf("load deploy state: %w", err)
 	}
-	material := deploy.Material{Cert: src.cert, Chain: src.chain, Fullchain: src.fullchain, Key: src.key}
+	material := deploy.Material{Cert: src.cert, Chain: src.chain, Fullchain: src.fullchain, CredentialList: src.credentialList, Key: src.key}
 
 	var actions []Action
 	for _, d := range cert.Deploys {
@@ -323,10 +323,11 @@ func deployActions(cert *config.Certificate, cfg *config.Config, store *storage.
 }
 
 type sources struct {
-	cert      []byte
-	chain     []byte
-	fullchain []byte
-	key       []byte
+	cert           []byte
+	chain          []byte
+	fullchain      []byte
+	credentialList []byte
+	key            []byte
 }
 
 func readSources(paths storage.CertPaths) (sources, error) {
@@ -342,11 +343,15 @@ func readSources(paths storage.CertPaths) (sources, error) {
 	if err != nil {
 		return sources{}, err
 	}
+	srcCredentials, err := storage.ReadCredentialList(paths)
+	if err != nil {
+		return sources{}, err
+	}
 	srcKey, err := os.ReadFile(paths.Key)
 	if err != nil {
 		return sources{}, err
 	}
-	return sources{cert: srcCert, chain: srcChain, fullchain: srcFullchain, key: srcKey}, nil
+	return sources{cert: srcCert, chain: srcChain, fullchain: srcFullchain, credentialList: srcCredentials, key: srcKey}, nil
 }
 
 func pendingDeployActions(cert *config.Certificate) []Action {
@@ -400,7 +405,7 @@ func remoteDeployActions(cert *config.Certificate, d *config.Deploy, host string
 	}
 	if certWillChange {
 		dests := []struct{ kind, dst string }{
-			{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain},
+			{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList},
 			{"key", d.Key}, {"cert-der", d.CertDER}, {"key-der", d.KeyDER},
 		}
 		var kinds []string
@@ -464,6 +469,7 @@ func plannedDeployChanges(d *config.Deploy, src sources, certWillChange bool) ([
 		{"cert", d.Cert, src.cert, 0o644},
 		{"chain", d.Chain, src.chain, 0o644},
 		{"fullchain", d.Fullchain, src.fullchain, 0o644},
+		{"credential-list", d.CredentialList, src.credentialList, 0o644},
 		{"key", d.Key, src.key, 0o600},
 		{"cert-der", d.CertDER, derCert, 0o644},
 		{"key-der", d.KeyDER, derKey, 0o600},

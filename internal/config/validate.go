@@ -297,6 +297,9 @@ func (c *Config) Validate() error {
 			if err := validateDeploy(d); err != nil {
 				errs = append(errs, fmt.Errorf("certificate %q: deploy %q: %w", cert.Name, d.Name, err))
 			}
+			if _, local, _ := LocalCAForCertificate(c, cert); local && d.CredentialList != "" {
+				errs = append(errs, fmt.Errorf("certificate %q: deploy %q: credential-list requires an ACME CA", cert.Name, d.Name))
+			}
 			seenDeployHost := map[string]bool{}
 			for _, h := range d.Hosts {
 				if c.FindHost(h) == nil {
@@ -313,7 +316,7 @@ func (c *Config) Validate() error {
 				targets = []string{""}
 			}
 			for _, output := range []struct{ kind, path string }{
-				{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain},
+				{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList},
 				{"key", d.Key}, {"cert-der", d.CertDER}, {"key-der", d.KeyDER},
 			} {
 				if output.path == "" {
@@ -915,11 +918,11 @@ func validCAATag(tag string) bool {
 }
 
 func validateDeploy(d *Deploy) error {
-	if d.Cert == "" && d.Chain == "" && d.Fullchain == "" && d.Key == "" && d.CertDER == "" && d.KeyDER == "" {
-		return fmt.Errorf("at least one of cert, chain, fullchain, key, cert-der, key-der must be set")
+	if d.Cert == "" && d.Chain == "" && d.Fullchain == "" && d.CredentialList == "" && d.Key == "" && d.CertDER == "" && d.KeyDER == "" {
+		return fmt.Errorf("at least one of cert, chain, fullchain, credential-list, key, cert-der, key-der must be set")
 	}
 	for _, p := range []struct{ name, val string }{
-		{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"key", d.Key},
+		{"cert", d.Cert}, {"chain", d.Chain}, {"fullchain", d.Fullchain}, {"credential-list", d.CredentialList}, {"key", d.Key},
 		{"cert-der", d.CertDER}, {"key-der", d.KeyDER},
 	} {
 		if p.val != "" && !strings.HasPrefix(p.val, "/") {

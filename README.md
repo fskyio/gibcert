@@ -16,6 +16,7 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 - Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, Buypass, SSL.com
 - ACME Renewal Information (ARI): server-driven renewal scheduling
 - ACME profiles: request specific certificate types where supported
+- Merkle Tree Certificates (experimental): standalone and landmark-relative forms, deployed as a PEM credential list
 - IP identifier (RFC 8738) and Tor v3 `.onion` identifier (RFC 9799) support, including SOCKS5/HTTP proxy transport and in-band `onionCAA`
 - CA failover: automatic fallback to alternate issuers during outages or rate-limits
 - DNS-01 providers: manual, RFC 2136/nsupdate, PowerDNS out of the box

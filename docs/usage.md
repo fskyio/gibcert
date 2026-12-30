@@ -239,6 +239,38 @@ ACME renewals sleep for a random duration up to 5 minutes before each renewal. T
 
 See [Systemd Setup](systemd.md) for the shipped service and timer examples, including the two-phase setup that runs `gibcert renew --no-deploy` and `gibcert deploy --all` in separate systemd services with read-only canonical state on the deployer.
 
+### Merkle Tree Certificates
+
+Some ACME CAs can issue Merkle Tree Certificates (MTCs), which authenticate a server with post-quantum ML-DSA keys. This is experimental: the [specification](https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/) is still a draft, and Let's Encrypt only offers MTCs in staging. Select the CA's profile and key type:
+
+```scfg
+certificate example.com-mtc {
+  ca letsencrypt-staging
+  names example.com
+  profile mtcshortlived
+  key {
+    type mldsa44
+  }
+  challenge http-01 {
+    webroot /var/www/acme-challenge
+  }
+  deploy nginx {
+    credential-list /etc/nginx/tls/example.com/mtc.pem
+    key /etc/nginx/tls/example.com/mtc.key
+  }
+}
+```
+
+Clients without MTC support need an ordinary certificate, so configure a second `certificate` block for the same names.
+
+An MTC comes in two forms with the same key. The *standalone* form is issued right away. The smaller *landmark-relative* form follows later, often within hours, and only works for clients that already know the CA's latest landmarks. A TLS server picks the form for each client with [trust anchor IDs](https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/), so it must support those to use the landmark-relative form.
+
+`credential-list` deploys both forms in one file, landmark-relative first. Each starts with the `CERTIFICATE PROPERTIES` block from the CA, which tells the server which clients to send it to. `cert`, `chain`, and `fullchain` always hold the standalone form.
+
+gibcert deploys the standalone form without waiting. If the CA offers a landmark-relative form, later `gibcert renew` runs request it, no sooner than the CA's `Retry-After`, and redeploy the list once it is available. A failed request is retried by the next run and never fails the run; use `--verbose` to see it, and `gibcert show` to see what is pending. Each renewal starts again with the standalone form. With a daily timer the landmark-relative form can therefore be missing for a day or more of a six-day certificate, so run `gibcert renew` more often, such as hourly, if that matters.
+
+If the CA sends no properties, or for an imported certificate, the block is empty and a server has nothing to select the certificate by.
+
 ## Inspect State
 
 List configured certificates with certificate, renewal, issuer, and deploy status:
@@ -365,6 +397,7 @@ For each certificate, gibcert stores canonical material under the state director
 certs/<name>/cert.pem
 certs/<name>/chain.pem
 certs/<name>/fullchain.pem
+certs/<name>/credential-list.pem
 certs/<name>/privkey.pem
 certs/<name>/meta.json
 ```
@@ -456,11 +489,12 @@ Hooks run through the platform shell (`sh -c` on Unix-like systems, `cmd /C` on 
 - `GIBCERT_CERT_PATH`
 - `GIBCERT_CHAIN_PATH`
 - `GIBCERT_FULLCHAIN_PATH`
+- `GIBCERT_CREDENTIAL_LIST_PATH`
 - `GIBCERT_KEY_PATH`
 - `GIBCERT_CERT_DER_PATH`
 - `GIBCERT_KEY_DER_PATH`
 
-`GIBCERT_CHANGED` is a comma-separated list of changed material kinds such as `cert`, `chain`, `fullchain`, `key`, `cert-der`, and `key-der`.
+`GIBCERT_CHANGED` is a comma-separated list of changed material kinds such as `cert`, `chain`, `fullchain`, `credential-list`, `key`, `cert-der`, and `key-der`.
 `GIBCERT_EVENT` is `before-deploy` for a `before` hook, `after-deploy` for a successful replacement, and `rollback-deploy` when `after` is invoked for recovery. Individual renames are atomic, but a multi-file update is not crash-atomic. Stop/start hooks prevent a running service from observing the interval between replacements.
 
 ### Reload hooks

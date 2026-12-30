@@ -422,8 +422,8 @@ more groups. Resolution works as follows:
 
 ### Path templating
 
-Deploy target paths (`cert`, `chain`, `fullchain`, `key`, `cert-der`,
-`key-der`) and `onion` paths (`hs-dir`, `secret-key.file`) may contain placeholders, which is what lets a single group write
+Deploy target paths (`cert`, `chain`, `fullchain`, `credential-list`, `key`,
+`cert-der`, `key-der`) and `onion` paths (`hs-dir`, `secret-key.file`) may contain placeholders, which is what lets a single group write
 per-certificate files:
 
 | Placeholder | Expands to |
@@ -814,6 +814,7 @@ Directives:
 | `cert PATH` | Leaf certificate destination. |
 | `chain PATH` | Issuer chain destination. |
 | `fullchain PATH` | Leaf plus issuer chain destination. |
+| `credential-list PATH` | PEM credential list destination, for TLS servers that support trust anchor IDs. Requires an ACME CA. See [Merkle Tree Certificates](usage.md#merkle-tree-certificates). |
 | `key PATH` | Private key destination. |
 | `cert-der PATH` | Leaf certificate destination in binary DER, for trust stores that expect DER. |
 | `key-der PATH` | Private key destination in binary DER (the on-disk PKCS#8 encoding, unarmored). |
@@ -823,7 +824,7 @@ Directives:
 | `before COMMAND` | Command to run after all output files and attributes are staged, before replacement. Runs only when at least one file's content changes. Requires an `after` hook for recovery. Runs through the platform shell. |
 | `after COMMAND` | Command to run after successful replacement, or to recover after the `before` hook ran and then failed, or after a completed rollback that followed a `before` hook run. Check `GIBCERT_EVENT`: `after-deploy` or `rollback-deploy`. Runs through the platform shell. |
 
-At least one of `cert`, `chain`, `fullchain`, `key`, `cert-der`, or `key-der` must be set. All deploy paths must be absolute and must not collide with any other output path in the configuration, including after path normalization. Absolute paths start with `/`; this also holds on Windows. The DER targets emit the same material as `cert` and `key` in binary DER form; `chain`/`fullchain` have no DER form because concatenated DER certificates are not a portable format.
+At least one of `cert`, `chain`, `fullchain`, `credential-list`, `key`, `cert-der`, or `key-der` must be set. All deploy paths must be absolute and must not collide with any other output path in the configuration, including after path normalization. Absolute paths start with `/`; this also holds on Windows. The DER targets emit the same material as `cert` and `key` in binary DER form; `chain`/`fullchain` have no DER form because concatenated DER certificates are not a portable format.
 
 By default, new certificate files are created with mode `0644` and new private key files are created with mode `0600`. Existing public-file modes are preserved when `mode` is omitted. Without an explicit `mode`, a private key inherits the existing key's mode minus other-access and execute bits, including when content is already current: `0640` and `0660` stay, `0644` and `0750` become `0640`, and gibcert warns when it narrows a mode. An explicit `mode` on a target containing `key` or `key-der` must not grant other access or execute permission; it applies to every file of the target, so put the key in its own target if certificates should be world-readable. On Windows, only the read-only bit of a mode is compared.
 

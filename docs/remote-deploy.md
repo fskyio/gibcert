@@ -109,6 +109,8 @@ An unprivileged user cannot chown to another user, cannot create files in direct
 
 The receiver stages everything before it replaces any file or runs any hook, so a permission failure leaves the host unchanged. `gibcert host test` reproduces these failures without installing anything and prints an example fix filled in with your destination directories, `group`, and the remote user. Treat that output as an example, not as a command to paste blindly.
 
+A receiver rejects a `credential-list` destination with `unknown file kind` if it is older than that directive. Upgrade `gibcert-receive` on the host first.
+
 ## Hooks
 
 Per-deploy `before` and `after` hooks of a target with `host` run on the remote host, as the ssh login user, through the remote shell with a scrubbed environment. The same stop/start and recovery semantics apply as locally. Hooks start with the default signal dispositions. Their output reaches the controller through a pipe; a hook that leaves a process running in the background does not hold the ssh session open: once the hook has exited, `gibcert-receive` waits at most five seconds for that output, then continues with a warning. Redirect the output of background processes started by hooks.
