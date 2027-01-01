@@ -138,10 +138,10 @@ Rotate an existing ACME account key using ACME account key rollover. The
 account must already be registered locally. gibcert archives the previous
 local account.key next to the new key. For implicit accounts created by
 certificate ca references, use ca:<ca-name>. The new key is kept in
-account.key.next until it is known which key the CA uses. After an interrupted
-rotation, keep both files and run the command again: gibcert asks the CA which
-key the account has and finishes or restarts the rotation. Other commands that
-use the account settle it the same way.
+account.key.next until the CA accepts it. After a failed or interrupted rotation,
+keep both files and run the command again. If the CA still uses the old key,
+rotate-key retries with the same staged key. Other commands continue using the
+old key and check again on the next use.
 .TP
 .B account deactivate [\fB\-\-yes\fR] \fIACCOUNT\fR
 Deactivate an ACME account at its CA, then delete its local state. This cannot
@@ -329,7 +329,8 @@ goes to stderr) without modifying config files. Items the config already
 defines are only listed in a comment.
 \fB\-\-dry\-run\fR is read\-only and does not create state directories.
 \fB\-\-force\fR overwrites existing canonical state after archiving the prior
-account or certificate key.
+account or certificate key. Re-importing the same certificate under the same
+name preserves its revocation.
 .TP
 .B import account [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] [\fB\-\-verify\fR] [\fB\-\-proxy\fR \fIURL\fR] [\fB\-\-print\-config\fR] \fB\-\-name\fR \fINAME\fR \fB\-\-key\fR \fIFILE\fR [\fB\-\-ca\fR \fICA\fR | \fB\-\-directory\fR \fIURL\fR] [\fB\-\-email\fR \fIEMAIL\fR] [\fB\-\-url\fR \fIURI\fR]
 Import an individual ACME account private key (PEM or Certbot JWK JSON) into

@@ -83,8 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An interrupted `gibcert account rotate-key` no longer loses the account. The
   new key was deleted after any error, even if the CA had already switched to
   it, and running the command again overwrote it. It is now kept in
-  `account.key.next` until the CA confirms which key the account has, and the
-  next command that uses the account finishes the rotation.
+  `account.key.next` until the CA accepts it. Commands that use the account
+  check for acceptance, and `rotate-key` retries with the same staged key.
 - An interrupted issuance or import can no longer leave a new key next to an old
   certificate chain, which the next run then deployed. All stored files of a
   certificate are now committed together: a failure before the commit keeps the

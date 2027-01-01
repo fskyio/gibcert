@@ -135,7 +135,8 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 		}
 	}
 
-	if _, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, true, io.Discard); err != nil {
+	pending, promoted, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, io.Discard)
+	if err != nil {
 		return nil, err
 	}
 	key, keyExisted, err := loadOrCreateAccountKey(store, accountName)
@@ -147,6 +148,9 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 	account := acme.Account{PrivateKey: key}
 
 	meta, err := store.LoadAccountMeta(accountName)
+	if pending != nil && err == nil && meta.Directory != "" && meta.Directory != directoryURL {
+		return nil, fmt.Errorf("account %s: finish the pending rotation at %s before changing directories", accountName, meta.Directory)
+	}
 	if err == nil && meta.URL != "" && meta.Directory == directoryURL {
 		account.Location = meta.URL
 		if meta.Email == email {
@@ -197,6 +201,9 @@ func LoadOrRegister(ctx context.Context, store *storage.Store, opts AccountOptio
 		}
 	}
 
+	if pending != nil || promoted {
+		return nil, fmt.Errorf("account %s: cannot confirm the existing account after key rotation, refusing to register a new one", accountName)
+	}
 	account.TermsOfServiceAgreed = true
 	if email != "" {
 		account.Contact = []string{"mailto:" + email}
@@ -282,7 +289,7 @@ func LoadExisting(ctx context.Context, store *storage.Store, accountName, direct
 }
 
 func loadExisting(ctx context.Context, store *storage.Store, accountName, directoryURL string, httpClient *http.Client) (*Client, error) {
-	if _, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, true, io.Discard); err != nil {
+	if _, _, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, io.Discard); err != nil {
 		return nil, err
 	}
 	key, err := storage.ReadKey(store.AccountKeyPath(accountName))
@@ -316,7 +323,7 @@ func RotateAccountKey(ctx context.Context, store *storage.Store, accountName, di
 	if out == nil {
 		out = io.Discard
 	}
-	promoted, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, true, out)
+	newKey, promoted, err := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, out)
 	if err != nil {
 		return err
 	}
@@ -332,6 +339,9 @@ func RotateAccountKey(ctx context.Context, store *storage.Store, accountName, di
 	client := newACMEClient(directoryURL, httpClient)
 	account := acme.Account{PrivateKey: oldKey}
 	if meta, err := store.LoadAccountMeta(accountName); err == nil && meta.URL != "" {
+		if meta.Directory != "" && meta.Directory != directoryURL {
+			return fmt.Errorf("account %s is registered at %s, refusing to rotate at %s", accountName, meta.Directory, directoryURL)
+		}
 		account.Location = meta.URL
 	} else {
 		account, err = client.GetAccount(ctx, account)
@@ -340,13 +350,15 @@ func RotateAccountKey(ctx context.Context, store *storage.Store, accountName, di
 		}
 	}
 
-	newKey, err := storage.GenerateAccountKey()
-	if err != nil {
-		return fmt.Errorf("generate account key: %w", err)
-	}
 	nextPath := store.AccountKeyNextPath(accountName)
-	if err := storage.WriteKey(nextPath, newKey); err != nil {
-		return fmt.Errorf("write staged account key: %w", err)
+	if newKey == nil {
+		newKey, err = storage.GenerateAccountKey()
+		if err != nil {
+			return fmt.Errorf("generate account key: %w", err)
+		}
+		if err := storage.WriteKey(nextPath, newKey); err != nil {
+			return fmt.Errorf("write staged account key: %w", err)
+		}
 	}
 
 	if _, err := client.AccountKeyRollover(ctx, account, newKey); err != nil {
@@ -354,16 +366,11 @@ func RotateAccountKey(ctx context.Context, store *storage.Store, accountName, di
 		// Even a refusal proves nothing by itself. The ACME client resends a
 		// request whose reply was lost, still signed by the old key, and the CA
 		// refuses that if the first one went through.
-		var refusal acme.Problem
-		refused := errors.As(err, &refusal)
-		promoted, serr := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, refused, out)
-		switch {
-		case serr != nil:
+		_, promoted, serr := settleStagedAccountKey(ctx, store, accountName, directoryURL, httpClient, out)
+		if serr != nil {
 			return fmt.Errorf("%w; the CA may already use the new key, which is kept in %s: run `gibcert account rotate-key %s` again to settle this (%w)", err, nextPath, accountName, serr)
-		case promoted:
-		case refused:
-			return err
-		default:
+		}
+		if !promoted {
 			return fmt.Errorf("%w; the CA still uses the old key, but may yet process the request, so the new key is kept in %s: run `gibcert account rotate-key %s` again", err, nextPath, accountName)
 		}
 	} else if err := promoteStagedAccountKey(store, accountName, out); err != nil {
@@ -373,21 +380,18 @@ func RotateAccountKey(ctx context.Context, store *storage.Store, accountName, di
 	return nil
 }
 
-// settleStagedAccountKey ends a key rollover whose outcome was never recorded.
-// It asks the CA which key the account has, without ever registering one: a
-// staged key the CA knows is promoted, and settleStagedAccountKey returns true.
-// One it does not know is discarded if final is set, which says that no
-// rollover request can still be on its way, and if the CA knows the live key.
-// In every other case both keys are kept. Without a staged key this does
-// nothing and does not contact the CA. The caller holds the state lock.
-func settleStagedAccountKey(ctx context.Context, store *storage.Store, accountName, directoryURL string, httpClient *http.Client, final bool, out io.Writer) (bool, error) {
+// settleStagedAccountKey promotes a staged key the CA has accepted. If the CA
+// still uses the live key, a previous request may yet take effect. Keep the
+// staged key and return it for an explicit retry. Without a staged key this
+// does nothing and does not contact the CA. The caller holds the state lock.
+func settleStagedAccountKey(ctx context.Context, store *storage.Store, accountName, directoryURL string, httpClient *http.Client, out io.Writer) (pending crypto.Signer, promoted bool, err error) {
 	nextPath := store.AccountKeyNextPath(accountName)
 	staged, err := storage.ReadKey(nextPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read staged account key: %w", err)
+		return nil, false, fmt.Errorf("read staged account key: %w", err)
 	}
 
 	// The configuration may name another CA by now; the rollover was with the
@@ -403,33 +407,30 @@ func settleStagedAccountKey(ctx context.Context, store *storage.Store, accountNa
 
 	stagedURL, err := registeredAccountURL(ctx, client, staged)
 	if err != nil {
-		return false, fmt.Errorf("account %s: check whether the CA uses the staged key %s: %w", accountName, nextPath, err)
+		return nil, false, fmt.Errorf("account %s: check whether the CA uses the staged key %s: %w", accountName, nextPath, err)
 	}
 	if stagedURL != "" {
 		if knownURL != "" && stagedURL != knownURL {
-			return false, fmt.Errorf("account %s: staged key %s belongs to %s, not to %s; move it away if it is not needed", accountName, nextPath, stagedURL, knownURL)
+			return nil, false, fmt.Errorf("account %s: staged key %s belongs to %s, not to %s; move it away if it is not needed", accountName, nextPath, stagedURL, knownURL)
 		}
-		return true, promoteStagedAccountKey(store, accountName, out)
-	}
-	if !final {
-		return false, nil
+		return nil, true, promoteStagedAccountKey(store, accountName, out)
 	}
 
 	live, err := storage.ReadKey(store.AccountKeyPath(accountName))
 	if err != nil {
-		return false, fmt.Errorf("read account key: %w", err)
+		return nil, false, fmt.Errorf("read account key: %w", err)
 	}
 	liveURL, err := registeredAccountURL(ctx, client, live)
 	if err != nil {
-		return false, fmt.Errorf("account %s: check whether the CA uses the current key: %w", accountName, err)
+		return nil, false, fmt.Errorf("account %s: check whether the CA uses the current key: %w", accountName, err)
 	}
 	if liveURL == "" {
-		return false, fmt.Errorf("account %s: %s knows neither the current nor the staged account key; both are kept in %s", accountName, directoryURL, store.AccountDir(accountName))
+		return nil, false, fmt.Errorf("account %s: %s knows neither the current nor the staged account key; both are kept in %s", accountName, directoryURL, store.AccountDir(accountName))
 	}
-	if err := os.Remove(nextPath); err != nil {
-		return false, fmt.Errorf("remove unused staged account key: %w", err)
+	if knownURL != "" && liveURL != knownURL {
+		return nil, false, fmt.Errorf("account %s: current key belongs to %s, expected %s", accountName, liveURL, knownURL)
 	}
-	return false, nil
+	return staged, false, nil
 }
 
 func promoteStagedAccountKey(store *storage.Store, accountName string, out io.Writer) error {

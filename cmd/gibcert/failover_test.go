@@ -131,7 +131,19 @@ certificate other.example {
 	if accountDirExists(store, "ca:buypass") {
 		t.Fatal("created an account for a CA that does not issue")
 	}
-	out, _, code := captureCommand(t, func() int { return cmdCA(p, []string{"show", "buypass"}) })
+	applyPaths := &paths.Paths{Config: p.Config, State: filepath.Join(dir, "state-apply")}
+	out, errOut, code := captureCommand(t, func() int { return cmdApply(applyPaths, []string{"--yes"}) })
+	if code != 1 || !strings.Contains(errOut, explanation) || strings.Contains(out, "account buypass:") {
+		t.Fatalf("apply got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	applyStore := storage.New(applyPaths.State)
+	if _, err := applyStore.LoadCertMeta("other.example"); err != nil {
+		t.Fatalf("apply did not issue the unrelated certificate: %v", err)
+	}
+	if accountDirExists(applyStore, "ca:buypass") {
+		t.Fatal("apply created an implicit account for a discontinued CA")
+	}
+	out, _, code = captureCommand(t, func() int { return cmdCA(p, []string{"show", "buypass"}) })
 	if code != 0 || !strings.Contains(out, "https://api.buypass.com/acme/directory") || !strings.Contains(out, "discontinued") {
 		t.Fatalf("ca show got code=%d stdout=%q", code, out)
 	}
@@ -173,5 +185,32 @@ func TestACMEIssuersForCertificate(t *testing.T) {
 	// The implicit letsencrypt account should carry the builtin directory.
 	if issuers[1].Directory == "" {
 		t.Error("implicit letsencrypt issuer has empty directory")
+	}
+}
+
+func TestApplySkipsDiscontinuedAccount(t *testing.T) {
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+account retired {
+    ca buypass
+    proxy http://127.0.0.1:0
+}
+certificate dead.example {
+    account retired
+    names dead.example
+    challenge http-01 {
+        webroot %q
+    }
+}
+`, dir)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := captureCommand(t, func() int { return cmdApply(p, []string{"--yes"}) })
+	if code != 1 || !strings.Contains(errOut, "stopped issuing certificates") {
+		t.Fatalf("expected a discontinued CA error, got %d: %s%s", code, out, errOut)
+	}
+	if accountDirExists(storage.New(p.State), "retired") || strings.Contains(out, "account retired: register") {
+		t.Fatalf("apply should skip account registration for a discontinued CA: %s%s", out, errOut)
 	}
 }
