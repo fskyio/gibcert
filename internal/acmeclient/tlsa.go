@@ -79,16 +79,7 @@ func ReconcileTLSA(ctx context.Context, store *storage.Store, cfg *config.Config
 		return fmt.Errorf("load cert metadata: %w", err)
 	}
 	meta.Name = cert.Name
-	// Names records what was requested for this leaf and lets the renewal
-	// decision tolerate SANs the CA added. Republishing TLSA records must not
-	// claim the current configuration was requested; without a record for this
-	// leaf, record its actual SANs.
-	if serial := leaf.SerialNumber.String(); meta.SerialNumber != serial || len(meta.Names) == 0 {
-		meta.Names = leafNames(leaf)
-		meta.SerialNumber = serial
-	}
-	meta.NotBefore = leaf.NotBefore
-	meta.NotAfter = leaf.NotAfter
+	describeLeaf(&meta, leaf)
 	if meta.IssuedAt.IsZero() {
 		meta.IssuedAt = time.Now().UTC()
 	}
@@ -118,6 +109,26 @@ func fillTLSAMetaDefaults(meta *storage.CertMeta, defaults storage.CertMeta) {
 	if meta.Directory == "" {
 		meta.Directory = defaults.Directory
 	}
+}
+
+// describeLeaf makes meta describe the stored leaf, if it is incomplete or left
+// over from another one.
+func describeLeaf(meta *storage.CertMeta, leaf *x509.Certificate) {
+	serial := leaf.SerialNumber.String()
+	if meta.SerialNumber != "" && meta.SerialNumber != serial {
+		meta.RevokedAt, meta.RevocationReason = nil, ""
+		meta.Profile, meta.CertificateURL, meta.ChainURL, meta.ValidForSeconds = nil, "", "", 0
+	}
+	// Names records what was requested for this leaf and lets the renewal
+	// decision tolerate SANs the CA added. This must not claim that the current
+	// configuration was requested; without a record for this leaf, record its
+	// actual SANs.
+	if meta.SerialNumber != serial || len(meta.Names) == 0 {
+		meta.Names = leafNames(leaf)
+		meta.SerialNumber = serial
+	}
+	meta.NotBefore = leaf.NotBefore
+	meta.NotAfter = leaf.NotAfter
 }
 
 // leafNames lists a leaf's DNS and IP SANs in certificate order.

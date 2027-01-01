@@ -131,7 +131,7 @@ func TestIssuePromotesStagedKeyAndKeepsTLSAMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := Issue(cert, ca, store, IssueOptions{Out: io.Discard, Now: now.Add(time.Hour), Key: staged, StagedKey: true}); err != nil {
+	if err := Issue(cert, ca, store, IssueOptions{Out: io.Discard, Now: now.Add(time.Hour), Key: staged}); err != nil {
 		t.Fatalf("staged Issue: %v", err)
 	}
 	if leaf := readPEMCert(t, paths.Cert); !staged.PublicKey.Equal(leaf.PublicKey) {
@@ -173,6 +173,27 @@ func TestCheckCAStatusTransitions(t *testing.T) {
 	st = CheckCA(ca, store, now)
 	if !st.Ready || st.Reason != "local CA ready" {
 		t.Fatalf("ready CheckCA got %#v", st)
+	}
+	// An interrupted replacement can leave the key of another CA certificate.
+	otherKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(store.CAPaths("dev").Key, otherKey); err != nil {
+		t.Fatal(err)
+	}
+	st = CheckCA(ca, store, now)
+	if st.Ready || st.Reason != "local CA key does not match the CA certificate" {
+		t.Fatalf("mismatched key CheckCA got %#v", st)
+	}
+	if err := Issue(&config.Certificate{Name: "localhost", CA: "dev", Names: []string{"localhost"}}, ca, store, IssueOptions{Out: bytes.NewBuffer(nil), Now: now}); err != nil {
+		t.Fatalf("Issue with a mismatched CA key: %v", err)
+	}
+	if err := readPEMCert(t, store.CertPaths("localhost").Cert).CheckSignatureFrom(readPEMCert(t, store.CAPaths("dev").Cert)); err != nil {
+		t.Fatalf("leaf is not signed by the stored CA certificate: %v", err)
+	}
+	if st = CheckCA(ca, store, now); !st.Ready {
+		t.Fatalf("CheckCA after replacing the CA got %#v", st)
 	}
 	if err := os.Remove(store.CAPaths("dev").Key); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -166,6 +167,314 @@ certificate last.example {
 	}
 	if strings.Contains(out, "angie: up to date") {
 		t.Fatalf("unchanged targets reported during failed apply: %q", out)
+	}
+}
+
+// TestInterruptedIssuanceIsFinished stops an issuance when only some of the
+// stored files are replaced, as a full disk or a crash can.
+func TestInterruptedIssuanceIsFinished(t *testing.T) {
+	p := localConfigPaths(t)
+	run := func(wantCode int, cmd func(*paths.Paths, []string) int, args ...string) string {
+		t.Helper()
+		out, errOut, code := captureCommand(t, func() int { return cmd(p, args) })
+		if code != wantCode {
+			t.Fatalf("%v: code=%d, want %d; stdout=%q stderr=%q", args, code, wantCode, out, errOut)
+		}
+		return errOut
+	}
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployDir := filepath.Join(filepath.Dir(p.Config), "deploy")
+	deployedChain, deployedKey := filepath.Join(deployDir, "fullchain.pem"), filepath.Join(deployDir, "privkey.pem")
+	stored := storage.New(p.State).CertPaths("example.com")
+
+	run(0, cmdApply, "--yes")
+	oldChain, oldKey := read(stored.Fullchain), read(stored.Key)
+
+	// The key and the leaf get replaced, but not the full chain.
+	if err := os.Remove(stored.Fullchain); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stored.Fullchain, "in the way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(1, cmdIssue, "--new-key", "example.com")
+	if err := os.RemoveAll(stored.Fullchain); err != nil {
+		t.Fatal(err)
+	}
+	write(stored.Fullchain, oldChain)
+	newCert := read(stored.Cert)
+	if strings.HasPrefix(oldChain, newCert) || read(stored.Key) == oldKey {
+		t.Fatal("the issuance was not interrupted halfway")
+	}
+
+	if errOut := run(1, cmdDeploy, "example.com"); !strings.Contains(errOut, "do not belong together") {
+		t.Fatalf("deploy of mixed material got %q", errOut)
+	}
+	if read(deployedChain) != oldChain || read(deployedKey) != oldKey {
+		t.Fatal("deploy replaced working files with mixed material")
+	}
+
+	// The next run finishes the issuance instead of repeating it.
+	run(0, cmdRenew, "--no-jitter")
+	if !strings.HasPrefix(read(deployedChain), newCert) {
+		t.Fatal("renew did not deploy the certificate of the interrupted issuance")
+	}
+	if _, err := tls.LoadX509KeyPair(deployedChain, deployedKey); err != nil {
+		t.Fatalf("deployed material: %v", err)
+	}
+
+	// Earlier versions could leave a mix that cannot be finished. It is
+	// replaced, although the leaf by itself is current.
+	write(stored.Fullchain, oldChain)
+	run(0, cmdRenew, "--no-jitter")
+	if strings.HasPrefix(read(deployedChain), newCert) {
+		t.Fatal("renew kept a certificate whose files do not belong together")
+	}
+	if _, err := tls.LoadX509KeyPair(deployedChain, deployedKey); err != nil {
+		t.Fatalf("deployed material: %v", err)
+	}
+}
+
+// TestRevokedCertificateIsReplaced checks that every command agrees on a
+// revoked certificate: it is not deployed, and it is due until replaced.
+func TestRevokedCertificateIsReplaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	for _, reason := range []string{"superseded", "key-compromise"} {
+		t.Run(reason, func(t *testing.T) {
+			dir := t.TempDir()
+			chain, key := filepath.Join(dir, "deploy", "fullchain.pem"), filepath.Join(dir, "deploy", "privkey.pem")
+			p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+			if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+ca dev {
+  type local
+}
+certificate example.com {
+  ca dev
+  names example.com
+  key {
+    type ecdsa
+    curve p256
+    reuse
+  }
+  deploy local {
+    fullchain %s
+    key %s
+  }
+}
+`, chain, key)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run := func(wantCode int, wantOutput string, cmd func(*paths.Paths, []string) int, args ...string) {
+				t.Helper()
+				out, errOut, code := captureCommand(t, func() int { return cmd(p, args) })
+				if code != wantCode || !strings.Contains(out+errOut, wantOutput) {
+					t.Fatalf("%v: code=%d, want %d with %q; stdout=%q stderr=%q", args, code, wantCode, wantOutput, out, errOut)
+				}
+			}
+			deployed := func() [2]string {
+				t.Helper()
+				if _, err := tls.LoadX509KeyPair(chain, key); err != nil {
+					t.Fatalf("deployed material: %v", err)
+				}
+				c, err1 := os.ReadFile(chain)
+				k, err2 := os.ReadFile(key)
+				if err := errors.Join(err1, err2); err != nil {
+					t.Fatal(err)
+				}
+				return [2]string{string(c), string(k)}
+			}
+
+			run(0, "", cmdApply, "--yes")
+			before := deployed()
+			store := storage.New(p.State)
+			meta, err := store.LoadCertMeta("example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			meta.RevokedAt, meta.RevocationReason = &now, reason
+			if err := store.SaveCertMeta("example.com", *meta); err != nil {
+				t.Fatal(err)
+			}
+
+			run(0, "revoked", cmdList)
+			run(0, "certificate example.com: resign (certificate revoked)", cmdPlan)
+			run(1, "was revoked", cmdDeploy, "example.com")
+			run(1, "was revoked", cmdDeploy, "--all")
+
+			// As long as replacing it fails, it stays due and is not deployed.
+			if err := os.Chmod(store.CertDir("example.com"), 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(store.CertDir("example.com"), 0o700) })
+			run(1, "permission denied", cmdRenew, "--no-jitter")
+			run(1, "permission denied", cmdApply, "--yes")
+			run(1, "was revoked", cmdDeploy, "--all")
+			if deployed() != before {
+				t.Fatal("a failed replacement changed the deployed files")
+			}
+			if err := os.Chmod(store.CertDir("example.com"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			run(0, "", cmdRenew, "--no-jitter")
+			after := deployed()
+			if after[0] == before[0] {
+				t.Fatal("renew did not replace the revoked certificate")
+			}
+			if reused := after[1] == before[1]; reused != (reason != "key-compromise") {
+				t.Fatalf("key reused = %v after revocation for %s", reused, reason)
+			}
+			run(0, "no changes", cmdPlan)
+			run(0, "", cmdRenew, "--no-jitter")
+			if deployed() != after {
+				t.Fatal("the replacement was replaced again")
+			}
+		})
+	}
+}
+
+// Changing what a local CA signs must reach every certificate, in the way that
+// plan announced it, and only once.
+func TestLocalCAChangesReachEveryCertificate(t *testing.T) {
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	configure := func(settings string) {
+		t.Helper()
+		var cfg strings.Builder
+		cfg.WriteString("ca dev {\n  type local\n}\n")
+		for _, name := range []string{"a", "b"} {
+			fmt.Fprintf(&cfg, `
+certificate %[1]s.example {
+  ca dev
+  names %[1]s.example
+  %[2]s
+  deploy local {
+    fullchain %[3]s
+  }
+}
+`, name, settings, filepath.Join(dir, name+".pem"))
+		}
+		if err := os.WriteFile(p.Config, []byte(cfg.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(cmd func(*paths.Paths, []string) int, args ...string) string {
+		t.Helper()
+		out, errOut, code := captureCommand(t, func() int { return cmd(p, args) })
+		if code != 0 {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+		}
+		return out
+	}
+	verify := func(wantLifetime time.Duration) {
+		t.Helper()
+		caPEM, err := os.ReadFile(storage.New(p.State).CAPaths("dev").Cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM(caPEM)
+		for _, name := range []string{"a", "b"} {
+			data, err := os.ReadFile(filepath.Join(dir, name+".pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, err := storage.Material{Cert: data}.Leaf()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name + ".example"}); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if got := time.Until(leaf.NotAfter).Round(time.Hour); got != wantLifetime {
+				t.Errorf("%s is valid for %s, want %s", name, got, wantLifetime)
+			}
+		}
+	}
+	settled := func() {
+		t.Helper()
+		if out := run(cmdPlan); !strings.Contains(out, "no changes") {
+			t.Fatalf("still planning changes: %s", out)
+		}
+	}
+	const day = 24 * time.Hour
+
+	configure("")
+	run(cmdApply, "--yes")
+	verify(90 * day)
+	settled()
+
+	configure("valid-for 30d")
+	if out := run(cmdPlan); strings.Count(out, "resign (certificate validity differs from configuration)") != 2 {
+		t.Fatalf("plan after changing valid-for: %s", out)
+	}
+	run(cmdRenew, "--no-jitter")
+	verify(30 * day)
+	settled()
+
+	if err := os.RemoveAll(storage.New(p.State).CADir("dev")); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(cmdPlan); strings.Count(out, ": resign (") != 2 {
+		t.Fatalf("plan without the CA: %s", out)
+	}
+	run(cmdApply, "--yes")
+	verify(30 * day)
+	settled()
+}
+
+func TestRevokeSaysWhatHappensNext(t *testing.T) {
+	ca := newFakeCA(t, nil)
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+ca test {
+  type acme
+  directory %s/directory
+}
+certificate example.com {
+  ca test
+  names example.com
+  challenge http-01 {
+    webroot %s
+  }
+}
+`, ca.srv.URL, dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := storage.New(p.State)
+	saveLiveAccount(t, store, ca, "ca:test")
+	leaf, key := makeTestLeafAndKeyPEM(t, []string{"example.com"})
+	if _, err := store.CommitCert("example.com", storage.CertGeneration{
+		Material: storage.Material{Cert: leaf, Fullchain: leaf, Key: key},
+		Meta:     storage.CertMeta{Name: "example.com", Account: "ca:test", CA: "test", IssuerType: "acme", Directory: ca.srv.URL + "/directory"},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, code := captureCommand(t, func() int { return cmdRevoke(p, []string{"--yes", "example.com"}) })
+	if code != 0 || !strings.Contains(out, "still in the config") {
+		t.Fatalf("revoke got code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	out, errOut, code = captureCommand(t, func() int { return cmdPlan(p, nil) })
+	if code != 0 || !strings.Contains(out, "certificate example.com: renew (certificate revoked)") {
+		t.Fatalf("plan got code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 }
 

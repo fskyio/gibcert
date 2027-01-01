@@ -18,6 +18,7 @@
 package deploy
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"os/user"
@@ -62,7 +63,7 @@ func TestDeployPreservesOwnershipOnReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := storage.New(filepath.Join(root, "state"))
-			writeCanonical(t, store, "service")
+			material := writeCanonical(t, store, "service")
 			mode := os.FileMode(0o640)
 			d := &config.Deploy{Name: "local", Fullchain: filepath.Join(root, "fullchain"), Key: filepath.Join(root, "key"), Mode: &mode, Owner: tc.owner, Group: tc.group}
 			for _, dst := range []string{d.Fullchain, d.Key} {
@@ -76,9 +77,12 @@ func TestDeployPreservesOwnershipOnReplacement(t *testing.T) {
 			if _, err := Deploy(&config.Certificate{Name: "service", Deploys: []*config.Deploy{d}}, store, io.Discard); err != nil {
 				t.Fatal(err)
 			}
-			for _, output := range []struct{ path, data string }{{d.Fullchain, "fullchain"}, {d.Key, "key"}} {
+			for _, output := range []struct {
+				path string
+				data []byte
+			}{{d.Fullchain, material.Fullchain}, {d.Key, material.Key}} {
 				data, err := os.ReadFile(output.path)
-				if err != nil || string(data) != output.data {
+				if err != nil || !bytes.Equal(data, output.data) {
 					t.Fatalf("replacement content = %q, error %v", data, err)
 				}
 				info, err := os.Stat(output.path)

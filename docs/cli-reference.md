@@ -65,7 +65,7 @@ Show what `apply` would change. The plan can include:
 
 Reconcile local state and deployed files with the config.
 
-`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, TLSA, or ECH DNS actions are required, issues or renews due certificates, reconciles TLSA records (see `renew`), deploys all configured certificate material (unless `--no-deploy` is set), and then reconciles configured `ech` blocks (deploying ECH material and reloading services before publishing ECH DNS records).
+`apply` computes and prints a plan, asks for confirmation when ACME account, certificate, TLSA, or ECH DNS actions are required, issues or renews due certificates, selects another certificate chain if `preferred-chain` changed, reconciles TLSA records (see `renew`), deploys all configured certificate material (unless `--no-deploy` is set), and then reconciles configured `ech` blocks (deploying ECH material and reloading services before publishing ECH DNS records).
 
 When a plan is nonempty, `apply` still reconciles every configured certificate; a failed renewal does not prevent unrelated certificates from being processed. It reports deploy targets only when their file content changed; unchanged targets are not listed. A failed deploy of a required certificate skips its dependents. `apply` applies remote mode, owner, and group changes and contacts a remote host only when its deploy records show something owed (see `renew`).
 
@@ -88,11 +88,13 @@ For ACME certificates, this creates an ACME order and completes the configured c
 
 Renew due certificates and reconcile all configured deploy targets.
 
-A certificate is due when it is missing, unreadable, expired, inside its renewal window, has different configured names, or has a known issuer identity no longer accepted by the configuration. A configured local CA that is not ready also makes it due. `plan`, `apply`, `renew`, `list`, and `show` share this decision. Names are compared as sets with those recorded as requested for the stored leaf, ignoring order, DNS case, and equivalent IP spellings but treating wildcards exactly; the leaf must list every configured name, and extra SANs added by the CA are ignored. Without a matching issuance record, the actual SAN set must equal the configured names. Issuer comparison includes account, CA, issuer type, and ACME directory; a still-configured failover issuer is accepted. Imported certificates and incomplete legacy metadata do not establish issuer ownership. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days.
+A certificate is due when it is missing, unreadable, expired, inside its renewal window, has different configured names, was issued with another ACME `profile` or local `valid-for` than configured, or has a known issuer identity no longer accepted by the configuration. A recorded revocation, stored files that are incomplete or do not belong together, and a configured local CA that is not ready or has been replaced also make it due. `plan`, `apply`, `renew`, `list`, and `show` share this decision. Names are compared as sets with those recorded as requested for the stored leaf, ignoring order, DNS case, and equivalent IP spellings but treating wildcards exactly; the leaf must list every configured name, and extra SANs added by the CA are ignored. Without a matching issuance record, the actual SAN set must equal the configured names. Issuer comparison includes account, CA, issuer type, and ACME directory; a still-configured failover issuer is accepted. Imported certificates and incomplete legacy metadata do not establish issuer ownership. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days.
 
 Deployment reconciliation also runs for otherwise-current certificates (unless `--no-deploy` is set): missing or drifted files and pending per-target success hooks are retried from valid canonical material without reissuance or ACME jitter. The existing metadata, mode, and ownership rules apply. Content changes trigger the usual coalesced reloads; an unchanged target does not reload.
 
 If the CA offered another form of a current certificate, such as the landmark-relative form of a Merkle Tree Certificate, `renew` also requests it and adds it to the stored credential list, even with `--no-deploy`. A form that is not available yet, or a failed request, does not change the exit status. See [Merkle Tree Certificates](usage.md#merkle-tree-certificates).
+
+If `preferred-chain` no longer matches the stored chain of an otherwise-current certificate, `renew` and `apply` download the chains the CA offers for it and store the preferred one, without a new order. `plan` lists this as `chain CERT: select`. If that fails, the run reports it and exits `1`, but still deploys the stored chain. See [What a configuration change does](configuration.md#what-a-configuration-change-does).
 
 TLSA reconciliation likewise runs for otherwise-current certificates with a `tlsa` block when the published owners differ from the configured `names` and ports, when no records were published yet, or when no published record covers the stored key (`stored key TLSA not published`). Records are republished from canonical material and records under owners that are no longer configured are removed; key rotation still waits for renewal. A failed reconciliation is reported (exit status `1`), but the stored material is still deployed unless TLSA records were published and none covers the stored key; then the deploy is held back until TLSA publication succeeds.
 
@@ -124,13 +126,21 @@ Statuses are:
 
 ### `gibcert account show <account>`
 
-Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
+Show one ACME account's configuration status, CA directory, redacted proxy, email, registration URL, creation time, key algorithm, RFC 7638 JWK thumbprint, canonical paths (`account.key`, `account.json`), the key of an unfinished rotation (`account.key.next`), and any archived keys (`account-*.key`). Works for configured accounts, implicit `ca:<ca-name>` accounts, and orphaned stored accounts. If the config file is invalid, the stored state is still shown, with status `unknown` and exit code 1.
 
 ### `gibcert account rotate-key <account>`
 
 Rotate an existing ACME account key using the ACME account key rollover flow.
 
 The account must already be registered locally. The previous local `account.key` is archived next to the new key. For implicit accounts created by using `ca NAME` directly on a certificate, pass `ca:<ca-name>`.
+
+gibcert stores the new key as `account.key.next` before requesting the rotation. If the request fails or is interrupted, keep both key files and run `gibcert account rotate-key` again. Commands that use the account also check which key the CA recognizes without registering a new account.
+
+- If the CA recognizes the new key, gibcert promotes it to `account.key` and completes the rotation.
+- If the CA still recognizes the old key, gibcert keeps both files because the original request may still take effect. `rotate-key` retries with the same staged key. Other commands continue using the old key and check again on the next use.
+- If the CA cannot be reached or recognizes neither key, the command fails and both files are kept.
+
+`gibcert account show` lists `account.key.next` while a rotation is unfinished.
 
 ### `gibcert account deactivate [--yes] <account>`
 
@@ -146,7 +156,7 @@ gibcert asks for confirmation unless `--yes` is given. Local state is deleted on
 
 ### `gibcert ca list`
 
-List built-in and configured CA profiles. Local CAs also show readiness and expiry.
+List built-in and configured CA profiles. Local CAs also show readiness and expiry, and `discontinued` marks a CA that no longer issues certificates.
 
 ### `gibcert ca show <ca>`
 
@@ -272,6 +282,15 @@ Remote target hosts run the standalone `gibcert-receive` binary over SSH rather 
 Revoke a stored ACME certificate at the CA.
 
 Local CA certificates cannot be revoked through this command.
+
+A revoked certificate is never deployed again, neither by `apply` and `renew` nor by an explicit `deploy`. What happens next depends on the config:
+
+- **The certificate is still configured**: it is due. The next `renew` or `apply` issues and deploys a replacement, and tries again on every run until that succeeds. Pass `--reissue` to do it right away. Copies that are already deployed stay in place until then, because removing them would take the service down.
+- **You want to retire it**: remove it from the config, then run `gibcert delete --undeploy` to remove the local state and the deployed files. `gibcert delete --revoke --undeploy` does all of it in one step. `gibcert prune --certs` also deletes the state of revoked certificates that are not in the config, but not the deployed files.
+
+After a revocation for `key-compromise` the replacement always gets a new key, even with `key { reuse }`. For `tlsa` certificates this skips the pre-publish wait, like `issue --new-key`. After any other reason the usual key settings apply, unless `--reissue` is given.
+
+If the CA reports that the certificate is already revoked, for example because the reply to an earlier attempt was lost, gibcert records the revocation and succeeds.
 
 | Flag | Description |
 | --- | --- |
@@ -419,7 +438,7 @@ Supported client layouts:
 | `--proxy URL` | Proxy URL for `--verify` (overrides any configured CA/account proxy). Requires `--verify`. |
 | `--print-config` | Write starter `gibcert.scfg` blocks for imported/planned items to stdout (status output goes to stderr). Items that `--config` already defines are only listed in a comment. Never edits config files and never prints secrets. |
 | `--dry-run` | Print what would be imported without creating directories or writing state. |
-| `--force` | Overwrite existing canonical state, archiving the prior `account.key` or `privkey.pem` first. |
+| `--force` | Overwrite existing canonical state, archiving a replaced key first. Re-importing the same certificate under the same name preserves its revocation. |
 
 ### `gibcert import account [flags] --name NAME --key FILE [--ca CA | --directory URL] [--email EMAIL] [--url URI]`
 
@@ -459,7 +478,7 @@ The importer derives certificate names, serial number, validity, and expiry from
 | `--directory URL` | Record `URL` in metadata. Mutually exclusive with `--ca`. |
 | `--print-config` | Print a starter `certificate` block to stdout. |
 | `--dry-run` | Print what would be imported without writing state. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
+| `--force` | Overwrite existing canonical state and archive a replaced private key. Re-importing the same certificate under the same name preserves its revocation. |
 
 ## Exit Status
 

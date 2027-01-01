@@ -98,12 +98,20 @@ func KeyMatchesSpec(pub crypto.PublicKey, spec config.KeySpec) bool {
 	}
 }
 
-func WriteKey(path string, key crypto.Signer) error {
+// EncodeKey returns key as PKCS#8 PEM.
+func EncodeKey(key crypto.Signer) ([]byte, error) {
 	b, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b}), nil
+}
+
+func WriteKey(path string, key crypto.Signer) error {
+	pemBytes, err := EncodeKey(key)
 	if err != nil {
 		return err
 	}
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b})
 	return writeFileAtomic(path, pemBytes, 0o600)
 }
 
@@ -112,6 +120,11 @@ func ReadKey(path string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseKey(raw, path)
+}
+
+// parseKey parses the first private key in raw. Errors call its source path.
+func parseKey(raw []byte, path string) (crypto.Signer, error) {
 	var block *pem.Block
 	rest := raw
 	for {
@@ -169,15 +182,30 @@ func ReadCredentialList(paths CertPaths) ([]byte, error) {
 	return CredentialPath(nil, fullchain), nil
 }
 
-func WriteCertChainDER(path string, chain [][]byte, mode os.FileMode) error {
+// EncodeCerts returns DER certificates as concatenated PEM.
+func EncodeCerts(chain ...[]byte) []byte {
 	var out []byte
 	for _, der := range chain {
 		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
 	}
-	return writeFileAtomic(path, out, mode)
+	return out
+}
+
+// DecodeCerts returns the certificates in data as DER, skipping any other PEM
+// blocks.
+func DecodeCerts(data []byte) [][]byte {
+	var ders [][]byte
+	for {
+		var block *pem.Block
+		if block, data = pem.Decode(data); block == nil {
+			return ders
+		}
+		if block.Type == "CERTIFICATE" {
+			ders = append(ders, block.Bytes)
+		}
+	}
 }
 
 func WriteSingleCertDER(path string, der []byte, mode os.FileMode) error {
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	return writeFileAtomic(path, pemBytes, mode)
+	return writeFileAtomic(path, EncodeCerts(der), mode)
 }

@@ -223,9 +223,9 @@ For normal operation, run:
 gibcert renew --verbose
 ```
 
-`renew` issues certificates that are missing, unreadable, expired, inside their renewal window, or no longer match their configured names or known issuer identity. `plan`, `apply`, `renew`, `list`, and `show` use the same currentness decision. A missing or unready configured local CA also makes the certificate due. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days. This keeps short-lived certificates on a shorter cadence while preserving the old 30-day window for typical 90-day certificates.
+`renew` issues certificates that are missing, unreadable, expired, revoked, inside their renewal window, or no longer match their configured names or known issuer identity. It also replaces a certificate whose [stored files](#stored-files) are incomplete or do not belong together. `plan`, `apply`, `renew`, `list`, and `show` use the same currentness decision. A missing or unready configured local CA also makes the certificate due. If `renew.before-expiry` is unset, the renewal window is one third of the current certificate lifetime, capped at 30 days. This keeps short-lived certificates on a shorter cadence while preserving the old 30-day window for typical 90-day certificates.
 
-Adding or removing a name replaces the leaf even while it is valid. Reordering names, changing DNS case, or using an equivalent IP spelling does not; wildcard names are compared exactly, not as hostname patterns. Names are compared with those recorded as requested for the stored leaf, so extra SANs added by the CA do not cause repeated renewal. Without a matching issuance record, the actual SAN set must equal the configured names. Changing the issuing account, CA, issuer type, or ACME directory also replaces a leaf when stored metadata identifies its issuer. A configured failover issuer remains acceptable until normal renewal, including legacy records naming the primary account with the failover's CA and directory. Imported certificates and incomplete legacy metadata do not establish issuer ownership.
+Adding or removing a name replaces the leaf even while it is valid. So does another ACME `profile`, or another `valid-for` with a local CA. Another `preferred-chain` only replaces the stored chain. See [What a configuration change does](configuration.md#what-a-configuration-change-does). Reordering names, changing DNS case, or using an equivalent IP spelling does not; wildcard names are compared exactly, not as hostname patterns. Names are compared with those recorded as requested for the stored leaf, so extra SANs added by the CA do not cause repeated renewal. Without a matching issuance record, the actual SAN set must equal the configured names. Changing the issuing account, CA, issuer type, or ACME directory also replaces a leaf when stored metadata identifies its issuer. A configured failover issuer remains acceptable until normal renewal, including legacy records naming the primary account with the failover's CA and directory. Imported certificates and incomplete legacy metadata do not establish issuer ownership.
 
 Every configured deploy target is reconciled even when its certificate is current. After correcting a failed target or hook, the next timer run retries deployment from stored canonical material without issuing another certificate. Local drift, permissions, ownership, and pending success hooks use the same policy as `deploy`. Remote hosts are contacted only for material or attributes owed according to deploy records, or to retry a recorded failure; use `gibcert deploy CERT` to check and repair remote drift. Changed content triggers coalesced reloads; a no-op does not repeat hooks or reloads. Deployment-only work does not use ACME renewal jitter.
 
@@ -329,6 +329,8 @@ Revoke an ACME certificate:
 gibcert revoke --reason key-compromise --yes example.com
 ```
 
+gibcert does not deploy a revoked certificate again. If it is still in the config, the next `renew` or `apply` replaces it, with a new key after `key-compromise`. To retire it instead, remove it from the config and run `gibcert delete --undeploy example.com`. See [`gibcert revoke`](cli-reference.md#gibcert-revoke---reason-reason---reissue---yes-certificate).
+
 Revoke and immediately issue a replacement with a new key:
 
 ```sh
@@ -405,6 +407,10 @@ certs/<name>/meta.json
 Deployed files are copies of this canonical material. Private keys are written with mode `0600` by default. Certificate files are written with mode `0644` by default. A `deploy.mode` setting overrides the mode for all files in that deploy target.
 
 When a certificate key is replaced, gibcert archives the previous key in the certificate state directory and prunes older private key archives.
+
+These files are replaced as one unit. gibcert first writes the complete new set, including `meta.json`, to `certs/<name>/.staging`, and commits it by renaming that directory to `.pending`. If anything fails before that, the previous files are untouched. If gibcert is interrupted later, the next command that changes state (such as `renew` or `apply`) finishes moving the files into place without issuing another certificate. Do not edit or delete `.pending` yourself.
+
+Before deploying, gibcert checks that the key, certificate, full chain, chain, and credential list belong together, and refuses to install a mix. A certificate whose stored files do not match and cannot be finished is due for renewal.
 
 For each configured `ech` block, gibcert stores canonical ECH keypairs and metadata under:
 

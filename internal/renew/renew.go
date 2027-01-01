@@ -49,13 +49,30 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		return Decision{Due: true, Reason: "certificate missing or unreadable"}
 	}
 	d := Decision{Reason: "certificate still valid", NotBefore: c.NotBefore, NotAfter: c.NotAfter}
+	// Other errors are not decisive: without root, the key is unreadable.
+	switch _, err := store.ReadCertMaterial(cert.Name); {
+	case errors.Is(err, storage.ErrMaterialMismatch):
+		d.Due, d.Reason = true, "stored certificate files do not belong together"
+		return d
+	case errors.Is(err, os.ErrNotExist):
+		d.Due, d.Reason = true, "stored certificate files incomplete"
+		return d
+	}
 	meta, _ := store.LoadCertMeta(cert.Name)
+	if meta.Revoked(c.SerialNumber.String()) {
+		d.Due, d.Reason = true, "certificate revoked"
+		return d
+	}
 	if !namesCurrent(cert.Names, meta, c) {
 		d.Due, d.Reason = true, "certificate names differ from configuration"
 		return d
 	}
 	if issuerChanged(cfg, cert, meta, c) {
 		d.Due, d.Reason = true, "certificate issuer differs from configuration"
+		return d
+	}
+	if profileChanged(cfg, cert, meta, c) {
+		d.Due, d.Reason = true, "certificate profile differs from configuration"
 		return d
 	}
 	if keyChanged(cert, meta, c, store, now) {
@@ -71,9 +88,20 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		return Decision{Due: true, Reason: "certificate inside renewal window", NotBefore: c.NotBefore, NotAfter: c.NotAfter}
 	}
 	if ca, ok, _ := config.LocalCAForCertificate(cfg, cert); ok {
-		if status := localca.CheckCA(ca, store, now); !status.Ready {
+		status := localca.CheckCA(ca, store, now)
+		if !status.Ready {
 			d.Due, d.Reason = true, status.Reason
 			return d
+		}
+		if issuedLocally(meta, c) {
+			if !status.Signed(c) {
+				d.Due, d.Reason = true, "certificate not signed by the current local CA"
+				return d
+			}
+			if meta.ValidForSeconds != 0 && meta.ValidForSeconds != int64(config.EffectiveValidFor(cert)/time.Second) {
+				d.Due, d.Reason = true, "certificate validity differs from configuration"
+				return d
+			}
 		}
 	}
 
@@ -84,6 +112,72 @@ func ShouldRenew(cfg *config.Config, cert *config.Certificate, store *storage.St
 		d = ApplyARI(d, meta.ARI, c.SerialNumber.String(), now)
 	}
 	return d
+}
+
+// profileChanged reports whether the leaf was requested with another ACME
+// profile than its CA would be asked for now. After a failover that is the CA
+// which issued it, not the primary one. A profile that was never recorded is no
+// reason to replace anything.
+func profileChanged(cfg *config.Config, cert *config.Certificate, meta *storage.CertMeta, leaf *x509.Certificate) bool {
+	return meta != nil && meta.Profile != nil && meta.SerialNumber == leaf.SerialNumber.String() &&
+		*meta.Profile != config.EffectiveProfile(cfg, cert, meta.CA)
+}
+
+// issuedLocally reports whether meta records that a local CA signed leaf.
+// Imported certificates are not replaced for being signed by something else.
+func issuedLocally(meta *storage.CertMeta, leaf *x509.Certificate) bool {
+	return meta != nil && (meta.SerialNumber == "" || meta.SerialNumber == leaf.SerialNumber.String()) &&
+		(meta.IssuerType == "local" || (meta.IssuerType == "" && strings.HasPrefix(meta.Directory, "local:")))
+}
+
+// ChainReconcileReason reports why another one of the chains its CA offers
+// should be stored for a current certificate, or "" if the stored one is right.
+// That takes no new certificate, only a download. Callers check ShouldRenew
+// first; issuing a due certificate selects its chain itself. For certificates
+// whose URL is not known, a changed preference waits for their next renewal.
+func ChainReconcileReason(cert *config.Certificate, store *storage.Store) string {
+	meta, err := store.LoadCertMeta(cert.Name)
+	if err != nil || meta.CertificateURL == "" {
+		return ""
+	}
+	leaf, err := LoadLeaf(cert, store)
+	if err != nil || meta.SerialNumber != leaf.SerialNumber.String() {
+		return ""
+	}
+	if cert.PreferredChain == "" {
+		if meta.ChainURL != meta.CertificateURL {
+			return "stored chain is not the default, but no preferred-chain is configured"
+		}
+		return ""
+	}
+	fullchain, err := os.ReadFile(store.CertPaths(cert.Name).Fullchain)
+	if err != nil || ChainMatches(storage.DecodeCerts(fullchain), cert.PreferredChain) {
+		return ""
+	}
+	return fmt.Sprintf("stored chain does not match preferred-chain %q", cert.PreferredChain)
+}
+
+// ChainMatches reports whether the last certificate of a DER chain has the
+// preferred name as its subject or issuer.
+func ChainMatches(chain [][]byte, preferred string) bool {
+	if len(chain) == 0 {
+		return false
+	}
+	cert, err := x509.ParseCertificate(chain[len(chain)-1])
+	if err != nil {
+		return false
+	}
+	for _, name := range []string{
+		cert.Subject.CommonName,
+		cert.Subject.String(),
+		cert.Issuer.CommonName,
+		cert.Issuer.String(),
+	} {
+		if name == preferred {
+			return true
+		}
+	}
+	return false
 }
 
 // TLSAReconcileReason reports why the TLSA records published for a current

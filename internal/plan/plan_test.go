@@ -22,7 +22,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
 	"io"
 	"math/big"
 	"os"
@@ -74,7 +73,7 @@ func TestComputeNoChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	certPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
+	certPEM, keyPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
 	paths := store.CertPaths("example.com")
 	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -86,9 +85,9 @@ func TestComputeNoChanges(t *testing.T) {
 	}{
 		{paths.Cert, certPEM, 0o644},
 		{paths.Fullchain, certPEM, 0o644},
-		{paths.Key, []byte("key"), 0o600},
+		{paths.Key, keyPEM, 0o600},
 		{cfg.Certificates[0].Deploys[0].Fullchain, certPEM, 0o600},
-		{cfg.Certificates[0].Deploys[0].Key, []byte("key"), 0o600},
+		{cfg.Certificates[0].Deploys[0].Key, keyPEM, 0o600},
 	} {
 		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
 			t.Fatal(err)
@@ -125,7 +124,7 @@ func TestComputePlansBeforeAndAfterDeployHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	certPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
+	certPEM, keyPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
 	paths := store.CertPaths("example.com")
 	for _, f := range []struct {
 		path string
@@ -134,9 +133,9 @@ func TestComputePlansBeforeAndAfterDeployHooks(t *testing.T) {
 	}{
 		{paths.Cert, certPEM, 0o644},
 		{paths.Fullchain, certPEM, 0o644},
-		{paths.Key, []byte("key"), 0o600},
+		{paths.Key, keyPEM, 0o600},
 		{cfg.Certificates[0].Deploys[0].Fullchain, []byte("old"), 0o600},
-		{cfg.Certificates[0].Deploys[0].Key, []byte("key"), 0o600},
+		{cfg.Certificates[0].Deploys[0].Key, keyPEM, 0o600},
 	} {
 		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
 			t.Fatal(err)
@@ -271,7 +270,7 @@ func modePtr(mode os.FileMode) *os.FileMode {
 	return &mode
 }
 
-func makeCertPEM(t *testing.T, notBefore, notAfter time.Time) []byte {
+func makeCertPEM(t *testing.T, notBefore, notAfter time.Time) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
@@ -289,7 +288,11 @@ func makeCertPEM(t *testing.T, notBefore, notAfter time.Time) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM, err = storage.EncodeKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storage.EncodeCerts(der), keyPEM
 }
 
 func bigOne() *big.Int {
@@ -313,7 +316,7 @@ func saveRemoteRecords(t *testing.T, cfg *config.Config, store *storage.Store, f
 	t.Helper()
 	req, err := deploy.NewRequest("example.com", cfg.Certificates[0].Deploys[1], deploy.Material{
 		Fullchain: mustRead(t, store.CertPaths("example.com").Fullchain),
-		Key:       []byte("key"),
+		Key:       mustRead(t, store.CertPaths("example.com").Key),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -350,13 +353,13 @@ func remoteFixture(t *testing.T, stored bool) (*config.Config, *storage.Store, [
 	}); err != nil {
 		t.Fatal(err)
 	}
-	certPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
+	certPEM, keyPEM := makeCertPEM(t, time.Now().Add(-time.Hour), time.Now().Add(45*24*time.Hour))
 	if stored {
 		paths := store.CertPaths("example.com")
 		if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for path, data := range map[string][]byte{paths.Cert: certPEM, paths.Fullchain: certPEM, paths.Key: []byte("key")} {
+		for path, data := range map[string][]byte{paths.Cert: certPEM, paths.Fullchain: certPEM, paths.Key: keyPEM} {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -370,7 +373,7 @@ func remoteFixture(t *testing.T, stored bool) (*config.Config, *storage.Store, [
 		if err := os.WriteFile(local.Fullchain, certPEM, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(local.Key, []byte("key"), 0o600); err != nil {
+		if err := os.WriteFile(local.Key, keyPEM, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -398,9 +401,9 @@ func TestComputeRemoteTargetCertificateWillChange(t *testing.T) {
 	cfg, store, _ := remoteFixture(t, true)
 	// Expired certificate: renewal is due.
 	paths := store.CertPaths("example.com")
-	expired := makeCertPEM(t, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
-	for _, p := range []string{paths.Cert, paths.Fullchain} {
-		if err := os.WriteFile(p, expired, 0o600); err != nil {
+	expired, expiredKey := makeCertPEM(t, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	for p, data := range map[string][]byte{paths.Cert: expired, paths.Fullchain: expired, paths.Key: expiredKey} {
+		if err := os.WriteFile(p, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -469,6 +472,40 @@ func TestComputeRemotePlansFromRecords(t *testing.T) {
 	}
 }
 
+// Selecting another chain rewrites the chain files, but not the key, and the
+// targets are planned before the new chain is known.
+func TestComputePlansChainSelection(t *testing.T) {
+	cfg, store, _ := remoteFixture(t, true)
+	saveRemoteRecords(t, cfg, store)
+	meta, err := store.LoadCertMeta("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.SerialNumber = "1"
+	meta.CertificateURL, meta.ChainURL = "https://example.invalid/cert/1", "https://example.invalid/cert/1"
+	if err := store.SaveCertMeta("example.com", *meta); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := Compute(cfg, store, time.Now()); err != nil || !pl.Empty() {
+		t.Fatalf("got %v, actions:\n%s", err, renderActions(pl.Actions))
+	}
+
+	cfg.Certificates[0].PreferredChain = "Other Root"
+	pl, err := Compute(cfg, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `chain example.com:select:stored chain does not match preferred-chain "Other Root"
+deploy example.com/local:update:fullchain update
+hook example.com/nginx@web1:run:before deploy
+deploy example.com/nginx@web1:update:fullchain update
+hook example.com/nginx@web1:run:after deploy
+`
+	if got := renderActions(pl.Actions); got != want {
+		t.Fatalf("actions:\n%swant:\n%s", got, want)
+	}
+}
+
 func TestComputeLocalHooksOnlyWhenTheyRun(t *testing.T) {
 	cfg, store, _ := remoteFixture(t, true)
 	cfg.Certificates[0].Deploys = cfg.Certificates[0].Deploys[:1]
@@ -487,7 +524,7 @@ func TestComputeLocalHooksOnlyWhenTheyRun(t *testing.T) {
 	// Recorded, and only the mode differs: no hook runs.
 	req, err := deploy.NewRequest("example.com", local, deploy.Material{
 		Fullchain: mustRead(t, store.CertPaths("example.com").Fullchain),
-		Key:       []byte("key"),
+		Key:       mustRead(t, store.CertPaths("example.com").Key),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -207,6 +207,8 @@ func TestImportACMEShSkipExisting(t *testing.T) {
 	}
 
 	// --force overwrites and archives the old key.
+	replacement := makeCert(t, false, []string{"example.com"}, time.Now().Add(60*24*time.Hour))
+	writeACMEShDir(t, src, "example.com", "example.com", replacement, "")
 	results, err = ImportACMESh(store, ACMEShOptions{Path: src, Force: true, Now: time.Now()})
 	if err != nil {
 		t.Fatal(err)

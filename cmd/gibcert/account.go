@@ -302,6 +302,10 @@ func cmdAccountShow(p *paths.Paths, args []string) int {
 	fmt.Println("canonical:")
 	fmt.Printf("  key:       %s\n", store.AccountKeyPath(name))
 	fmt.Printf("  meta:      %s\n", store.AccountMetaPath(name))
+	nextPath := store.AccountKeyNextPath(name)
+	if _, err := os.Stat(nextPath); err == nil {
+		fmt.Printf("  next key:  %s (interrupted rotation, checked on next use)\n", nextPath)
+	}
 	if archives, err := store.ListAccountKeyArchives(name); err == nil && len(archives) > 0 {
 		fmt.Println("archives:")
 		for _, a := range archives {

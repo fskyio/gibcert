@@ -35,6 +35,9 @@ func Revoke(ctx context.Context, store *storage.Store, certName, accountName, di
 }
 
 func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accountName, directoryURL, reason string, httpClient *http.Client) error {
+	if err := store.RecoverCert(certName); err != nil {
+		return err
+	}
 	client, err := loadExisting(ctx, store, accountName, directoryURL, httpClient)
 	if err != nil {
 		return err
@@ -45,7 +48,11 @@ func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accou
 	}
 	// A nil cert key revokes with the account key (RFC 8555 §7.6); internal/acme selects
 	// the account-key signing path when certKey == account.PrivateKey.
-	if err := client.acme.RevokeCertificate(ctx, client.account, cert, client.account.PrivateKey, RevocationReason(reason)); err != nil {
+	err = client.acme.RevokeCertificate(ctx, client.account, cert, client.account.PrivateKey, RevocationReason(reason))
+	// An earlier attempt may have succeeded without being recorded, for example
+	// because its reply was lost. Record it now.
+	var prob acme.Problem
+	if err != nil && (!errors.As(err, &prob) || prob.Type != acme.ProblemTypeAlreadyRevoked) {
 		return fmt.Errorf("revoke certificate: %w", err)
 	}
 	meta, err := store.LoadCertMeta(certName)
@@ -59,8 +66,11 @@ func RevokeWithClient(ctx context.Context, store *storage.Store, certName, accou
 			Directory: directoryURL,
 		}
 	}
-	now := time.Now().UTC()
-	meta.RevokedAt = &now
+	describeLeaf(meta, cert)
+	if meta.RevokedAt == nil {
+		now := time.Now().UTC()
+		meta.RevokedAt = &now
+	}
 	meta.RevocationReason = reason
 	meta.OptionalAlternates = nil
 	if err := store.SaveCertMeta(certName, *meta); err != nil {

@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,8 +230,199 @@ func writeTestLeaf(t *testing.T, store *storage.Store, name string, sans []strin
 	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.WriteSingleCertDER(paths.Cert, der, 0o644); err != nil {
+	for _, path := range []string{paths.Cert, paths.Fullchain} {
+		if err := storage.WriteSingleCertDER(path, der, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := storage.WriteKey(paths.Key, key); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShouldRenewRevoked(t *testing.T) {
+	now := time.Now()
+	revokedAt := now.Add(-time.Hour)
+	cert := &config.Certificate{Name: "example.com", Names: []string{"example.com"}}
+	for _, tc := range []struct {
+		name    string
+		meta    storage.CertMeta
+		wantDue bool
+	}{
+		{"valid", storage.CertMeta{SerialNumber: "1"}, false},
+		{"revoked", storage.CertMeta{SerialNumber: "1", RevokedAt: &revokedAt}, true},
+		{"revoked without a serial number", storage.CertMeta{RevokedAt: &revokedAt}, true},
+		{"earlier certificate revoked", storage.CertMeta{SerialNumber: "7", RevokedAt: &revokedAt}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.New(t.TempDir())
+			writeTestCert(t, store, cert.Name, now.Add(-time.Hour), now.Add(89*24*time.Hour))
+			if err := store.SaveCertMeta(cert.Name, tc.meta); err != nil {
+				t.Fatal(err)
+			}
+			d := ShouldRenew(&config.Config{}, cert, store, now)
+			if d.Due != tc.wantDue || (d.Due && d.Reason != "certificate revoked") {
+				t.Fatalf("ShouldRenew got %+v, want due=%v", d, tc.wantDue)
+			}
+		})
+	}
+}
+
+func TestShouldRenewProfile(t *testing.T) {
+	now := time.Now()
+	cfg := &config.Config{CAs: []*config.CA{
+		{Name: "plain", Type: "acme", Directory: "https://plain.invalid/directory"},
+		{Name: "primary", Type: "acme", Directory: "https://primary.invalid/directory", Profile: "primary-default"},
+		{Name: "backup", Type: "acme", Directory: "https://backup.invalid/directory", Profile: "backup-default"},
+	}}
+	recorded := func(profile string) *string { return &profile }
+	for _, tc := range []struct {
+		name        string
+		ca          string // configured primary CA
+		profile     string // configured for the certificate
+		issuer      string // CA that issued it; the primary one if empty
+		recorded    *string
+		otherSerial bool
+		wantDue     bool
+	}{
+		{name: "none", ca: "plain", recorded: recorded("")},
+		{name: "unchanged", ca: "plain", profile: "short", recorded: recorded("short")},
+		{name: "added", ca: "plain", profile: "short", recorded: recorded(""), wantDue: true},
+		{name: "changed", ca: "plain", profile: "long", recorded: recorded("short"), wantDue: true},
+		{name: "removed", ca: "plain", recorded: recorded("short"), wantDue: true},
+		{name: "CA default unchanged", ca: "primary", recorded: recorded("primary-default")},
+		{name: "CA default changed", ca: "primary", recorded: recorded("old-default"), wantDue: true},
+		{name: "CA default overridden", ca: "primary", profile: "short", recorded: recorded("primary-default"), wantDue: true},
+		// The CA that issued after a failover has its own default.
+		{name: "failover unchanged", ca: "primary", issuer: "backup", recorded: recorded("backup-default")},
+		{name: "failover CA default changed", ca: "primary", issuer: "backup", recorded: recorded("old-default"), wantDue: true},
+		{name: "failover with certificate profile", ca: "primary", profile: "short", issuer: "backup", recorded: recorded("short")},
+		// Upgrading alone must not replace anything.
+		{name: "not recorded", ca: "primary", profile: "short"},
+		{name: "recorded for another certificate", ca: "plain", recorded: recorded("short"), otherSerial: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.New(t.TempDir())
+			cert := &config.Certificate{Name: "example.com", Names: []string{"example.com"}, CA: tc.ca, Profile: tc.profile,
+				Failover: []config.Issuer{{CA: "backup"}}}
+			writeTestCert(t, store, cert.Name, now.Add(-time.Hour), now.Add(89*24*time.Hour))
+			issuer := tc.issuer
+			if issuer == "" {
+				issuer = tc.ca
+			}
+			serial := "1"
+			if tc.otherSerial {
+				serial = "7"
+			}
+			if err := store.SaveCertMeta(cert.Name, storage.CertMeta{
+				SerialNumber: serial, IssuerType: "acme", CA: issuer, Account: "ca:" + issuer,
+				Directory: "https://" + issuer + ".invalid/directory", Profile: tc.recorded,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			d := ShouldRenew(cfg, cert, store, now)
+			if d.Due != tc.wantDue || (d.Due && d.Reason != "certificate profile differs from configuration") {
+				t.Fatalf("ShouldRenew got %+v, want due=%v", d, tc.wantDue)
+			}
+		})
+	}
+}
+
+func TestShouldRenewLocalCASettings(t *testing.T) {
+	now := time.Now()
+	for _, keyType := range []string{"ecdsa", "rsa", "mldsa44"} {
+		t.Run(keyType, func(t *testing.T) {
+			// The CA expires before the certificates would, which shortens them.
+			ca := &config.CA{Name: "dev", Type: "local", ValidFor: 40 * 24 * time.Hour, Key: config.KeySpec{Type: keyType}}
+			cfg := &config.Config{CAs: []*config.CA{ca}}
+			store := storage.New(t.TempDir())
+			cert := &config.Certificate{Name: "example.com", Names: []string{"example.com"}, CA: ca.Name}
+			issue := func(cert *config.Certificate) {
+				t.Helper()
+				if err := localca.Issue(cert, ca, store, localca.IssueOptions{Out: io.Discard, Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(want string) {
+				t.Helper()
+				if want == "" {
+					want = "certificate still valid"
+				}
+				if d := ShouldRenew(cfg, cert, store, now); d.Reason != want {
+					t.Fatalf("ShouldRenew got %+v, want %q", d, want)
+				}
+			}
+			issue(cert)
+			check("")
+
+			const validity = "certificate validity differs from configuration"
+			cert.ValidFor = 30 * 24 * time.Hour
+			check(validity)
+			issue(cert)
+			check("")
+			cert.ValidFor = 0
+			check(validity)
+			meta, err := store.LoadCertMeta(cert.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta.ValidForSeconds = 0 // as issued by an older version
+			if err := store.SaveCertMeta(cert.Name, *meta); err != nil {
+				t.Fatal(err)
+			}
+			check("")
+
+			// Clients trust the existing CA, so its settings wait for the next one.
+			ca.CommonName, ca.ValidFor = "renamed", 50*24*time.Hour
+			check("")
+
+			// Once that exists, everything the old one signed is replaced.
+			if err := os.RemoveAll(store.CADir(ca.Name)); err != nil {
+				t.Fatal(err)
+			}
+			check("local CA certificate missing or unreadable")
+			issue(&config.Certificate{Name: "first", Names: []string{"first"}, CA: ca.Name})
+			check("certificate not signed by the current local CA")
+			issue(cert)
+			check("")
+		})
+	}
+}
+
+func TestChainReconcileReason(t *testing.T) {
+	now := time.Now()
+	const url, alternate = "https://ca.invalid/cert/1", "https://ca.invalid/cert/1/alternate"
+	for _, tc := range []struct {
+		name      string
+		preferred string
+		meta      storage.CertMeta
+		want      string // part of the reason
+	}{
+		{"default chain", "", storage.CertMeta{SerialNumber: "1", CertificateURL: url, ChainURL: url}, ""},
+		{"preference removed", "", storage.CertMeta{SerialNumber: "1", CertificateURL: url, ChainURL: alternate}, "not the default"},
+		// The test leaf is self-signed, so its own name ends the chain.
+		{"default chain matches", "example.com", storage.CertMeta{SerialNumber: "1", CertificateURL: url, ChainURL: url}, ""},
+		{"alternate chain matches", "example.com", storage.CertMeta{SerialNumber: "1", CertificateURL: url, ChainURL: alternate}, ""},
+		{"other chain preferred", "Other Root", storage.CertMeta{SerialNumber: "1", CertificateURL: url, ChainURL: url}, `"Other Root"`},
+		{"URL not recorded", "Other Root", storage.CertMeta{SerialNumber: "1"}, ""},
+		{"recorded for another certificate", "Other Root", storage.CertMeta{SerialNumber: "7", CertificateURL: url, ChainURL: url}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.New(t.TempDir())
+			cert := &config.Certificate{Name: "example.com", Names: []string{"example.com"}, PreferredChain: tc.preferred}
+			writeTestCert(t, store, cert.Name, now.Add(-time.Hour), now.Add(89*24*time.Hour))
+			if err := store.SaveCertMeta(cert.Name, tc.meta); err != nil {
+				t.Fatal(err)
+			}
+			got := ChainReconcileReason(cert, store)
+			if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("ChainReconcileReason got %q, want %q", got, tc.want)
+			}
+			// Only the chain is affected, never the certificate.
+			if d := ShouldRenew(&config.Config{}, cert, store, now); d.Due {
+				t.Fatalf("a chain preference made the certificate due: %s", d.Reason)
+			}
+		})
 	}
 }
 
@@ -384,7 +576,10 @@ func TestShouldRenewIssuerIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeTestCert(t, store, "example.com", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	if err := localca.Issue(&config.Certificate{Name: "example.com", Names: []string{"example.com"}, CA: "dev"},
+		cfg.CAs[0], store, localca.IssueOptions{Out: io.Discard, Now: now}); err != nil {
+		t.Fatal(err)
+	}
 	local := storage.CertMeta{IssuerType: "local", CA: "dev", Directory: "local:dev"}
 	acme := storage.CertMeta{IssuerType: "acme", Account: "primary-account", CA: "primary", Directory: "https://primary.invalid/directory"}
 	backup := storage.CertMeta{IssuerType: "acme", Account: "backup-account", CA: "backup", Directory: "https://backup.invalid/directory"}

@@ -33,10 +33,15 @@ These ACME CA profiles are available without a `ca` block:
 | `letsencrypt-staging` | `https://acme-staging-v02.api.letsencrypt.org/directory` |
 | `zerossl` | `https://acme.zerossl.com/v2/DV90` |
 | `google` | `https://dv.acme-v02.api.pki.goog/directory` |
-| `buypass` | `https://api.buypass.com/acme/directory` |
 | `sslcom` | `https://acme.ssl.com/sslcom-dv/directory` |
 
 A user-defined `ca` block with the same name overrides a built-in profile.
+
+The `buypass` profile is deprecated. Buypass [stopped issuing TLS certificates](https://www.buypass.com/products/tls-ssl-certificates/discontinues-issuance-of-tls-ssl-certificates) in October 2025 and shut down its certificate status services in October 2026. gibcert still knows the name, so existing configs load and old state can be imported and inspected, but it does not try to issue from it: `gibcert check` prints a warning, and issuance fails or moves on to the next `failover` issuer. To migrate:
+
+1. Replace `ca buypass` in certificates, accounts, and `failover` blocks with another CA. Except for Let's Encrypt, the built-in CAs need an `account` with `eab`.
+2. Run `gibcert apply`. Certificates from Buypass are replaced.
+3. Run `gibcert prune --accounts` to remove the unused `ca:buypass` account.
 
 ## Top-level Blocks
 
@@ -151,7 +156,7 @@ Rotate an existing account key with:
 gibcert account rotate-key letsencrypt
 ```
 
-For implicit ACME accounts created by `ca NAME` on a certificate, use `ca:<ca-name>` as the account name. Account key rotation uses the ACME account key rollover flow and archives the previous local key next to `account.key`.
+For implicit ACME accounts created by `ca NAME` on a certificate, use `ca:<ca-name>` as the account name. Account key rotation uses the ACME account key rollover flow and archives the previous local key next to `account.key`. An interrupted rotation is safe to repeat; see [`gibcert account rotate-key`](cli-reference.md#gibcert-account-rotate-key-account).
 
 ## Top-level `challenge`
 
@@ -492,7 +497,7 @@ Directives:
 | `tlsa { ... }` | Manage DANE TLSA records for the certificate. Optional. |
 | `failover { ... }` | Alternate ACME issuers tried when the primary issuer cannot issue. Only valid for ACME certificates. |
 
-`preferred-chain` is only valid for ACME certificates. If the default chain does not match, gibcert asks the ACME server for alternate chains and stores the first offered chain matching the configured name. Issuance fails if no offered chain matches.
+`preferred-chain` is only valid for ACME certificates. If the default chain does not match, gibcert asks the ACME server for alternate chains and stores the first offered chain matching the configured name. Issuance fails if no offered chain matches. Changing it later selects another chain for the existing certificate; see [What a configuration change does](#what-a-configuration-change-does).
 
 ### Certificate `failover`
 
@@ -505,7 +510,7 @@ certificate example.com {
 
   failover {
     ca letsencrypt         # implicit "ca:letsencrypt" account
-    account sectigo        # explicit account
+    account google         # explicit account
   }
 
   challenge http-01 {
@@ -587,7 +592,7 @@ Directives:
 | `bits 2048|3072|4096` | RSA size. Default is `3072` when omitted. Only valid for RSA. |
 | `reuse` | Reuse an existing certificate key on renewal when it matches the configured key type and parameters. Only valid for certificate keys. |
 
-`reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key.
+`reuse` is ignored when `gibcert issue --new-key` or `gibcert revoke --reissue` forces a new certificate key, and when a certificate revoked for `key-compromise` is replaced.
 
 ## Certificate `challenge`
 
@@ -787,6 +792,21 @@ Directives:
 The default renewal window is based on the stored leaf certificate's actual `notBefore` and `notAfter` values, so short-lived ACME profiles automatically renew on a shorter cadence. Set `before-expiry` to use an exact fixed window instead.
 
 The renewal window does not delay configuration changes: added or removed SANs, a changed known issuer identity, or a changed configured key algorithm/size make a stored leaf due immediately. (For imported certificates, leaving `key` at its implicit default does not trigger immediate replacement; setting `key` explicitly does. For TLSA-managed certificates with published records, key-algorithm changes first stage and pre-publish a matching next key in DNS and wait for its TTL before rotating the certificate.) Configured names are compared as sets with the names recorded as requested when the stored leaf was issued (order, DNS case, and IP spellings are ignored; wildcards must match exactly), and the leaf must list each configured name; SANs the CA added on its own are ignored. Without such a record (imported certificates record their actual SANs; missing or stale metadata), the leaf's SAN set must equal the configured names. Known issuer identity includes type, account, CA, and directory. A configured failover issuer is also accepted, preventing repeated replacement after successful failover issuance; records written by v0.1.0 or v0.2.0 that name the primary account with a configured failover's CA and directory are accepted as that failover. Imported certificates and incomplete legacy metadata are not assumed to belong to the configured issuer; their SANs and validity are still checked. A configured local CA that is missing or unready also makes its certificate due. These rules are shared by `plan`, `apply`, `renew`, `list`, and `show`.
+
+### What a configuration change does
+
+These changes to a valid certificate take effect on the next `apply` or `renew`. `gibcert plan` shows them first.
+
+| Changed setting | Effect |
+| --- | --- |
+| `names`; `account`, `ca`, or `failover` that no longer includes the issuer; `key` type or size | New certificate, as described above. |
+| `profile` of the certificate, or of the CA if the certificate has none | New certificate. After a failover, the profile of the CA that issued the certificate counts, not that of the primary one. |
+| `preferred-chain` | The certificate and its key stay. gibcert downloads the chains the CA offers for it, without a new order, and stores another one if the stored chain does not match. Without `preferred-chain` that is the CA's default chain. If no offered chain matches, the run fails, but the stored chain is kept and still deployed. |
+| `valid-for` of a certificate from a local CA | New certificate. |
+| `common-name`, `valid-for`, or `key` of a local CA | Nothing until the CA certificate is next created, because every client has to trust the new one. See [Local CA Notes](#local-ca-notes). |
+| `renew`, `challenge`, `onion`, `key { reuse }` | No new certificate. The settings apply to the next renewal. |
+
+gibcert compares `profile`, `preferred-chain`, and `valid-for` with what it recorded when it issued the certificate. Imported certificates and those issued before gibcert recorded these settings are left alone, so that upgrading does not replace anything. For them, a change takes effect with their next renewal, or right away with `gibcert issue`.
 
 ## `deploy`
 
@@ -1088,3 +1108,5 @@ gibcert ca export internal
 to export the local CA certificate for trust stores.
 
 Local CA certificates are created on demand when a configured certificate needs them. If a local CA is missing, unreadable, or expired, gibcert creates or renews it and resigns dependent certificates.
+
+Changing `common-name`, `valid-for`, or `key` of a `ca` block does not affect a CA certificate that already exists. To replace it, move `cas/<name>` out of the state directory and run `gibcert apply`. gibcert then creates a new CA certificate and re-signs every certificate that the old one signed. Export the new CA certificate to all trust stores: clients that only trust the old one reject the new certificates.

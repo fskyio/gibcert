@@ -109,6 +109,18 @@ func Warnings(cfg *config.Config) []string {
 		}
 	}
 	warnings = append(warnings, onionWarnings(cfg)...)
+	for _, cert := range cfg.Certificates {
+		// Local CAs have no ACME issuers; other errors are up to validation.
+		issuers, err := config.ACMEIssuersForCertificate(cfg, cert)
+		if err != nil {
+			continue
+		}
+		for _, account := range issuers {
+			if err := config.CheckIssuing(cfg, account); err != nil {
+				warnings = append(warnings, fmt.Sprintf("certificate %q: %v", cert.Name, err))
+			}
+		}
+	}
 	return warnings
 }
 

@@ -91,25 +91,13 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 	for _, opt := range opts {
 		opt(&o)
 	}
-	paths := store.CertPaths(cert.Name)
-	srcCert, err := os.ReadFile(paths.Cert)
+	material, err := readMaterial(store, cert.Name)
 	if err != nil {
-		return nil, fmt.Errorf("read canonical cert: %w", err)
+		return nil, err
 	}
-	srcChain, _ := os.ReadFile(paths.Chain)
-	srcFullchain, err := os.ReadFile(paths.Fullchain)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical fullchain: %w", err)
+	if err := refuseRevoked(store, cert.Name, material); err != nil {
+		return nil, err
 	}
-	srcCredentials, err := storage.ReadCredentialList(paths)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical credential list: %w", err)
-	}
-	srcKey, err := os.ReadFile(paths.Key)
-	if err != nil {
-		return nil, fmt.Errorf("read canonical privkey: %w", err)
-	}
-	material := Material{Cert: srcCert, Chain: srcChain, Fullchain: srcFullchain, CredentialList: srcCredentials, Key: srcKey}
 
 	var results []Result
 	var remoteErrs []error
@@ -181,6 +169,44 @@ func Deploy(cert *config.Certificate, store *storage.Store, out io.Writer, opts 
 		}
 	}
 	return results, errors.Join(remoteErrs...)
+}
+
+// readMaterial reads the canonical material to deploy. A separate deployer does
+// not hold the state lock, so it can catch the moment in which an issuer moves
+// new files into place, and looks again. Files that still do not match are from
+// an interrupted update, and are not deployed.
+func readMaterial(store *storage.Store, name string) (Material, error) {
+	for attempt := 1; ; attempt++ {
+		m, err := store.ReadCertMaterial(name)
+		if !errors.Is(err, storage.ErrMaterialMismatch) {
+			return m, err
+		}
+		if attempt == 5 {
+			return m, fmt.Errorf("%w; run `gibcert renew` to repair them", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// refuseRevoked returns an error if m is recorded as revoked, or if that cannot
+// be told. Copies deployed before the revocation are left in place: removing
+// them would take the service down before there is a replacement.
+func refuseRevoked(store *storage.Store, name string, m Material) error {
+	meta, err := store.LoadCertMeta(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check whether the certificate was revoked: %w", err)
+	}
+	leaf, err := m.Leaf()
+	if err != nil {
+		return err
+	}
+	if meta.Revoked(leaf.SerialNumber.String()) {
+		return fmt.Errorf("certificate %s was revoked at %s and is not deployed; run `gibcert renew` to replace it", name, meta.RevokedAt.Format(time.RFC3339))
+	}
+	return nil
 }
 
 // derVariants converts the canonical PEM material to DER for any DER deploy

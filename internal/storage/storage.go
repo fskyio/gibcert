@@ -183,6 +183,29 @@ type CertMeta struct {
 	// OptionalAlternates lists the chains the CA offered for this certificate
 	// that are not in the credential list yet.
 	OptionalAlternates []CertOptionalAlternate `json:"optional_alternates,omitempty"`
+
+	// The settings below were in effect when the certificate was issued. They
+	// are unset for imported certificates and those issued by older versions,
+	// which are not replaced on a guess that something has changed.
+
+	// Profile is the ACME profile that was requested, empty for none and nil
+	// if not known.
+	Profile *string `json:"profile,omitempty"`
+	// CertificateURL is where the CA offers the certificate and links to its
+	// alternate chains. ChainURL is where the stored chain is from; it is the
+	// same URL for the default chain.
+	CertificateURL string `json:"certificate_url,omitempty"`
+	ChainURL       string `json:"chain_url,omitempty"`
+	// ValidForSeconds is the validity a local CA was asked for. The leaf has a
+	// shorter one if the CA certificate expires earlier.
+	ValidForSeconds int64 `json:"valid_for_seconds,omitempty"`
+}
+
+// Revoked reports whether m, which may be nil, records the revocation of the
+// certificate with the given serial number. Without a serial number it is taken
+// to be about whichever certificate is stored.
+func (m *CertMeta) Revoked(serial string) bool {
+	return m != nil && m.RevokedAt != nil && (m.SerialNumber == "" || m.SerialNumber == serial)
 }
 
 // CertOptionalAlternate is a certificate chain the CA makes available some time
@@ -270,7 +293,13 @@ type TLSARecord struct {
 	Provider string `json:"provider,omitempty"`
 }
 
+// SaveCertMeta replaces the metadata of a certificate whose material does not
+// change; CommitCert stores both together.
 func (s *Store) SaveCertMeta(name string, meta CertMeta) error {
+	if s.CertUpdatePending(name) {
+		// Finishing the update would overwrite what is saved now.
+		return fmt.Errorf("an interrupted update of certificate %s is not finished", name)
+	}
 	if err := os.MkdirAll(s.CertDir(name), 0o755); err != nil {
 		return err
 	}
@@ -403,33 +432,33 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return renameSync(tmpName, path)
+}
+
+// renameSync renames oldPath to newPath and flushes the directory entry, so the
+// rename survives a power loss. Not every platform and filesystem can sync a
+// directory, and the rename itself has succeeded by then, so that part is best
+// effort.
+func renameSync(oldPath, newPath string) error {
+	if err := os.Rename(oldPath, newPath); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(newPath)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return writeFileAtomic(path, data, mode)
-}
-
-// PromoteNextKey moves the staged next-key file to the live key path,
-// archiving any previous live key first. It is a no-op if the staged key file
-// does not exist.
-func PromoteNextKey(paths CertPaths, at time.Time) (archived string, promoted bool, err error) {
-	if _, err := os.Stat(paths.KeyNext); errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	} else if err != nil {
-		return "", false, err
-	}
-	archived, _, err = ArchivePrivateKey(paths.Key, at)
-	if err != nil {
-		return "", false, fmt.Errorf("archive previous privkey: %w", err)
-	}
-	if err := os.Rename(paths.KeyNext, paths.Key); err != nil {
-		return archived, false, fmt.Errorf("promote staged privkey: %w", err)
-	}
-	return archived, true, nil
 }
 
 func ArchivePrivateKey(path string, at time.Time) (string, bool, error) {
@@ -460,6 +489,21 @@ func ArchiveAccountKey(path string, at time.Time) (string, bool, error) {
 		return "", false, err
 	}
 	return archive, true, nil
+}
+
+// PromoteNextAccountKey makes the staged account key the live one, archiving
+// the previous live key first. It can be repeated if it fails halfway: the
+// staged key stays in place until it replaces the live one.
+func (s *Store) PromoteNextAccountKey(name string, at time.Time) (archived string, err error) {
+	keyPath := s.AccountKeyPath(name)
+	archived, _, err = ArchiveAccountKey(keyPath, at)
+	if err != nil {
+		return "", fmt.Errorf("archive previous account key: %w", err)
+	}
+	if err := renameSync(s.AccountKeyNextPath(name), keyPath); err != nil {
+		return archived, fmt.Errorf("promote staged account key: %w", err)
+	}
+	return archived, nil
 }
 
 func PrunePrivateKeyArchives(dir, keep string) error {

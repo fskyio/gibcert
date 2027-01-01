@@ -193,7 +193,7 @@ let
           preferredChain = "ISRG Root X1";
           failover = [
             { account = "zerossl"; }
-            { ca = "buypass"; }
+            { ca = "google"; }
           ];
           tlsa = {
             providers = {

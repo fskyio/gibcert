@@ -15,7 +15,10 @@
 
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 var builtinCAs = []*CA{
 	{
@@ -41,9 +44,10 @@ var builtinCAs = []*CA{
 		Directory: "https://dv.acme-v02.api.pki.goog/directory",
 	},
 	{
-		Name:      "buypass",
-		Type:      "acme",
-		Directory: "https://api.buypass.com/acme/directory",
+		Name:         "buypass",
+		Type:         "acme",
+		Directory:    "https://api.buypass.com/acme/directory",
+		Discontinued: "October 2025",
 	},
 	{
 		Name:      "sslcom",
@@ -113,6 +117,40 @@ func acmeIssuerAccount(cfg *Config, issuer Issuer) (*Account, error) {
 		Directory: ca.Directory,
 		Proxy:     ca.Proxy,
 	}, nil
+}
+
+// EffectiveProfile returns the ACME profile to request for cert from the named
+// CA, or "" for none: the profile of the certificate, else that of the CA. An
+// empty caName stands for the CA the certificate names.
+func EffectiveProfile(cfg *Config, cert *Certificate, caName string) string {
+	if cert.Profile != "" {
+		return cert.Profile
+	}
+	if caName == "" {
+		caName = cert.CA
+	}
+	if ca := issuerCA(cfg, caName); ca != nil {
+		return ca.Profile
+	}
+	return ""
+}
+
+// EffectiveValidFor returns the validity to request for cert from a local CA.
+func EffectiveValidFor(cert *Certificate) time.Duration {
+	if cert.ValidFor != 0 {
+		return cert.ValidFor
+	}
+	return DefaultLocalCertValidFor
+}
+
+// CheckIssuing returns an error if the CA of account no longer issues
+// certificates.
+func CheckIssuing(cfg *Config, account *Account) error {
+	ca := issuerCA(cfg, account.CA)
+	if ca == nil || ca.Discontinued == "" {
+		return nil
+	}
+	return fmt.Errorf("ca %q stopped issuing certificates in %s; configure another CA", ca.Name, ca.Discontinued)
 }
 
 // LocalCAForCertificate identifies certificates configured for local signing.

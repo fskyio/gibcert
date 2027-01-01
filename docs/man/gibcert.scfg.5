@@ -37,7 +37,8 @@ Local CA certificate common name.
 Local CA certificate validity. Default is 10 years.
 .TP
 .B key { ... }
-Local CA key settings.
+Local CA key settings. Like common-name and valid\-for of a CA, they apply when
+the CA certificate is created; an existing one is kept.
 .TP
 .B persist-identifier \fINAME\fR
 CA identifier published in dns-persist-01 standing records. Built in for
@@ -48,7 +49,9 @@ Default ACME certificate profile to request. Individual certificates may
 override it. Advertised profiles are listed by gibcert ca show.
 .PP
 Built-in ACME profiles are letsencrypt, letsencrypt-staging, zerossl,
-google, buypass, and sslcom.
+google, and sslcom. The buypass profile is deprecated: Buypass stopped issuing
+certificates in October 2025. Existing configs that name it still load, but
+gibcert does not issue from it.
 .PP
 CA, account, and certificate names are used as directory names under the state
 directory. They must be single path components: empty names, ., .., and names
@@ -291,7 +294,9 @@ Local CA certificate validity. Default is 90 days. Only valid with a local CA.
 Prefer an ACME certificate chain whose final certificate subject or issuer
 matches \fINAME\fR, for example ISRG Root X1. If the default chain does not
 match, gibcert fetches alternate chains offered by the ACME server. Issuance
-fails if no offered chain matches. Only valid with ACME certificates.
+fails if no offered chain matches. Only valid with ACME certificates. Changing
+it later selects another chain for the existing certificate, without a new
+order.
 .TP
 .B profile \fINAME\fR
 ACME certificate profile to request for this certificate. Overrides the
@@ -312,8 +317,8 @@ Tor hidden service identity keys and optional in-band CAA records for ACME
 .B renew { before-expiry \fIDURATION\fR }
 Renewal window. If unset, gibcert uses one third of the current certificate
 lifetime, capped at 30 days.
-Configured name, known issuer, or configured key algorithm/size changes make a
-leaf due immediately, regardless of this window (leaving \fBkey\fR at its
+Configured name, known issuer, ACME profile, local valid\-for, or configured key
+algorithm/size changes make a leaf due immediately, regardless of this window (leaving \fBkey\fR at its
 implicit default does not replace an imported certificate, and TLSA-managed
 certificates with published records wait for a matching staged next key to
 mature in DNS first). Names are compared as sets with the names recorded as requested
@@ -324,7 +329,9 @@ SAN set must equal the configured names. Issuer identity includes type,
 account, CA, and directory. A configured failover issuer remains acceptable,
 including legacy records naming the primary account with the failover's CA
 and directory. Imported certificates and incomplete legacy metadata do not
-establish issuer ownership.
+establish issuer ownership. The profile, valid\-for, and preferred\-chain of
+imported certificates and of those issued by versions that did not record them
+are not compared; changes apply to their next renewal.
 .TP
 .B deploy \fINAME\fR { ... }
 Deployment target. Optional; a certificate with no deploy blocks is still

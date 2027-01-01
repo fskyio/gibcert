@@ -357,6 +357,7 @@ type pebbleOptions struct {
 	EABKeys         map[string]string // kid -> raw HMAC secret (base64url encoded in config)
 	DomainBlocklist []string          // identifiers Pebble refuses to order
 	Strict          bool
+	AlternateRoots  int // chains Pebble offers besides the default one
 }
 
 type pebbleInstance struct {
@@ -377,7 +378,16 @@ func (p *pebbleInstance) Env() map[string]string {
 
 func (p *pebbleInstance) RootCertPool(t *testing.T) *x509.CertPool {
 	t.Helper()
-	resp, err := p.HTTPClient.Get(p.MgmtURL + "/roots/0")
+	pool := x509.NewCertPool()
+	pool.AddCert(p.Root(t, 0))
+	return pool
+}
+
+// Root returns the root certificate of the default chain, or with i > 0 that of
+// an alternate one.
+func (p *pebbleInstance) Root(t *testing.T, i int) *x509.Certificate {
+	t.Helper()
+	resp, err := p.HTTPClient.Get(fmt.Sprintf("%s/roots/%d", p.MgmtURL, i))
 	if err != nil {
 		t.Fatalf("fetch Pebble root cert: %v", err)
 	}
@@ -389,11 +399,15 @@ func (p *pebbleInstance) RootCertPool(t *testing.T) *x509.CertPool {
 	if err != nil {
 		t.Fatalf("read Pebble root cert: %v", err)
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(raw) {
+	block, _ := pem.Decode(raw)
+	if block == nil {
 		t.Fatalf("parse Pebble root PEM failed")
 	}
-	return pool
+	root, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse Pebble root cert: %v", err)
+	}
+	return root
 }
 
 func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
@@ -457,6 +471,10 @@ func startPebble(t *testing.T, opts pebbleOptions) *pebbleInstance {
 	}
 	if opts.AlwaysValid {
 		env["PEBBLE_VA_ALWAYS_VALID"] = "1"
+	}
+
+	if opts.AlternateRoots > 0 {
+		env["PEBBLE_ALTERNATE_ROOTS"] = strconv.Itoa(opts.AlternateRoots)
 	}
 
 	args := []string{"-config", cfgPath}

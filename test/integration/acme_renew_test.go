@@ -19,6 +19,7 @@ package integration
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -152,6 +153,111 @@ certificate %[1]s {
 	if got := serial("due"); got != dueRenewed {
 		t.Fatal("second renew replaced the freshly renewed certificate")
 	}
+}
+
+// TestPebbleReconcilesProfileAndChain changes issuance settings of a valid
+// certificate: a profile takes a new certificate, another chain does not.
+func TestPebbleReconcilesProfileAndChain(t *testing.T) {
+	chall := startChallTestSrv(t)
+	pebble := startPebble(t, pebbleOptions{DNSServer: chall.DNSAddr, AlternateRoots: 1})
+
+	work := t.TempDir()
+	fullchain := filepath.Join(work, "fullchain.pem")
+	cfgPath := filepath.Join(work, "gibcert.scfg")
+	configure := func(caSettings, certSettings string) {
+		t.Helper()
+		writeFile(t, cfgPath, fmt.Sprintf(`
+ca pebble {
+	directory %q
+	%s
+}
+
+certificate web {
+	ca pebble
+	names web.example.test
+	%s
+
+	challenge http-01 {
+		listen "127.0.0.1:%d"
+	}
+
+	deploy local {
+		fullchain %q
+		key %q
+		mode 0600
+	}
+}
+`, pebble.DirectoryURL, caSettings, certSettings, pebble.HTTPPort, fullchain, filepath.Join(work, "key.pem")))
+	}
+	args := func(cmd ...string) []string {
+		return append([]string{"--config", cfgPath, "--state-dir", filepath.Join(work, "state")}, cmd...)
+	}
+	gibcert := func(cmd ...string) string {
+		t.Helper()
+		return mustGibcert(t, pebble.Env(), args(cmd...)...)
+	}
+	// deployed checks the chain and returns the leaf.
+	deployed := func(root int) *x509.Certificate {
+		t.Helper()
+		roots := x509.NewCertPool()
+		roots.AddCert(pebble.Root(t, root))
+		return verifyFullchainPEM(t, fullchain, []string{"web.example.test"}, roots)
+	}
+	settled := func() {
+		t.Helper()
+		before := readFile(t, fullchain)
+		if out := gibcert("plan"); !strings.Contains(out, "no changes") {
+			t.Fatalf("still planning changes:\n%s", out)
+		}
+		gibcert("renew", "--no-jitter")
+		if !bytes.Equal(before, readFile(t, fullchain)) {
+			t.Fatal("renew replaced a settled certificate")
+		}
+	}
+
+	configure("", "")
+	gibcert("apply", "--yes")
+	first := deployed(0)
+	settled()
+
+	// The CA default profile applies to the certificate too.
+	configure("profile shortlived", "")
+	if out := gibcert("plan"); !strings.Contains(out, "certificate web: renew (certificate profile differs from configuration)") {
+		t.Fatalf("plan after changing the profile:\n%s", out)
+	}
+	gibcert("renew", "--no-jitter")
+	short := deployed(0)
+	if short.Equal(first) || short.NotAfter.Sub(short.NotBefore) > 10*24*time.Hour {
+		t.Fatalf("certificate is valid from %s to %s, want a short-lived one", short.NotBefore, short.NotAfter)
+	}
+	settled()
+
+	alternate := pebble.Root(t, 1).Subject.CommonName
+	configure("profile shortlived", fmt.Sprintf("preferred-chain %q", alternate))
+	if out := gibcert("plan"); !strings.Contains(out, "chain web: select") || strings.Contains(out, "certificate web:") {
+		t.Fatalf("plan after changing preferred-chain:\n%s", out)
+	}
+	gibcert("renew", "--no-jitter")
+	if !deployed(1).Equal(short) {
+		t.Fatal("selecting another chain replaced the certificate")
+	}
+	settled()
+
+	// A chain that is not offered is an error, but the stored one still works.
+	configure("profile shortlived", `preferred-chain "No Such Root"`)
+	if out, err := runGibcert(t, pebble.Env(), args("renew", "--no-jitter")...); err == nil || !strings.Contains(out, "no offered chain matched") {
+		t.Fatalf("renew with an unknown preferred-chain got %v:\n%s", err, out)
+	}
+	if !deployed(1).Equal(short) {
+		t.Fatal("a failed selection changed the deployed certificate")
+	}
+
+	configure("profile shortlived", "")
+	gibcert("apply", "--yes")
+	if !deployed(0).Equal(short) {
+		t.Fatal("returning to the default chain replaced the certificate")
+	}
+	settled()
 }
 
 func TestPebbleFailoverWhenPrimaryCARefusesOrder(t *testing.T) {

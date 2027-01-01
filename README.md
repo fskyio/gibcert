@@ -13,7 +13,7 @@ An ACME client is a pretty important tool for a sysadmin if you are doing things
 
 **ACME**
 - HTTP-01, DNS-01, TLS-ALPN-01, dns-persist-01, and onion-csr-01 (RFC 9799) challenges
-- Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, Buypass, SSL.com
+- Built-in CA profiles: Let's Encrypt, ZeroSSL, Google Trust Services, SSL.com
 - ACME Renewal Information (ARI): server-driven renewal scheduling
 - ACME profiles: request specific certificate types where supported
 - Merkle Tree Certificates (experimental): standalone and landmark-relative forms, deployed as a PEM credential list

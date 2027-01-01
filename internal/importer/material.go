@@ -16,6 +16,7 @@
 package importer
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
@@ -175,61 +176,13 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		return r
 	}
 
-	paths := store.CertPaths(m.Name)
-	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
+	leafPEM := storage.EncodeCerts(leaf.Raw)
+	keyPEM, err := storage.EncodeKey(signer)
+	if err != nil {
 		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("create cert dir: %v", err)
+		r.Detail = fmt.Sprintf("encode key: %v", err)
 		return r
 	}
-	if existing != nil && opts.Force {
-		if _, _, err := storage.ArchivePrivateKey(paths.Key, opts.Now); err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("archive existing key: %v", err)
-			return r
-		}
-	}
-
-	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
-	fullchainPEM := append([]byte{}, leafPEM...)
-	if len(m.ChainPEM) > 0 {
-		if len(fullchainPEM) > 0 && fullchainPEM[len(fullchainPEM)-1] != '\n' {
-			fullchainPEM = append(fullchainPEM, '\n')
-		}
-		fullchainPEM = append(fullchainPEM, m.ChainPEM...)
-	}
-
-	if err := storage.WriteFileAtomic(paths.Cert, leafPEM, 0o644); err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("write cert: %v", err)
-		return r
-	}
-	if len(m.ChainPEM) > 0 {
-		if err := storage.WriteFileAtomic(paths.Chain, m.ChainPEM, 0o644); err != nil {
-			r.Status = StatusFailed
-			r.Detail = fmt.Sprintf("write chain: %v", err)
-			return r
-		}
-	} else if err := os.Remove(paths.Chain); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("remove stale chain: %v", err)
-		return r
-	}
-	if err := storage.WriteFileAtomic(paths.Fullchain, fullchainPEM, 0o644); err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("write fullchain: %v", err)
-		return r
-	}
-	if err := os.Remove(paths.CredentialList); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("remove stale credential list: %v", err)
-		return r
-	}
-	if err := storage.WriteKey(paths.Key, signer); err != nil {
-		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("write key: %v", err)
-		return r
-	}
-
 	issuerType := m.IssuerType
 	if issuerType == "" {
 		issuerType = "imported"
@@ -250,9 +203,31 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		meta.DeployFailures = existing.DeployFailures
 		meta.TLSA = existing.TLSA
 	}
-	if err := store.SaveCertMeta(m.Name, meta); err != nil {
+	if existing.Revoked(meta.SerialNumber) {
+		// Different issuers can use the same serial. Compare the leaves when
+		// possible, and keep the revocation if the old leaf is missing or damaged.
+		raw, err := os.ReadFile(store.CertPaths(m.Name).Cert)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			r.Status = StatusFailed
+			r.Detail = fmt.Sprintf("read revoked certificate: %v", err)
+			return r
+		}
+		if previous, err := parseSingleCert(raw); err != nil || leaf.Equal(previous) {
+			meta.RevokedAt = existing.RevokedAt
+			meta.RevocationReason = existing.RevocationReason
+		}
+	}
+	if _, err := store.CommitCert(m.Name, storage.CertGeneration{
+		Material: storage.Material{
+			Cert:      leafPEM,
+			Chain:     m.ChainPEM,
+			Fullchain: append(bytes.Clone(leafPEM), m.ChainPEM...),
+			Key:       keyPEM,
+		},
+		Meta: meta,
+	}, opts.Now); err != nil {
 		r.Status = StatusFailed
-		r.Detail = fmt.Sprintf("write meta: %v", err)
+		r.Detail = fmt.Sprintf("store certificate: %v", err)
 		return r
 	}
 

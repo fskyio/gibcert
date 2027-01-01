@@ -14,6 +14,7 @@ Send a description of the issue to **contact@fsky.io** over e-mail or **ethereal
   - External DNS providers (`gibdns`), `nsupdate`, `ssh`, and deploy/reload hooks use explicit environment allowlists so `CREDENTIALS_DIRECTORY` and `env`-sourced API secrets do not leak across process boundaries.
   - External `secret` helper commands strip `CREDENTIALS_DIRECTORY` and `GIBCERT_*` variables while preserving tool-specific environment variables (such as `GNUPGHOME` or `VAULT_ADDR`).
   - Standalone HTTP-01 and TLS-ALPN-01 challenge listeners run in an isolated ephemeral child process (`__standalone`) with a minimal environment and no access to configuration, canonical state, or private keys.
+- Canonical certificate files are replaced as one generation that can be finished after an interruption. Deployment verifies that key, certificate, and chain belong together and never installs a mix.
 - Deploy targets stage all files and attributes before hooks, replace each file atomically, and roll back earlier replacements on ordinary installation errors. Multi-file switching is not crash-atomic; use stop/start hooks to exclude concurrent service reads.
 - Backups (`.gibcert-backup-*`) of replaced files are created owner-only (`0600`, owned by the gibcert process user) and get the original attributes back only when a rollback restores them.
 - Destinations are opened without following symbolic links and must be regular files. A local symlink destination is never read through; it is replaced by a regular file with a warning. Remote receivers refuse symlink destinations.

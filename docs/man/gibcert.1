@@ -85,8 +85,10 @@ Renew due certificates and reconcile all configured deploy targets (unless
 ACME renewal jitter is 5m. When before-expiry is unset, the renewal window is one
 third of the current certificate lifetime, capped at 30 days.
 \fB\-\-no\-jitter\fR disables jitter.
-Certificates are also due when configured names, key algorithm/size, or known issuer identity differ,
-or a configured local CA is not ready. Plan, apply, renew, list, and show share
+Certificates are also due when configured names, key algorithm/size, ACME profile,
+local valid\-for, or known issuer identity differ,
+when they were revoked, when their stored files are incomplete or do not belong together,
+or a configured local CA is not ready or has been replaced. Plan, apply, renew, list, and show share
 this decision. Names are compared as sets with those recorded as requested
 for the stored leaf, ignoring order, DNS case, and equivalent IP spellings;
 wildcards must match exactly. The leaf must list every configured name; extra
@@ -98,6 +100,10 @@ Otherwise-current certificates still reconcile missing or drifted deployment
 files, attributes, and pending success hooks from canonical material without
 reissuance or ACME jitter. Metadata and drift rules match deploy. Content changes
 trigger coalesced reloads; unchanged targets do not reload.
+If preferred\-chain no longer matches the stored chain of an otherwise-current
+certificate, renew and apply download the chains the CA offers for it and store
+the preferred one, without a new order. A failure is reported (exit status 1),
+but the stored chain is still deployed.
 Otherwise-current certificates with a tlsa block also republish TLSA records
 when the published owners differ from the configured names and ports, or when
 no records were published yet, or when no published record covers the stored
@@ -131,7 +137,11 @@ canonical file paths, and archived keys.
 Rotate an existing ACME account key using ACME account key rollover. The
 account must already be registered locally. gibcert archives the previous
 local account.key next to the new key. For implicit accounts created by
-certificate ca references, use ca:<ca-name>.
+certificate ca references, use ca:<ca-name>. The new key is kept in
+account.key.next until the CA accepts it. After a failed or interrupted rotation,
+keep both files and run the command again. If the CA still uses the old key,
+rotate-key retries with the same staged key. Other commands continue using the
+old key and check again on the next use.
 .TP
 .B account deactivate [\fB\-\-yes\fR] \fIACCOUNT\fR
 Deactivate an ACME account at its CA, then delete its local state. This cannot
@@ -238,7 +248,11 @@ deploy user. Exits 0 only if everything is ok, otherwise 1. See
 .TP
 .B revoke [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-reissue\fR] [\fB\-\-yes\fR] \fICERTIFICATE\fR
 Revoke a stored ACME certificate at the CA. \fB\-\-reissue\fR issues and
-deploys a replacement with a new key.
+deploys a replacement with a new key. A revoked certificate is not deployed
+again. If it is still configured, it is due, and the next renew or apply
+replaces it; deployed copies stay in place until then. After a revocation for
+key\-compromise the replacement always gets a new key. To retire a certificate,
+remove it from the config and use delete \-\-undeploy.
 .TP
 .B delete [\fB\-\-undeploy\fR] [\fB\-\-revoke\fR] [\fB\-\-reason\fR \fIREASON\fR] [\fB\-\-yes\fR] \fICERTIFICATE\fR
 Remove local certificate state. \fB\-\-undeploy\fR removes previously deployed
@@ -306,7 +320,8 @@ goes to stderr) without modifying config files. Items the config already
 defines are only listed in a comment.
 \fB\-\-dry\-run\fR is read\-only and does not create state directories.
 \fB\-\-force\fR overwrites existing canonical state after archiving the prior
-account or certificate key.
+account or certificate key. Re-importing the same certificate under the same
+name preserves its revocation.
 .TP
 .B import account [\fB\-\-dry\-run\fR] [\fB\-\-force\fR] [\fB\-\-verify\fR] [\fB\-\-proxy\fR \fIURL\fR] [\fB\-\-print\-config\fR] \fB\-\-name\fR \fINAME\fR \fB\-\-key\fR \fIFILE\fR [\fB\-\-ca\fR \fICA\fR | \fB\-\-directory\fR \fIURL\fR] [\fB\-\-email\fR \fIEMAIL\fR] [\fB\-\-url\fR \fIURI\fR]
 Import an individual ACME account private key (PEM or Certbot JWK JSON) into

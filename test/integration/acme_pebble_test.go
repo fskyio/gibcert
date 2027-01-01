@@ -330,12 +330,31 @@ certificate lifecycle {
 	// 4. Revoke the certificate against Pebble.
 	mustGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "revoke", "--yes", "lifecycle")
 
+	// Even a forced re-import of the deployed copy must leave it revoked.
+	mustGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir,
+		"import", "pem", "--force", "--name", "lifecycle",
+		"--fullchain", filepath.Join(deployDir, "fullchain.pem"), "--key", filepath.Join(deployDir, "privkey.pem"))
+	if err := os.Remove(filepath.Join(deployDir, "fullchain.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "deploy", "lifecycle"); err == nil {
+		t.Fatalf("deployed a revoked certificate:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(deployDir, "fullchain.pem")); !os.IsNotExist(err) {
+		t.Fatalf("revoked fullchain was restored: %v", err)
+	}
+	mustGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "renew", "--no-jitter")
+	leaf3 := verifyFullchainPEM(t, filepath.Join(deployDir, "fullchain.pem"), []string{"lifecycle.example.test"}, roots)
+	if leaf3.SerialNumber.Cmp(leaf2.SerialNumber) == 0 {
+		t.Fatal("renew kept the revoked certificate")
+	}
+
 	// Deactivation must be refused while the account is still referenced in config/state.
 	if out, err := runGibcert(t, pebble.Env(), "--config", cfgPath, "--state-dir", stateDir, "account", "deactivate", "--yes", "pebble"); err == nil {
 		t.Fatalf("account deactivate succeeded while account was still in use:\n%s", out)
 	}
 
-	// Remove the revoked certificate from local state and drop account/cert from config
+	// Remove the certificate from local state and drop account/cert from config
 	// (keeping an unrelated local-CA cert so prune/deactivate accepts the config as non-empty),
 	// while keeping a backup of the state directory to verify Pebble rejects the deactivated key.
 	acctBackupDir := filepath.Join(work, "state-backup")

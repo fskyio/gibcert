@@ -45,6 +45,13 @@ Import `gibcert.nixosModules.gibcert` (or `gibcert.nixosModules.default` for bot
       ca = "letsencrypt";
       email = "admin@example.com";
     };
+    accounts.zerossl = {
+      ca = "zerossl";
+      eab = {
+        kid = "external-account-id";
+        hmacKey.credentialFile = config.sops.secrets.zerossl-hmac.path;
+      };
+    };
 
     providers.cloudflare = {
       driver = "exec";
@@ -95,7 +102,7 @@ Import `gibcert.nixosModules.gibcert` (or `gibcert.nixosModules.default` for bot
         ];
         ttl = 3600;
       };
-      failover = [ { ca = "buypass"; } ];
+      failover = [ { account = "zerossl"; } ];
     };
 
     ech.edge = {

@@ -58,8 +58,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that provider is no longer configured and the record cannot be removed,
   gibcert logs a warning with the record to delete by hand and stops tracking
   it, instead of retrying on every run.
+- Changing the ACME `profile` of a certificate or its CA, or `valid-for` with a
+  local CA, now replaces a valid certificate on the next `apply` or `renew`.
+  Changing `preferred-chain` stores another chain for the same certificate,
+  without a new order. Previously `plan` did not show these changes and they
+  waited for the next renewal. Certificates that were imported, or issued before
+  this version, still wait for it, so upgrading does not replace them. See "What
+  a configuration change does" in `docs/configuration.md`.
+
+### Deprecated
+- The built-in `buypass` CA profile. Buypass stopped issuing certificates in
+  October 2025. Configs that name it still load and old state can still be
+  imported and inspected, but gibcert no longer contacts it for issuance:
+  `gibcert check` warns, and issuance fails with an explanation or moves on to
+  the next `failover` issuer. See "Built-in CA Profiles" in
+  `docs/configuration.md` for how to migrate.
 
 ### Fixed
+- An interrupted `gibcert account rotate-key` no longer loses the account. The
+  new key was deleted after any error, even if the CA had already switched to
+  it, and running the command again overwrote it. It is now kept in
+  `account.key.next` until the CA accepts it. Commands that use the account
+  check for acceptance, and `rotate-key` retries with the same staged key.
+- An interrupted issuance or import can no longer leave a new key next to an old
+  certificate chain, which the next run then deployed. All stored files of a
+  certificate are now committed together: a failure before the commit keeps the
+  previous files, and the next run finishes one after it without issuing again.
+  Deployment refuses files that do not belong together, and `renew` replaces a
+  certificate that earlier versions left in that state.
+- A certificate is no longer requested from the next `failover` issuer when the
+  CA issued it but storing it failed.
+- A local CA whose key does not match its certificate is replaced instead of
+  signing certificates that no client can verify.
+- When a local CA is replaced, all certificates it signed are signed again.
+  Previously only the first one was, and the others kept a chain that the new CA
+  certificate does not verify.
+- Revoked certificates are no longer treated as valid. `deploy`, `apply`, and
+  `renew` refuse to install one, and it stays due until `renew` or `apply` has
+  replaced it, also if the replacement of `gibcert revoke --reissue` failed.
+  After `key-compromise` the replacement never reuses the old key. To retire a
+  revoked certificate instead, remove it from the config.
+- `gibcert revoke` records a certificate that the CA reports as already revoked,
+  instead of failing and leaving it marked as valid.
+- State files are flushed to disk before they replace the previous version, so a
+  power loss cannot leave an empty key or metadata file.
 - Renewals no longer fail when the CA rejects the ARI `replaces` hint as
   `malformed` or `unauthorized`. gibcert now retries the order without the hint,
   as it already did for `alreadyReplaced`. Boulder, the CA software of Let's

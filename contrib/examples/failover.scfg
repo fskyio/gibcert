@@ -19,9 +19,14 @@ account zerossl {
 	}
 }
 
-account sectigo {
-	ca buypass
-	email admin@example.com
+account google {
+	ca google
+	eab {
+		kid your-google-kid
+		hmac-key {
+			file /etc/gibcert/google.hmac
+		}
+	}
 }
 
 certificate example.com {
@@ -35,7 +40,7 @@ certificate example.com {
 	# accounts and ca references can be mixed freely.
 	failover {
 		ca letsencrypt
-		account sectigo
+		account google
 	}
 
 	challenge http-01 {
