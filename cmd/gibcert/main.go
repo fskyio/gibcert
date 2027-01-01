@@ -1296,7 +1296,7 @@ func cmdApply(p *paths.Paths, args []string) int {
 	}
 	failed := false
 	for _, account := range cfg.Accounts {
-		if failoverPrimaries[account.Name] {
+		if failoverPrimaries[account.Name] || config.CheckIssuing(cfg, account) != nil {
 			continue
 		}
 		if _, err := loadRenewClient(ctx, store, account, clients); err != nil {
@@ -1314,7 +1314,7 @@ func cmdApply(p *paths.Paths, args []string) int {
 			failed = true
 			continue
 		}
-		if ca == nil || ca.Type != "acme" {
+		if ca == nil || ca.Type != "acme" || ca.Discontinued != "" {
 			continue
 		}
 		account, err := config.ACMEAccountForCertificate(cfg, cert)

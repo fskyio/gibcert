@@ -62,6 +62,9 @@ func Compute(cfg *config.Config, store *storage.Store, now time.Time) (Plan, err
 func ComputeWithOptions(cfg *config.Config, store *storage.Store, now time.Time, opts Options) (Plan, error) {
 	var p Plan
 	for _, account := range cfg.Accounts {
+		if config.CheckIssuing(cfg, account) != nil {
+			continue
+		}
 		if action := accountAction(account, store); action != nil {
 			p.Actions = append(p.Actions, *action)
 		}
@@ -85,7 +88,7 @@ func ComputeWithOptions(cfg *config.Config, store *storage.Store, now time.Time,
 			if ca != nil {
 				switch ca.Type {
 				case "acme":
-					if !plannedImplicitAccounts[ca.Name] {
+					if ca.Discontinued == "" && !plannedImplicitAccounts[ca.Name] {
 						plannedImplicitAccounts[ca.Name] = true
 						if action := implicitAccountAction(ca, store); action != nil {
 							p.Actions = append(p.Actions, *action)
