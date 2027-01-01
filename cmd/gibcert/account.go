@@ -304,7 +304,7 @@ func cmdAccountShow(p *paths.Paths, args []string) int {
 	fmt.Printf("  meta:      %s\n", store.AccountMetaPath(name))
 	nextPath := store.AccountKeyNextPath(name)
 	if _, err := os.Stat(nextPath); err == nil {
-		fmt.Printf("  next key:  %s (interrupted rotation; settled when the account is next used)\n", nextPath)
+		fmt.Printf("  next key:  %s (interrupted rotation, checked on next use)\n", nextPath)
 	}
 	if archives, err := store.ListAccountKeyArchives(name); err == nil && len(archives) > 0 {
 		fmt.Println("archives:")

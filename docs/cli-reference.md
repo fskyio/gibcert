@@ -134,11 +134,11 @@ Rotate an existing ACME account key using the ACME account key rollover flow.
 
 The account must already be registered locally. The previous local `account.key` is archived next to the new key. For implicit accounts created by using `ca NAME` directly on a certificate, pass `ca:<ca-name>`.
 
-The new key is stored as `account.key.next` before the CA is contacted, and stays there until gibcert knows which key the CA uses. If the rotation is interrupted (a lost reply, a crash, a full disk), do not delete or rename either file. Run `gibcert account rotate-key` again, or any other command that uses the account, such as `renew`. gibcert then asks the CA which key the account has, without ever registering a new account:
+gibcert stores the new key as `account.key.next` before requesting the rotation. If the request fails or is interrupted, keep both key files and run `gibcert account rotate-key` again. Commands that use the account also check which key the CA recognizes without registering a new account.
 
-- The CA has the new key: it replaces `account.key`, which completes the rotation.
-- The CA still has the old key: `account.key.next` is removed. `rotate-key` then starts over with another new key.
-- The CA cannot be reached, or knows neither key: the command fails and both files are kept.
+- If the CA recognizes the new key, gibcert promotes it to `account.key` and completes the rotation.
+- If the CA still recognizes the old key, gibcert keeps both files because the original request may still take effect. `rotate-key` retries with the same staged key. Other commands continue using the old key and check again on the next use.
+- If the CA cannot be reached or recognizes neither key, the command fails and both files are kept.
 
 `gibcert account show` lists `account.key.next` while a rotation is unfinished.
 

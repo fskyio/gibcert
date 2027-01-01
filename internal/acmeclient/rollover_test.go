@@ -261,7 +261,18 @@ func TestRotateAccountKeyRefused(t *testing.T) {
 	if ca.currentKey() != oldKey {
 		t.Fatal("the CA switched keys")
 	}
-	assertAccountKeys(t, ca, store, 0)
+	staged := storedKeyID(t, store.AccountKeyNextPath("default"))
+	if staged == "" || storedKeyID(t, store.AccountKeyPath("default")) != oldKey {
+		t.Fatal("a refusal must leave both keys in place")
+	}
+	ca.locked(func() { ca.onKeyChange = acceptKeyChange })
+	if err := rotate(ca, store); err != nil {
+		t.Fatal(err)
+	}
+	if ca.currentKey() != staged {
+		t.Fatal("retry replaced the staged key")
+	}
+	assertAccountKeys(t, ca, store, 1)
 }
 
 // interruptRollover rotates the key while the CA goes down during the request,
@@ -327,7 +338,7 @@ func TestInterruptedRolloverIsSettledOnNextUse(t *testing.T) {
 				}
 				ca.setDown(false)
 
-				// The second round has nothing left to settle.
+				staged := storedKeyID(t, store.AccountKeyNextPath("default"))
 				for range 2 {
 					client, err := use(ca, store)
 					if err != nil {
@@ -337,11 +348,12 @@ func TestInterruptedRolloverIsSettledOnNextUse(t *testing.T) {
 						t.Fatalf("client uses key %s, but the CA has %s", got, want)
 					}
 				}
-				archives := 0
 				if accepted {
-					archives = 1
+					assertAccountKeys(t, ca, store, 1)
+				} else if storedKeyID(t, store.AccountKeyNextPath("default")) != staged {
+					t.Fatal("a lookup discarded the pending key")
 				}
-				assertAccountKeys(t, ca, store, archives)
+				assertNoRegistration(t, ca)
 			})
 		}
 	}
@@ -367,11 +379,12 @@ func TestRotateAccountKeyAfterInterruption(t *testing.T) {
 		ca := newRolloverCA(t)
 		store, oldKey := rolloverAccount(t, ca)
 		interruptRollover(t, ca, store, false)
+		staged := storedKeyID(t, store.AccountKeyNextPath("default"))
 		if err := rotate(ca, store); err != nil {
 			t.Fatalf("RotateAccountKey: %v", err)
 		}
 		ca.locked(func() {
-			if ca.keyChanges != 1 || ca.key == oldKey {
+			if ca.keyChanges != 1 || ca.key == oldKey || ca.key != staged {
 				t.Errorf("did not rotate the key (%d key changes)", ca.keyChanges)
 			}
 		})
@@ -422,6 +435,43 @@ func TestUnknownAccountKeysAreKept(t *testing.T) {
 	}
 	if storedKeyID(t, store.AccountKeyPath("default")) != oldKey || storedKeyID(t, store.AccountKeyNextPath("default")) != staged {
 		t.Fatal("an account key was changed")
+	}
+	assertNoRegistration(t, ca)
+}
+
+// An interrupted request can still be in progress when another command loads
+// the account. The first lookup sees the old key, then the CA commits the change.
+func TestRolloverCompletesAfterFirstRecoveryLookup(t *testing.T) {
+	ca := newRolloverCA(t)
+	store, _ := rolloverAccount(t, ca)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pending string
+	ca.locked(func() {
+		ca.onKeyChange = func(_ *rolloverCA, _ http.ResponseWriter, newKey string) {
+			pending = newKey
+			cancel()
+			dropConnection()
+		}
+	})
+	dir := ca.URL + "/directory"
+	if err := RotateAccountKey(ctx, store, "default", dir, nil, nil); err == nil {
+		t.Fatal("expected interruption")
+	}
+	ca.locked(func() {
+		if pending == "" || storedKeyID(t, store.AccountKeyNextPath("default")) != pending {
+			t.Fatal("the requested key was not staged")
+		}
+	})
+	// The client may refuse to continue while the outcome is uncertain.
+	_, _ = LoadExisting(context.Background(), store, "default", dir)
+	ca.locked(func() { ca.key = pending })
+	client, err := LoadExisting(context.Background(), store, "default", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyID(t, client.account.PrivateKey) != ca.currentKey() {
+		t.Fatalf("the CA switched keys but the client still uses the old one (staged key present: %t)", storedKeyID(t, store.AccountKeyNextPath("default")) != "")
 	}
 	assertNoRegistration(t, ca)
 }
