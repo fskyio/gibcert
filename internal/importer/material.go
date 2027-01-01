@@ -215,6 +215,7 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		if previous, err := parseSingleCert(raw); err != nil || leaf.Equal(previous) {
 			meta.RevokedAt = existing.RevokedAt
 			meta.RevocationReason = existing.RevocationReason
+			meta.RetireKey = existing.RetireKey
 		}
 	}
 	if _, err := store.CommitCert(m.Name, storage.CertGeneration{

@@ -250,12 +250,12 @@ func TestForceImportPreservesRevocationOnlyForSameLeaf(t *testing.T) {
 		return meta
 	}
 	meta := replace(original)
-	meta.RevokedAt, meta.RevocationReason = &now, "key-compromise"
+	meta.RevokedAt, meta.RevocationReason, meta.RetireKey = &now, "superseded", true
 	if err := store.SaveCertMeta(name, *meta); err != nil {
 		t.Fatal(err)
 	}
 	meta = replace(original)
-	if meta.RevokedAt == nil || !meta.RevokedAt.Equal(now) || meta.RevocationReason != "key-compromise" {
+	if meta.RevokedAt == nil || !meta.RevokedAt.Equal(now) || meta.RevocationReason != "superseded" || !meta.RetireKey {
 		t.Fatalf("re-import lost revocation: %+v", meta)
 	}
 	// Legacy revocations may have no serial, so the leaf itself matters.
@@ -264,7 +264,7 @@ func TestForceImportPreservesRevocationOnlyForSameLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta = replace(makeCert(t, true, []string{name}, now.Add(60*24*time.Hour)))
-	if meta.RevokedAt != nil || meta.RevocationReason != "" {
+	if meta.RevokedAt != nil || meta.RevocationReason != "" || meta.RetireKey {
 		t.Fatalf("replacement inherited revocation: %+v", meta)
 	}
 }

@@ -569,6 +569,82 @@ certificate example.com {
 	}
 }
 
+// Reissue needs a configured certificate. Rejecting it up front avoids revoking
+// a certificate that cannot be replaced.
+func TestRevokeReissueChecksConfigBeforeRevoking(t *testing.T) {
+	ca := newFakeCA(t, nil)
+	directory := ca.srv.URL + "/directory"
+	dir := t.TempDir()
+	p := &paths.Paths{Config: filepath.Join(dir, "gibcert.scfg"), State: filepath.Join(dir, "state")}
+	if err := os.WriteFile(p.Config, []byte(fmt.Sprintf(`
+ca test {
+  type acme
+  directory %s
+}
+certificate other.example {
+  ca test
+  names other.example
+  challenge http-01 {
+    webroot %s
+  }
+}
+`, directory, dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := storage.New(p.State)
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	acctKey, err := storage.GenerateAccountKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store.AccountDir("ca:test"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteKey(store.AccountKeyPath("ca:test"), acctKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAccountMeta("ca:test", storage.AccountMeta{
+		URL:       ca.srv.URL + "/acct/1",
+		Directory: directory,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	leaf, key := makeTestLeafAndKeyPEM(t, []string{"old.example"})
+	if _, err := store.CommitCert("old.example", storage.CertGeneration{
+		Material: storage.Material{Cert: leaf, Fullchain: leaf, Key: key},
+		Meta:     storage.CertMeta{Name: "old.example", Account: "ca:test", Directory: directory},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, args := range map[string][]string{
+		"account key": {"--reissue", "--yes", "old.example"},
+		"cert key":    {"--cert-key", "--ca", "test", "--reissue", "--yes", "old.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := ca.revocationCount()
+			out, errOut, code := captureCommand(t, func() int {
+				return cmdRevoke(p, args)
+			})
+			if code != 1 || !strings.Contains(out+errOut, "not in config") {
+				t.Fatalf("code=%d, want 1 with missing config error; stdout=%q stderr=%q", code, out, errOut)
+			}
+			if ca.revocationCount() != before {
+				t.Fatal("CA was asked to revoke before validating --reissue")
+			}
+			meta, err := store.LoadCertMeta("old.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.RevokedAt != nil {
+				t.Fatalf("metadata marked revoked: %+v", meta)
+			}
+		})
+	}
+}
+
 func TestStorageOnlyListShowRenameDeleteCommands(t *testing.T) {
 	p := &paths.Paths{
 		Config: filepath.Join(t.TempDir(), "missing.scfg"),

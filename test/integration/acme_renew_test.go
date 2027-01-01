@@ -328,6 +328,10 @@ certificate %[1]s {
 	if status, reason := pebble.revocation(t, ecdsaLeaf); status != "Revoked" || reason != 4 {
 		t.Fatalf("Pebble has the certificate as %s, reason %d", status, reason)
 	}
+	// Force re-importing the same revoked certificate must keep both revocation
+	// and key retirement so renew still replaces it with a fresh key.
+	mustGibcert(t, pebble.Env(), args(stateDir, "import", "pem", "--force", "--name", "ecdsa",
+		"--fullchain", stored("ecdsa", "fullchain.pem"), "--key", stored("ecdsa", "privkey.pem"))...)
 	mustGibcert(t, pebble.Env(), args(stateDir, "renew", "--no-jitter")...)
 	if leaf := verifyFullchainPEM(t, stored("ecdsa", "fullchain.pem"), []string{"ecdsa.example.test"}, roots); leaf.SerialNumber.Cmp(ecdsaLeaf.SerialNumber) == 0 {
 		t.Fatal("renew kept the revoked certificate")
@@ -342,6 +346,12 @@ certificate %[1]s {
 		return append([]string{"--config", filepath.Join(work, "missing.scfg"), "--state-dir", imported}, args...)
 	}
 	mustGibcert(t, pebble.Env(), noConfig("import", "pem", "--name", "old", "--fullchain", stored("rsa", "fullchain.pem"), "--key", stored("rsa", "privkey.pem"))...)
+	if out, err := runGibcert(t, pebble.Env(), args(imported, "revoke", "--cert-key", "--ca", "pebble", "--reissue", "--yes", "old")...); err == nil || !strings.Contains(out, "not in config") {
+		t.Fatalf("revoke --reissue without a configured certificate: %v\n%s", err, out)
+	}
+	if status, _ := pebble.revocation(t, rsaLeaf); status != "Valid" {
+		t.Fatalf("Pebble has the certificate as %s after invalid --reissue", status)
+	}
 	if out, err := runGibcert(t, pebble.Env(), noConfig("revoke", "--cert-key", "--yes", "old")...); err == nil || !strings.Contains(out, "--directory") {
 		t.Fatalf("revoke without a known CA: %v\n%s", err, out)
 	}

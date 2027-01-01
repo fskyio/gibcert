@@ -2422,6 +2422,14 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		logError(err)
 		return 2
 	}
+	var reissueCert *config.Certificate
+	if reissue {
+		reissueCert, err = findCert(cfg, name)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+	}
 	store := newStore(p)
 	if err := store.Init(); err != nil {
 		logError(err)
@@ -2433,6 +2441,18 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 		return 1
 	}
 	defer lk.Release()
+	if reissue {
+		if err := store.InitDeployState(); err != nil {
+			logError(err)
+			return 1
+		}
+		dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
+		if err != nil {
+			logError(err)
+			return 1
+		}
+		defer dlk.Release()
+	}
 
 	var id certIdentity
 	if certKey {
@@ -2482,31 +2502,16 @@ func cmdRevoke(p *paths.Paths, args []string) int {
 	fmt.Printf("%s: revoked (%s)\n", name, reason)
 
 	if reissue {
-		cert, err := findCert(cfg, name)
-		if err != nil {
-			logError(err)
-			return 1
-		}
-		if err := store.InitDeployState(); err != nil {
-			logError(err)
-			return 1
-		}
-		dlk, err := lock.Acquire(store.DeployLockPath(), 5*time.Second)
-		if err != nil {
-			logError(err)
-			return 1
-		}
-		defer dlk.Release()
 		clients := map[string]*acmeClientEntry{}
-		if err := issueConfiguredCert(ctx, store, cfg, cert, clients, acmeclient.IssueOptions{NewKey: true}); err != nil {
+		if err := issueConfiguredCert(ctx, store, cfg, reissueCert, clients, acmeclient.IssueOptions{NewKey: true}); err != nil {
 			logError(err)
 			return 1
 		}
-		results, err := deploy.Deploy(cert, store, os.Stdout, deployOptions(cfg)...)
+		results, err := deploy.Deploy(reissueCert, store, os.Stdout, deployOptions(cfg)...)
 		printDeployResults(results, true)
 		reloads := newReloadQueue()
 		if anyChanged(results) {
-			reloads.add(cert)
+			reloads.add(reissueCert)
 		}
 		if err != nil {
 			_ = reloads.flush(true)
