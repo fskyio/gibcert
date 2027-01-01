@@ -203,6 +203,20 @@ func importCertMaterial(store *storage.Store, m CertMaterial, opts CertOptions) 
 		meta.DeployFailures = existing.DeployFailures
 		meta.TLSA = existing.TLSA
 	}
+	if existing.Revoked(meta.SerialNumber) {
+		// Different issuers can use the same serial. Compare the leaves when
+		// possible, and keep the revocation if the old leaf is missing or damaged.
+		raw, err := os.ReadFile(store.CertPaths(m.Name).Cert)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			r.Status = StatusFailed
+			r.Detail = fmt.Sprintf("read revoked certificate: %v", err)
+			return r
+		}
+		if previous, err := parseSingleCert(raw); err != nil || leaf.Equal(previous) {
+			meta.RevokedAt = existing.RevokedAt
+			meta.RevocationReason = existing.RevocationReason
+		}
+	}
 	if _, err := store.CommitCert(m.Name, storage.CertGeneration{
 		Material: storage.Material{
 			Cert:      leafPEM,

@@ -438,7 +438,7 @@ Supported client layouts:
 | `--proxy URL` | Proxy URL for `--verify` (overrides any configured CA/account proxy). Requires `--verify`. |
 | `--print-config` | Write starter `gibcert.scfg` blocks for imported/planned items to stdout (status output goes to stderr). Items that `--config` already defines are only listed in a comment. Never edits config files and never prints secrets. |
 | `--dry-run` | Print what would be imported without creating directories or writing state. |
-| `--force` | Overwrite existing canonical state, archiving the prior `account.key` or `privkey.pem` first. |
+| `--force` | Overwrite existing canonical state, archiving a replaced key first. Re-importing the same certificate under the same name preserves its revocation. |
 
 ### `gibcert import account [flags] --name NAME --key FILE [--ca CA | --directory URL] [--email EMAIL] [--url URI]`
 
@@ -478,7 +478,7 @@ The importer derives certificate names, serial number, validity, and expiry from
 | `--directory URL` | Record `URL` in metadata. Mutually exclusive with `--ca`. |
 | `--print-config` | Print a starter `certificate` block to stdout. |
 | `--dry-run` | Print what would be imported without writing state. |
-| `--force` | Overwrite existing canonical state and archive the previous private key. |
+| `--force` | Overwrite existing canonical state and archive a replaced private key. Re-importing the same certificate under the same name preserves its revocation. |
 
 ## Exit Status
 

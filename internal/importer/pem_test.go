@@ -231,6 +231,44 @@ func TestImportPEMPreservesDeployAndTLSAMetadataOnForce(t *testing.T) {
 	}
 }
 
+func TestForceImportPreservesRevocationOnlyForSameLeaf(t *testing.T) {
+	const name = "example.com"
+	store := storage.New(t.TempDir())
+	now := time.Now().UTC()
+	original := makeCert(t, true, []string{name}, now.Add(30*24*time.Hour))
+	replace := func(fc fakeCert) *storage.CertMeta {
+		t.Helper()
+		m := CertMaterial{Name: name, CertPEM: fc.leafPEM, KeyPEM: fc.keyPEM}
+		results, err := ImportCertMaterials(store, []CertMaterial{m}, CertOptions{Force: true})
+		if err != nil || len(results) != 1 || results[0].Status != StatusImported {
+			t.Fatalf("import: %+v, %v", results, err)
+		}
+		meta, err := store.LoadCertMeta(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return meta
+	}
+	meta := replace(original)
+	meta.RevokedAt, meta.RevocationReason = &now, "key-compromise"
+	if err := store.SaveCertMeta(name, *meta); err != nil {
+		t.Fatal(err)
+	}
+	meta = replace(original)
+	if meta.RevokedAt == nil || !meta.RevokedAt.Equal(now) || meta.RevocationReason != "key-compromise" {
+		t.Fatalf("re-import lost revocation: %+v", meta)
+	}
+	// Legacy revocations may have no serial, so the leaf itself matters.
+	meta.SerialNumber = ""
+	if err := store.SaveCertMeta(name, *meta); err != nil {
+		t.Fatal(err)
+	}
+	meta = replace(makeCert(t, true, []string{name}, now.Add(60*24*time.Hour)))
+	if meta.RevokedAt != nil || meta.RevocationReason != "" {
+		t.Fatalf("replacement inherited revocation: %+v", meta)
+	}
+}
+
 func importCertFixture(store *storage.Store, name string, fc fakeCert) error {
 	paths := store.CertPaths(name)
 	if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
