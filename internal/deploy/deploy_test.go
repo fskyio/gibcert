@@ -164,7 +164,10 @@ func TestDeployRefusesMismatchedMaterial(t *testing.T) {
 			Key:       filepath.Join(root, "deploy", "privkey.pem"),
 		}},
 	}
-	for path, data := range map[string][]byte{paths.Cert: old.Cert, paths.Fullchain: old.Fullchain, paths.Key: old.Key} {
+	for path, data := range map[string][]byte{
+		paths.Cert: old.Cert, paths.Fullchain: old.Fullchain, paths.Key: old.Key,
+		paths.Chain: []byte("invalid PEM\n"),
+	} {
 		writeCanonical(t, store, "example.com")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)

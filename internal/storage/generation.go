@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -59,13 +60,23 @@ func (m Material) Check() error {
 	if !samePublicKey(leaf.PublicKey, key.Public()) {
 		return mismatch("privkey.pem is not the key of cert.pem")
 	}
-	fullchain := DecodeCerts(m.Fullchain)
+	fullchain, ok := decodeChain(m.Fullchain)
+	if !ok {
+		return mismatch("invalid PEM in fullchain.pem")
+	}
 	if len(fullchain) == 0 || !bytes.Equal(fullchain[0], leafDER) {
 		return mismatch("fullchain.pem does not start with cert.pem")
 	}
-	for _, der := range DecodeCerts(m.Chain) {
-		if !containsDER(fullchain[1:], der) {
-			return mismatch("chain.pem is not part of fullchain.pem")
+	chain, ok := decodeChain(m.Chain)
+	if !ok || !slices.EqualFunc(chain, fullchain[1:], bytes.Equal) {
+		return mismatch("chain.pem does not match the issuers in fullchain.pem")
+	}
+	for i, der := range chain {
+		if _, err := x509.ParseCertificate(der); err != nil {
+			return mismatch(fmt.Sprintf("parse chain.pem certificate %d: %v", i+1, err))
+		}
+		if containsDER(chain[:i], der) {
+			return mismatch("chain.pem repeats an issuer")
 		}
 	}
 	// Optional alternates come before the issued chain and have other leaves.
@@ -73,6 +84,24 @@ func (m Material) Check() error {
 		return mismatch("credential-list.pem does not contain cert.pem")
 	}
 	return nil
+}
+
+// Unlike a credential list, a chain must consist entirely of certificate
+// blocks. pem.Decode can skip malformed blocks before a valid one.
+func decodeChain(data []byte) ([][]byte, bool) {
+	var chain [][]byte
+	begin := []byte("-----BEGIN CERTIFICATE-----")
+	data = bytes.TrimSpace(data)
+	for len(data) > 0 {
+		block, rest := pem.Decode(data)
+		if block == nil || block.Type != "CERTIFICATE" || !bytes.HasPrefix(data, begin) ||
+			bytes.Count(data[:len(data)-len(rest)], begin) != 1 {
+			return nil, false
+		}
+		chain = append(chain, block.Bytes)
+		data = bytes.TrimSpace(rest)
+	}
+	return chain, true
 }
 
 // Leaf parses m.Cert.

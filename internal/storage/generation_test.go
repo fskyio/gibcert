@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -314,5 +315,38 @@ func TestReadCertMaterialDuringUpdates(t *testing.T) {
 			return
 		default:
 		}
+	}
+}
+
+func TestMaterialRequiresCompleteChain(t *testing.T) {
+	g, _ := testGeneration(t, 1, true)
+	other, _ := testGeneration(t, 2, true)
+	g.Fullchain = append(g.Fullchain, other.Chain...)
+	complete := append(slices.Clone(g.Chain), other.Chain...)
+	for name, chain := range map[string][]byte{
+		"missing":       nil,
+		"malformed":     []byte("invalid PEM\n"),
+		"truncated":     g.Chain,
+		"duplicate":     append(slices.Clone(g.Chain), g.Chain...),
+		"reordered":     append(slices.Clone(other.Chain), g.Chain...),
+		"trailing junk": append(slices.Clone(complete), "invalid PEM\n"...),
+		"broken block":  append([]byte("-----BEGIN CERTIFICATE-----\nbroken\n"), complete...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := g.Material
+			m.Chain = chain
+			if err := m.Check(); !errors.Is(err, ErrMaterialMismatch) {
+				t.Fatalf("Check returned %v for a %s chain with an intact fullchain", err, name)
+			}
+		})
+	}
+	g.Chain = complete
+	if err := g.Check(); err != nil {
+		t.Fatalf("complete chain: %v", err)
+	}
+	g.Chain = append(g.Chain, other.Chain...)
+	g.Fullchain = append(g.Fullchain, other.Chain...)
+	if err := g.Check(); !errors.Is(err, ErrMaterialMismatch) {
+		t.Fatalf("duplicate issuer in both files: %v", err)
 	}
 }
